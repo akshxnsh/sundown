@@ -26,6 +26,8 @@ export const GIT_BIN: string = resolveBin(process.env.GIT_BIN, ["git", "git.exe"
 export const GO_BIN: string = resolveBin(process.env.GO_BIN, ["go", "go.exe"], "go");
 export const DOCKER_BIN: string = resolveBin(process.env.DOCKER_BIN, ["docker", "docker.exe"], "docker");
 
+export const TASKKILL_BIN: string = join(process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows", "System32", "taskkill.exe");
+
 /** Map a bare `git`/`go` command name to its resolved absolute path; other names pass through. */
 export function resolveExecutable(name: string): string {
   if (name === "git") return GIT_BIN;

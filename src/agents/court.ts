@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import type { CourtVerdict } from "../types.ts";
 import type { Sonar } from "../tools/sonar.ts";
 import { safeRef } from "../validate.ts";
-import { resolveExecutable } from "../tools/bins.ts";
+import { resolveExecutable, TASKKILL_BIN } from "../tools/bins.ts";
 import { dockerCommand } from "../tools/godocker.ts";
 import type { ContainerOpts } from "../tools/godocker.ts";
 import type { TargetAdapter } from "../targets/adapter.ts";
@@ -35,7 +35,7 @@ function killTree(pid: number | undefined) {
   if (!pid) return;
   try {
     if (process.platform === "win32") {
-      spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+      spawn(TASKKILL_BIN, ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
     } else {
       process.kill(-pid, "SIGKILL");
     }

@@ -1,5 +1,7 @@
 // One-flag CLI: Surgeon, then Court checks 1 to 3. Never pushes, never opens a PR.
 import { parseArgs } from "node:util";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runSurgeon } from "../agents/surgeon.ts";
@@ -15,6 +17,14 @@ import type { TargetAdapter } from "../targets/index.ts";
 import { adapterFor, loadTargets } from "../targets/config.ts";
 
 export const DEFAULT_TARGETS_FILE = "sundown.targets.yml";
+
+const FLAG_NAME_RE = /^[A-Za-z0-9_]{1,80}$/;
+const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
+const NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const TARGET_KEY_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/;
+const BASELINE_RE = /^[\w@+./:=[\]-]{1,300}$/;
+/** Free text with a length limit (any character, including newlines). */
+const TEXT_RE = /^[\s\S]{0,20000}$/;
 
 export interface OneFlagArgs {
   repoDir: string;
@@ -57,40 +67,115 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
   for (const k of required as ("repo-dir" | "repo" | "flag" | "flag-file" | "evidence")[]) {
     if (!values[k]) throw new Error(`missing required --${k}`);
   }
+  // ---- Trust boundary: every CLI value is converted here into a rebuilt, trusted value. ----
+  const root = path.resolve(process.env.SUNDOWN_WORKSPACE_ROOT ?? process.cwd() + "/..");
+
+  // (a) names and ids: explicit regex guard, then rebuild from the matched text.
+  const flagMatch = FLAG_NAME_RE.exec(values.flag!);
+  if (!FLAG_NAME_RE.test(values.flag!) || !flagMatch) throw new Error("invalid --flag");
+  const flag = flagMatch[0];
+
+  let runId: string | undefined;
+  if (values["run-id"] !== undefined) {
+    const m = RUN_ID_RE.exec(values["run-id"]);
+    if (!RUN_ID_RE.test(values["run-id"]) || !m) throw new Error("invalid --run-id");
+    runId = m[0];
+  }
+
+  let retryReason: string | undefined;
+  if (values["retry-reason"] !== undefined) {
+    const m = TEXT_RE.exec(values["retry-reason"]);
+    if (!TEXT_RE.test(values["retry-reason"]) || !m) throw new Error("invalid --retry-reason (too long)");
+    retryReason = m[0];
+  }
+
+  const evidenceMatch = TEXT_RE.exec(values.evidence!);
+  if (!TEXT_RE.test(values.evidence!) || !evidenceMatch) throw new Error("invalid --evidence (too long)");
+  const evidence = evidenceMatch[0];
+
+  const baseline: string[] = [];
+  for (const part of (values.baseline ?? "").split(",")) {
+    const item = part.trim();
+    if (!item) continue;
+    const m = BASELINE_RE.exec(item);
+    if (!BASELINE_RE.test(item) || !m) throw new Error(`invalid --baseline entry ${JSON.stringify(item)}`);
+    baseline.push(m[0]);
+  }
+
+  let adapterName: string | undefined;
+  if (values.adapter !== undefined) {
+    const m = NAME_RE.exec(values.adapter);
+    if (!NAME_RE.test(values.adapter) || !m) throw new Error(`invalid --adapter ${JSON.stringify(values.adapter)}`);
+    adapterName = m[0];
+  }
+
+  // (b) directories and files: resolve against the trusted root and check containment in this function.
+  const repoFull = path.resolve(root, values["repo-dir"]!);
+  if (!(repoFull === root || repoFull.startsWith(root + path.sep))) {
+    throw new Error("--repo-dir escapes the workspace root");
+  }
+  if (!fs.existsSync(repoFull)) throw new Error("--repo-dir does not exist");
+  const repoDir = path.relative(root, repoFull) === "" ? root : path.join(root, path.relative(root, repoFull));
+
+  let targetsFile = path.resolve(DEFAULT_TARGETS_FILE);
+  if (values["targets-file"] !== undefined) {
+    const tfFull = path.resolve(root, values["targets-file"]);
+    if (!(tfFull === root || tfFull.startsWith(root + path.sep))) {
+      throw new Error("--targets-file escapes the workspace root");
+    }
+    targetsFile = path.join(root, path.relative(root, tfFull));
+  }
+
+  // (c) flag file: relative, no `..`, inside repoDir.
+  const rawFlagFile = values["flag-file"]!;
+  if (path.isAbsolute(rawFlagFile) || rawFlagFile.split(/[\\/]/).includes("..")) {
+    throw new Error("--flag-file must be a relative path inside the repo without '..'");
+  }
+  const flagFull = path.resolve(repoDir, rawFlagFile);
+  if (!(flagFull === repoDir || flagFull.startsWith(repoDir + path.sep))) {
+    throw new Error("--flag-file escapes the repo directory");
+  }
+  const flagFile = path.relative(repoDir, flagFull).split(path.sep).join("/");
+  if (flagFile === "") throw new Error("--flag-file must name a file");
+
   let repo: string;
+  let target: string | undefined;
   let resolvedAdapter: TargetAdapter;
   if (values.target) {
-    const targets = loadTargets(resolve(values["targets-file"] ?? DEFAULT_TARGETS_FILE));
-    if (!Object.hasOwn(targets, values.target)) {
-      throw new Error(`unknown target ${JSON.stringify(values.target)}; known: ${Object.keys(targets).join(", ")}`);
+    const tm = TARGET_KEY_RE.exec(values.target);
+    if (!TARGET_KEY_RE.test(values.target) || !tm) throw new Error(`invalid --target ${JSON.stringify(values.target)}`);
+    const targetKey = tm[0];
+    const targets = loadTargets(targetsFile);
+    if (!Object.hasOwn(targets, targetKey)) {
+      throw new Error(`unknown target ${JSON.stringify(targetKey)}; known: ${Object.keys(targets).join(", ")}`);
     }
-    const t = targets[values.target]!;
-    if (values.adapter !== undefined && values.adapter !== t.adapter) {
-      throw new Error(`--adapter ${values.adapter} conflicts with target ${values.target} (adapter ${t.adapter})`);
+    const t = targets[targetKey]!;
+    if (adapterName !== undefined && adapterName !== t.adapter) {
+      throw new Error(`--adapter ${adapterName} conflicts with target ${targetKey} (adapter ${t.adapter})`);
     }
     if (values.repo !== undefined && values.repo !== t.repo) {
-      throw new Error(`--repo ${values.repo} conflicts with target ${values.target} (repo ${t.repo})`);
+      throw new Error(`--repo conflicts with target ${targetKey} (repo ${t.repo})`);
     }
+    target = targetKey;
     repo = t.repo;
     resolvedAdapter = adapterFor(t);
   } else {
-    if (values.repo !== "gitaly" && values.repo !== "mattermost") {
-      throw new Error(`--repo must be gitaly or mattermost, got ${values.repo}`);
-    }
-    repo = values.repo;
-    resolvedAdapter = getAdapter(values.adapter ?? "go");
+    if (values.repo === "gitaly") repo = "gitaly";
+    else if (values.repo === "mattermost") repo = "mattermost";
+    else throw new Error(`--repo must be gitaly or mattermost, got ${JSON.stringify(values.repo)}`);
+    resolvedAdapter = getAdapter(adapterName ?? "go");
   }
   return {
-    repoDir: values["repo-dir"]!,
+    repoDir,
     repo,
-    target: values.target,
+    target,
     resolvedAdapter,
-    flag: values.flag!,
-    flagFile: values["flag-file"]!,
-    evidence: [values.evidence!],
-    baseline: (values.baseline ?? "").split(",").map((s) => s.trim()).filter(Boolean),
-    retryReason: values["retry-reason"],
-    runId: values["run-id"],
+    flag,
+    flagFile,
+    evidence: [evidence],
+    baseline,
+    retryReason,
+    runId,
     testMedic: values["test-medic"] === true,
     adapter: resolvedAdapter.name,
   };

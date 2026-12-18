@@ -5,8 +5,24 @@ const toPosix = (p: string) => p.replace(/\\/g, "/");
 const eachLine = (output: string) => output.replace(/\r\n/g, "\n").split("\n");
 const TS_FILE_RE = /\.tsx?$/;
 const UNIT_RE = /^[\w@+./[\]-]+$/;
-const TICK_RE = /^\s*[✓✔]\s+(.+?)(?:\s+\(\d+(?:\.\d+)?\s*m?s\))?\s*$/u;
-const CROSS_RE = /^\s*[✕✗✘]\s+(.+?)(?:\s+\(\d+(?:\.\d+)?\s*m?s\))?\s*$/u;
+const TICK_MARKS = "✓✔";
+const CROSS_MARKS = "✕✗✘";
+const DURATION_RE = /\(\d+(?:\.\d+)?\s*m?s\)$/;
+
+/** `<marker> name (12 ms)` -> `name`; null when the line does not start with one of `marks`. Linear time, no backtracking. */
+function parseMarked(line: string, marks: string): string | null {
+  const t = line.trim();
+  const first = t.charAt(0);
+  if (!first || !marks.includes(first)) return null;
+  const rest = t.slice(1);
+  if (!rest || rest.trimStart().length === rest.length) return null; // needs whitespace after the marker
+  let name = rest.trim();
+  const d = DURATION_RE.exec(name);
+  if (d && d.index > 0 && name.slice(0, d.index).trimEnd().length < d.index) {
+    name = name.slice(0, d.index).trimEnd();
+  }
+  return name || null;
+}
 
 export interface TypeScriptAdapterOpts {
   containerImage?: string;
@@ -49,16 +65,16 @@ export function createTypeScriptAdapter(o: TypeScriptAdapterOpts = {}): TargetAd
     parseTestResults(output) {
       const out = new Set<string>();
       for (const line of eachLine(output)) {
-        const m = TICK_RE.exec(line);
-        if (m) out.add(m[1]!);
+        const name = parseMarked(line, TICK_MARKS);
+        if (name) out.add(name);
       }
       return [...out];
     },
     parseTestFailures(output) {
       const out: string[] = [];
       for (const line of eachLine(output)) {
-        const m = CROSS_RE.exec(line);
-        if (m) out.push(m[1]!);
+        const name = parseMarked(line, CROSS_MARKS);
+        if (name) out.push(name);
       }
       return out;
     },

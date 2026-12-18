@@ -29,7 +29,18 @@ type Value = string | Value[] | { [key: string]: Value };
 type Dict = { [key: string]: Value };
 interface Line { indent: number; text: string; no: number }
 
-const KEY_RE = /^([A-Za-z0-9_][A-Za-z0-9_.-]*):(?:\s+(.*))?$/;
+const KEY_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+
+/** `key: value` -> [key, value-or-empty]; null if the line is not a key line. String methods only. */
+function splitKeyLine(text: string): [string, string] | null {
+  const i = text.indexOf(":");
+  if (i < 1) return null;
+  const key = text.slice(0, i);
+  if (!KEY_NAME_RE.test(key)) return null;
+  const rest = text.slice(i + 1);
+  if (rest !== "" && rest.trimStart().length === rest.length) return null;
+  return [key, rest.trim()];
+}
 const BAD_START = new Set(["[", "{", "|", ">", "&", "*", "!", "%", "@", "`"]);
 
 function fail(src: string, no: number, msg: string): never {
@@ -109,13 +120,13 @@ export function parseYamlSubset(text: string, src = "targets"): Dict {
     while (pos < lines.length && lines[pos]!.indent === indent) {
       const l = lines[pos]!;
       if (isItem(l.text)) fail(src, l.no, "list item where a `key: value` was expected");
-      const m = KEY_RE.exec(l.text);
+      const m = splitKeyLine(l.text);
       if (!m) fail(src, l.no, `cannot parse line: ${l.text}`);
-      const key = m[1]!;
+      const key = m[0];
       if (key === "__proto__") fail(src, l.no, "forbidden key __proto__");
       if (key in out) fail(src, l.no, `duplicate key "${key}"`);
       pos++;
-      const rest = (m[2] ?? "").trim();
+      const rest = m[1];
       if (rest && !rest.startsWith("#")) {
         out[key] = scalar(rest, src, l.no);
       } else if (pos < lines.length && lines[pos]!.indent > indent) {
