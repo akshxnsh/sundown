@@ -1,0 +1,2 @@
+﻿session_id=sess_5dfdb7f31f4a788b exit=1 log=C:\Coding Shuttle\Sundown\docs\tirion-log\20261219-010017-T8-court-checks.md
+Behaviour tests are failing because Go can't find the `testing` package, so I'm checking the Go install.

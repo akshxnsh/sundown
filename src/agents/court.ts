@@ -1,0 +1,226 @@
+// Court checks 1 to 3: boundaries, build, behaviour (see docs/PLAN.md).
+import { spawn } from "node:child_process";
+import type { CourtVerdict } from "../types.ts";
+
+export type Check = CourtVerdict["checks"][number];
+
+export interface RunResult {
+  exitCode: number | null;
+  output: string; // stdout + stderr combined
+  timedOut?: boolean;
+}
+export type Runner = (cmd: string[], opts: { cwd: string; timeoutSec: number }) => Promise<RunResult>;
+
+function killTree(pid: number | undefined) {
+  if (!pid) return;
+  try {
+    if (process.platform === "win32") {
+      spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    } else {
+      process.kill(-pid, "SIGKILL");
+    }
+  } catch { /* already gone */ }
+}
+
+/** Default runner: real process, timeout, kills the whole process tree. */
+export const defaultRunner: Runner = (cmd, { cwd, timeoutSec }) =>
+  new Promise((resolve) => {
+    let output = "";
+    let timedOut = false;
+    let done = false;
+    const child = spawn(cmd[0]!, cmd.slice(1), {
+      cwd,
+      shell: false,
+      windowsHide: true,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const finish = (code: number | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve({ exitCode: code, output, timedOut });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child.pid);
+      setTimeout(() => finish(null), 2000).unref();
+    }, timeoutSec * 1000);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (c: string) => (output += c));
+    child.stderr.on("data", (c: string) => (output += c));
+    child.on("error", (e) => {
+      output += `spawn error: ${e.message}\n`;
+      finish(-1);
+    });
+    child.on("close", (code) => finish(code));
+  });
+
+function lastLines(text: string, n = 40): string {
+  const lines = text.replace(/\r\n/g, "\n").trimEnd().split("\n");
+  return lines.slice(-n).join("\n");
+}
+
+const toPosix = (p: string) => p.replace(/\\/g, "/");
+
+export function isTestFile(path: string): boolean {
+  const p = toPosix(path);
+  return p.endsWith("_test.go") || p.startsWith("testdata/") || p.includes("/testdata/");
+}
+
+async function gitLines(repoDir: string, args: string[]): Promise<{ ok: boolean; lines: string[]; output: string }> {
+  const r = await defaultRunner(["git", "-C", repoDir, ...args], { cwd: repoDir, timeoutSec: 60 });
+  return {
+    ok: r.exitCode === 0,
+    lines: r.output.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
+    output: r.output,
+  };
+}
+
+export async function changedFiles(repoDir: string, baseRef: string, branch: string): Promise<{ ok: boolean; files: string[]; error?: string }> {
+  const r = await gitLines(repoDir, ["diff", "--name-only", `${baseRef}...${branch}`]);
+  return r.ok ? { ok: true, files: r.lines } : { ok: false, files: [], error: lastLines(r.output) };
+}
+
+export async function checkBoundaries(o: {
+  repoDir: string;
+  baseRef: string;
+  branch: string;
+  role: "surgeon" | "testMedic";
+}): Promise<Check> {
+  const name = "boundaries" as const;
+  const d = await changedFiles(o.repoDir, o.baseRef, o.branch);
+  if (!d.ok) return { name, passed: false, detail: `git diff failed: ${d.error}` };
+  if (d.files.length === 0) return { name, passed: false, detail: "no changes" };
+  const offending = d.files.filter((f) =>
+    o.role === "surgeon" ? isTestFile(f) : !toPosix(f).endsWith("_test.go"),
+  );
+  if (offending.length) {
+    const why = o.role === "surgeon" ? "surgeon may not touch test files" : "testMedic may touch only *_test.go files";
+    return { name, passed: false, detail: `${why}: ${offending.join(", ")}` };
+  }
+  return { name, passed: true, detail: `${d.files.length} file(s) changed, all allowed for ${o.role}` };
+}
+
+export async function checkBuild(o: {
+  repoDir: string;
+  command?: string[];
+  timeoutSec?: number;
+  runner?: Runner;
+}): Promise<Check> {
+  const name = "build" as const;
+  const cmd = o.command ?? ["go", "build", "./..."];
+  const r = await (o.runner ?? defaultRunner)(cmd, { cwd: o.repoDir, timeoutSec: o.timeoutSec ?? 300 });
+  if (r.exitCode === 0) return { name, passed: true, detail: `${cmd.join(" ")} ok` };
+  const prefix = r.timedOut ? "timed out\n" : "";
+  return { name, passed: false, detail: prefix + lastLines(r.output, 40) };
+}
+
+/** "./internal/foo:TestBar" -> { pkg: "./internal/foo", test: "TestBar" } */
+function parseBaseline(s: string): { pkg: string; test: string } | undefined {
+  const i = s.lastIndexOf(":");
+  if (i <= 0 || i === s.length - 1) return undefined;
+  const test = s.slice(i + 1).split("/")[0]!; // subtests run with their parent
+  return { pkg: s.slice(0, i), test };
+}
+
+function failingTests(output: string): string[] {
+  const out: string[] = [];
+  for (const raw of output.replace(/\r\n/g, "\n").split("\n")) {
+    const m = /^\s*--- FAIL: (\S+)/.exec(raw);
+    if (m) out.push(m[1]!);
+  }
+  return out;
+}
+
+export async function checkBehaviour(o: {
+  repoDir: string;
+  baselineTests: string[];
+  touchedPackages: string[];
+  runner?: Runner;
+  timeoutSec?: number;
+}): Promise<Check> {
+  const name = "behaviour" as const;
+  const runner = o.runner ?? defaultRunner;
+  const timeoutSec = o.timeoutSec ?? 600;
+  const byPkg = new Map<string, Set<string>>();
+  const bad: string[] = [];
+  for (const b of o.baselineTests) {
+    const p = parseBaseline(b);
+    if (!p) { bad.push(b); continue; }
+    (byPkg.get(p.pkg) ?? byPkg.set(p.pkg, new Set()).get(p.pkg)!).add(p.test);
+  }
+  if (bad.length) return { name, passed: false, detail: `malformed baseline test entries: ${bad.join(", ")}` };
+
+  const runs: { label: string; cmd: string[] }[] = [];
+  for (const [pkg, tests] of byPkg) {
+    runs.push({ label: `baseline ${pkg}`, cmd: ["go", "test", pkg, "-run", `^(${[...tests].join("|")})$`] });
+  }
+  const touched = [...new Set(o.touchedPackages)];
+  if (touched.length) runs.push({ label: "touched packages", cmd: ["go", "test", ...touched] });
+  if (!runs.length) return { name, passed: true, detail: "no tests to run" };
+
+  const failures: string[] = [];
+  const extra: string[] = [];
+  for (const run of runs) {
+    const r = await runner(run.cmd, { cwd: o.repoDir, timeoutSec });
+    if (r.exitCode === 0) continue;
+    const fails = failingTests(r.output);
+    if (r.timedOut) extra.push(`${run.label}: timed out`);
+    else if (fails.length) failures.push(...fails.map((t) => `${t} (${run.label})`));
+    else extra.push(`${run.label}: failed\n${lastLines(r.output, 40)}`);
+  }
+  if (!failures.length && !extra.length) return { name, passed: true, detail: `${runs.length} test run(s) passed` };
+  const parts: string[] = [];
+  if (failures.length) parts.push(`failing tests: ${[...new Set(failures)].join(", ")}`);
+  parts.push(...extra);
+  return { name, passed: false, detail: parts.join("\n") };
+}
+
+/** Map changed Go files to unique "./dir" package paths. */
+export function touchedPackages(changed: string[]): string[] {
+  const set = new Set<string>();
+  for (const f of changed) {
+    const p = toPosix(f);
+    if (!p.endsWith(".go")) continue;
+    const i = p.lastIndexOf("/");
+    set.add(i < 0 ? "." : `./${p.slice(0, i)}`);
+  }
+  return [...set];
+}
+
+export interface Checks123Opts {
+  repoDir: string;
+  baseRef: string;
+  branch: string;
+  role: "surgeon" | "testMedic";
+  baselineTests: string[];
+  buildCommand?: string[];
+  runner?: Runner;
+  timeoutSec?: number;
+}
+
+/** Runs boundaries, build, behaviour in order; stops at the first failure. */
+export async function runChecks123(o: Checks123Opts): Promise<Check[]> {
+  const checks: Check[] = [];
+  const b = await checkBoundaries(o);
+  checks.push(b);
+  if (!b.passed) return checks;
+
+  const bu = await checkBuild({ repoDir: o.repoDir, command: o.buildCommand, timeoutSec: o.timeoutSec, runner: o.runner });
+  checks.push(bu);
+  if (!bu.passed) return checks;
+
+  const d = await changedFiles(o.repoDir, o.baseRef, o.branch);
+  checks.push(
+    await checkBehaviour({
+      repoDir: o.repoDir,
+      baselineTests: o.baselineTests,
+      touchedPackages: touchedPackages(d.files),
+      runner: o.runner,
+      timeoutSec: o.timeoutSec,
+    }),
+  );
+  return checks;
+}
