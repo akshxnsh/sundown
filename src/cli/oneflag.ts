@@ -204,7 +204,7 @@ async function main(): Promise<number> {
     return 1;
   }
   const branch = `sundown/${a.flag}`;
-  const surgeonCommit = execFileSync(GIT_BIN, ["-C", repoDir, "rev-parse", "HEAD"], { encoding: "utf8", windowsHide: true }).trim();
+  const surgeonCommit = execFileSync(GIT_BIN, ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8", windowsHide: true }).trim();
   let checks: Check[] = await runChecks123({
     repoDir,
     baseRef: "main",

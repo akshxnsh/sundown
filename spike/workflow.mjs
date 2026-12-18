@@ -1,7 +1,7 @@
 // Omega workflow: prepare -> tirion_edit (headless Tirion, resumable) -> finish.
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentWorkflowRunner, createOmega, defineWorkflow, inputStep, outputStep, tool, toolStep } from "@future-agi/omega-core";
 
@@ -13,6 +13,14 @@ const EFFECTS = join(RUN, "effects.jsonl");
 const SESSION = join(RUN, "tirion-session.json");
 const CHECKPOINT = join(RUN, "checkpoint.json");
 
+// Resolve tirion once to an absolute path (first existing PATH entry), else the bare name.
+const TIRION = (() => {
+  const names = process.platform === "win32" ? ["tirion.exe", "tirion.cmd", "tirion"] : ["tirion"];
+  for (const d of (process.env.PATH ?? "").split(delimiter).filter(Boolean))
+    for (const n of names) { const p = join(d, n); if (existsSync(p)) return p; }
+  return "tirion";
+})();
+
 const effect = (o) => { mkdirSync(RUN, { recursive: true }); appendFileSync(EFFECTS, JSON.stringify({ ...o, ts: Date.now() }) + "\n"); };
 
 const TASK = "Create files part1.txt to part6.txt in this folder, one at a time, each containing its own file name. Between each file run a shell command that sleeps 6 seconds. Then append the line 'beta' to target.txt. Reply done.";
@@ -21,7 +29,7 @@ const RESUME_TASK = "Continue the task above: make sure part1.txt..part6.txt all
 // Spawn tirion; write session id to disk the moment the stream_header line arrives.
 function runTirion(args, onSid = () => {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn("tirion", args, { cwd: SCRATCH, stdio: ["ignore", "pipe", "pipe"], env: process.env });
+    const child = spawn(TIRION, args, { cwd: SCRATCH, stdio: ["ignore", "pipe", "pipe"], env: process.env });
     let buf = "", sid = null;
     child.stdout.on("data", (d) => {
       buf += d;

@@ -1,0 +1,23 @@
+open 6
+ISSUE MAJOR tssecurity:S8705 src/agents/testMedic.ts 42
+    src/agents/testMedic.ts 42 - Sink: this invocation is not safe; a malicious value can be used as argument
+    src/agents/testMedic.ts 42 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 113 - A malicious value was previously assigned to field ‘repo-dir’
+    src/cli/oneflag.ts 47 - Source: an llm can pass malicious data through command-line arguments
+ISSUE MAJOR tssecurity:S8705 src/cli/oneflag.ts 207
+    src/cli/oneflag.ts 207 - Sink: this invocation is not safe; a malicious value can be used as argument
+    src/cli/oneflag.ts 207 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 113 - A malicious value was previously assigned to field ‘repo-dir’
+    src/cli/oneflag.ts 47 - Source: an llm can pass malicious data through command-line arguments
+ISSUE MAJOR tssecurity:S8705 src/agents/surgeon.ts 43
+    src/agents/surgeon.ts 43 - Sink: this invocation is not safe; a malicious value can be used as argument
+    src/agents/surgeon.ts 43 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 113 - A malicious value was previously assigned to field ‘repo-dir’
+    src/cli/oneflag.ts 47 - Source: an llm can pass malicious data through command-line arguments
+ISSUE MAJOR tssecurity:S8705 src/tools/tirion.ts 93
+    src/tools/tirion.ts 93 - Sink: this invocation is not safe; a malicious value can be used as argument
+    src/tools/tirion.ts 58 - A malicious value was previously assigned to field ‘cwd’
+    src/cli/oneflag.ts 113 - A malicious value was previously assigned to field ‘repo-dir’
+    src/cli/oneflag.ts 47 - Source: an llm can pass malicious data through command-line arguments
+ISSUE MINOR javascript:S4036 spike/plug-test.mjs 19
+ISSUE MINOR javascript:S4036 spike/workflow.mjs 24

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 const here = fileURLToPath(new URL(".", import.meta.url));
 const run = join(here, ".run"), scratch = join(here, "scratch");
 const win = process.platform === "win32";
+const taskkill = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const child = spawn(process.execPath, ["run.mjs", "start"], { cwd: here, stdio: "inherit", detached: !win });
@@ -16,7 +17,7 @@ while (!(existsSync(join(run, "tirion-session.json")) && existsSync(join(scratch
   await sleep(200);
 }
 console.log("--- hard kill ---");
-if (win) spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"]);
+if (win) spawnSync(taskkill, ["/PID", String(child.pid), "/T", "/F"]);
 else process.kill(-child.pid, "SIGKILL");
 await new Promise((r) => (child.exitCode !== null || child.signalCode ? r() : child.once("exit", r)));
 await sleep(1000);

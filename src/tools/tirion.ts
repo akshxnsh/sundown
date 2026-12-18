@@ -55,7 +55,6 @@ function runOnce(o: TirionOpts, prompt: string, resumeId: string | undefined, ti
     "--prompt-permission-mode", "fail-on-ask",
     "--format", "jsonl",
     "--timeout", String(timeoutSec),
-    "--cd", cwd,
   ];
   if (resumeId) args.push("--resume", safeSessionId(resumeId));
 
