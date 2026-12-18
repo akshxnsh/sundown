@@ -10,12 +10,16 @@ import type { TestMedicResult } from "../agents/testMedic.ts";
 import { execFileSync } from "node:child_process";
 import { GIT_BIN } from "../tools/bins.ts";
 import { createRunLog } from "../log.ts";
-import type { Repo } from "../types.ts";
 import { getAdapter } from "../targets/index.ts";
+import type { TargetAdapter } from "../targets/index.ts";
+import { adapterFor, loadTargets } from "../targets/config.ts";
+
+export const DEFAULT_TARGETS_FILE = "sundown.targets.yml";
 
 export interface OneFlagArgs {
   repoDir: string;
-  repo: Repo;
+  /** gitaly or mattermost, or owner/name when --target is used. */
+  repo: string;
   flag: string;
   flagFile: string;
   evidence: string[];
@@ -24,6 +28,9 @@ export interface OneFlagArgs {
   runId?: string;
   testMedic: boolean;
   adapter: string;
+  /** Set by --target; the adapter with config overrides applied. */
+  target?: string;
+  resolvedAdapter: TargetAdapter;
 }
 
 export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
@@ -40,19 +47,44 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
       "run-id": { type: "string" },
       "test-medic": { type: "boolean" },
       adapter: { type: "string" },
+      target: { type: "string" },
+      "targets-file": { type: "string" },
     },
     allowPositionals: false,
     strict: true,
   });
-  for (const k of ["repo-dir", "repo", "flag", "flag-file", "evidence"] as const) {
+  const required = values.target ? ["repo-dir", "flag", "flag-file", "evidence"] : ["repo-dir", "repo", "flag", "flag-file", "evidence"];
+  for (const k of required as ("repo-dir" | "repo" | "flag" | "flag-file" | "evidence")[]) {
     if (!values[k]) throw new Error(`missing required --${k}`);
   }
-  if (values.repo !== "gitaly" && values.repo !== "mattermost") {
-    throw new Error(`--repo must be gitaly or mattermost, got ${values.repo}`);
+  let repo: string;
+  let resolvedAdapter: TargetAdapter;
+  if (values.target) {
+    const targets = loadTargets(resolve(values["targets-file"] ?? DEFAULT_TARGETS_FILE));
+    if (!Object.hasOwn(targets, values.target)) {
+      throw new Error(`unknown target ${JSON.stringify(values.target)}; known: ${Object.keys(targets).join(", ")}`);
+    }
+    const t = targets[values.target]!;
+    if (values.adapter !== undefined && values.adapter !== t.adapter) {
+      throw new Error(`--adapter ${values.adapter} conflicts with target ${values.target} (adapter ${t.adapter})`);
+    }
+    if (values.repo !== undefined && values.repo !== t.repo) {
+      throw new Error(`--repo ${values.repo} conflicts with target ${values.target} (repo ${t.repo})`);
+    }
+    repo = t.repo;
+    resolvedAdapter = adapterFor(t);
+  } else {
+    if (values.repo !== "gitaly" && values.repo !== "mattermost") {
+      throw new Error(`--repo must be gitaly or mattermost, got ${values.repo}`);
+    }
+    repo = values.repo;
+    resolvedAdapter = getAdapter(values.adapter ?? "go");
   }
   return {
     repoDir: values["repo-dir"]!,
-    repo: values.repo,
+    repo,
+    target: values.target,
+    resolvedAdapter,
     flag: values.flag!,
     flagFile: values["flag-file"]!,
     evidence: [values.evidence!],
@@ -60,7 +92,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
     retryReason: values["retry-reason"],
     runId: values["run-id"],
     testMedic: values["test-medic"] === true,
-    adapter: getAdapter(values.adapter ?? "go").name,
+    adapter: resolvedAdapter.name,
   };
 }
 
@@ -70,7 +102,7 @@ async function main(): Promise<number> {
   const day = new Date().toISOString().slice(0, 10);
   const log = createRunLog(resolve("runs", day, `${runId}.jsonl`), runId);
   const repoDir = resolve(a.repoDir);
-  const adapter = getAdapter(a.adapter);
+  const adapter = a.resolvedAdapter;
 
   const surgery = await runSurgeon({
     repoDir,

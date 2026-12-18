@@ -1,0 +1,49 @@
+# Sundown targets: one entry per repository + adapter pair.
+grafana-go:
+  repo: akshxnsh/sundown-grafana
+  adapter: go
+  localDir: ../sundown-grafana
+  container: golang:1.27
+  flagDiscovery:
+    globs:
+      - "pkg/services/featuremgmt/registry.go"
+    onByDefault: 'Expression: "true" and Stage GeneralAvailability'
+    ageSource: pkg/services/featuremgmt/toggles-gitlog.csv
+  regenerate:
+    - make
+    - gen-feature-toggles
+  generatedPaths:
+    - "pkg/services/featuremgmt/toggles_gen.go"
+    - "pkg/services/featuremgmt/toggles_gen.json"
+    - "pkg/services/featuremgmt/toggles_gen.csv"
+    - "pkg/services/featuremgmt/toggles-gitlog.csv"
+
+grafana-ts:
+  repo: akshxnsh/sundown-grafana
+  adapter: typescript
+  localDir: ../sundown-grafana
+  container: node:22
+  flagDiscovery:
+    globs:
+      - "pkg/services/featuremgmt/registry.go"
+    onByDefault: 'Expression: "true" and Stage GeneralAvailability'
+    ageSource: pkg/services/featuremgmt/toggles-gitlog.csv
+  regenerate:
+    - make
+    - gen-feature-toggles
+  generatedPaths:
+    - "pkg/services/featuremgmt/toggles_gen.go"
+    - "pkg/services/featuremgmt/toggles_gen.json"
+    - "pkg/services/featuremgmt/toggles_gen.csv"
+    - "pkg/services/featuremgmt/toggles-gitlog.csv"
+
+mattermost:
+  repo: akshxnsh/sundown-mattermost
+  adapter: go
+  localDir: ../sundown-mattermost
+  container:
+  flagDiscovery:
+    globs:
+      - "server/public/model/feature_flags.go"
+    onByDefault: SetDefaults sets f.X = true
+    ageSource: git log

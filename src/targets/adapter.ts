@@ -28,6 +28,8 @@ export interface TargetAdapter {
   forceFlagOnTests(flagName: string): string;
   deadCodeCommand(units: string[]): string[] | null;
   regenerateCommand(): string[] | null;
+  /** Extra globs (from config) for generated files, on top of `isGeneratedFile`. */
+  generatedPaths?: string[];
   /** When set, commands run through Docker with this image. */
   containerImage?: string;
   /** Extra docker env and mounts for the container. */

@@ -35,6 +35,18 @@ test("--adapter defaults to go and rejects unknown names", () => {
   assert.throws(() => parseOneFlagArgs([...base, "--adapter", "nope"]), /unknown adapter/);
 });
 
+test("--target uses the target's adapter and repo", () => {
+  const noRepo = base.filter((_, i) => i !== 2 && i !== 3);
+  const a = parseOneFlagArgs([...noRepo, "--target", "grafana-ts"]);
+  assert.equal(a.repo, "akshxnsh/sundown-grafana");
+  assert.equal(a.adapter, "typescript");
+  assert.equal(a.resolvedAdapter.containerImage, "node:22");
+  assert.deepEqual(a.resolvedAdapter.regenerateCommand(), ["make", "gen-feature-toggles"]);
+  assert.equal(parseOneFlagArgs([...noRepo, "--target", "mattermost", "--adapter", "go"]).repo, "akshxnsh/sundown-mattermost");
+  assert.throws(() => parseOneFlagArgs([...noRepo, "--target", "nope"]), /unknown target/);
+  assert.throws(() => parseOneFlagArgs([...noRepo, "--target", "mattermost", "--adapter", "typescript"]), /conflicts/);
+});
+
 test("rejects missing and invalid args", () => {
   assert.throws(() => parseOneFlagArgs(base.slice(2)), /--repo-dir/);
   assert.throws(() => parseOneFlagArgs(base.map((x) => (x === "gitaly" ? "other" : x))), /--repo must be/);

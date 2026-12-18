@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runSurgeon } from "./surgeon.ts";
+import { goAdapter } from "../targets/go.ts";
 import type { TirionOpts, TirionResult } from "../tools/tirion.ts";
 
 const git = (dir: string, ...a: string[]) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8" }).trim();
@@ -49,6 +50,26 @@ const base = (repoDir: string, f: Fake) => ({
   evidence: ["flag.go:3"],
   log,
   runTirion: f.run,
+});
+
+test("runs the regenerate command and commits its output as Regenerate", async () => {
+  const dir = makeRepo();
+  const seen: unknown[] = [];
+  const adapter = { ...goAdapter, containerImage: "img:1", regenerateCommand: () => ["make", "gen"], generatedPaths: ["internal/gen.txt"] };
+  const r = await runSurgeon({
+    ...base(dir, fakeTirion()),
+    adapter,
+    runCommand: async (cmd, o) => {
+      seen.push([cmd, o.container?.image]);
+      writeFileSync(join(dir, "internal", "gen.txt"), "generated\n");
+      return { exitCode: 0, output: "" };
+    },
+  });
+  assert.deepEqual(seen, [[["make", "gen"], "img:1"]]);
+  assert.equal(git(dir, "log", "-1", "--format=%s"), "Regenerate");
+  assert.equal(git(dir, "show", "--name-only", "--format=", "HEAD"), "internal/gen.txt");
+  assert.equal(git(dir, "rev-list", "--count", "main..sundown/ref_iterator"), "2");
+  assert.deepEqual(r.filesChanged.sort(), ["internal/flag.go", "internal/gen.txt"]);
 });
 
 test("creates branch, commits, and reports stats", async () => {

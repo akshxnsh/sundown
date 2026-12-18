@@ -68,6 +68,56 @@ test("boundaries follow the adapter, not Go naming", async () => {
   assert.equal((await checkBoundaries({ ...base, branch: "go-like", role: "testMedic" })).passed, false);
 });
 
+// Generated files with a regenerate command: only a "Regenerate" commit may touch them.
+const regenAdapter: TargetAdapter = { ...fake, regenerateCommand: () => ["make", "gen"] };
+git(dir, "checkout", "-q", "-b", "regen-ok", "main");
+put(dir, "m/a.src", "3");
+git(dir, "add", "-A");
+git(dir, "commit", "-q", "-m", "Remove flag");
+put(dir, "m/x.gen", "3");
+git(dir, "add", "-A");
+git(dir, "commit", "-q", "-m", "Regenerate");
+git(dir, "checkout", "-q", "-b", "regen-hand", "main");
+put(dir, "m/a.src", "4");
+put(dir, "m/x.gen", "4");
+git(dir, "add", "-A");
+git(dir, "commit", "-q", "-m", "Remove flag");
+git(dir, "checkout", "-q", "-b", "regen-mixed", "regen-ok");
+put(dir, "m/x.gen", "5");
+git(dir, "add", "-A");
+git(dir, "commit", "-q", "-m", "tweak generated file");
+git(dir, "checkout", "-q", "-b", "cfg-gen", "main");
+put(dir, "m/data.json", "1");
+git(dir, "add", "-A");
+git(dir, "commit", "-q", "-m", "Remove flag");
+git(dir, "checkout", "-q", "main");
+
+test("generated files need a Regenerate commit and may not be hand-edited", async () => {
+  const b = { ...base, adapter: regenAdapter, role: "surgeon" as const };
+  const ok = await checkBoundaries({ ...b, branch: "regen-ok" });
+  assert.equal(ok.passed, true, ok.detail);
+  const hand = await checkBoundaries({ ...b, branch: "regen-hand" });
+  assert.equal(hand.passed, false);
+  assert.match(hand.detail, /hand-edited generated files.*m\/x\.gen/);
+  const mixed = await checkBoundaries({ ...b, branch: "regen-mixed" });
+  assert.equal(mixed.passed, false);
+  assert.match(mixed.detail, /m\/x\.gen/);
+  // Without a regenerate command, any generated file in the diff is a breach.
+  const none = await checkBoundaries({ ...base, branch: "regen-ok", role: "surgeon" });
+  assert.equal(none.passed, false);
+  assert.match(none.detail, /hand-edited generated files/);
+});
+
+test("config generatedPaths count as generated files", async () => {
+  const b = { ...base, adapter: regenAdapter, role: "surgeon" as const, branch: "cfg-gen" };
+  assert.equal((await checkBoundaries(b)).passed, true);
+  const r = await checkBoundaries({ ...b, generatedPaths: ["m/*.json"] });
+  assert.equal(r.passed, false);
+  assert.match(r.detail, /m\/data\.json/);
+  const viaAdapter = await checkBoundaries({ ...b, adapter: { ...regenAdapter, generatedPaths: ["m/*.json"] } });
+  assert.equal(viaAdapter.passed, false);
+});
+
 test("build and behaviour run the adapter's echo-style commands", async () => {
   const seen: string[][] = [];
   const runner: Runner = async (cmd) => {

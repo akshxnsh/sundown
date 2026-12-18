@@ -8,6 +8,7 @@ import { dockerCommand } from "../tools/godocker.ts";
 import type { ContainerOpts } from "../tools/godocker.ts";
 import type { TargetAdapter } from "../targets/adapter.ts";
 import { goAdapter } from "../targets/go.ts";
+import { isGeneratedPath } from "../targets/glob.ts";
 
 export type Check = CourtVerdict["checks"][number];
 
@@ -118,25 +119,57 @@ export async function changedFiles(repoDir: string, baseRef: string, branch: str
   return r.ok ? { ok: true, files: r.lines } : { ok: false, files: [], error: lastLines(r.output) };
 }
 
+/** Subject of the commit that holds regenerated files. */
+export const REGENERATE_COMMIT = "Regenerate";
+
+/** Generated files touched by any commit in the range other than a "Regenerate" commit. */
+async function handEditedGenerated(o: { repoDir: string; baseRef: string; branch: string }, isGen: (f: string) => boolean): Promise<string[]> {
+  const log = await gitLines(o.repoDir, ["log", "--format=%H%x09%s", `${safeRef(o.baseRef)}..${safeRef(o.branch)}`, "--"]);
+  if (!log.ok) return [`(git log failed: ${lastLines(log.output, 5)})`];
+  const bad = new Set<string>();
+  for (const line of log.lines) {
+    const tab = line.indexOf("\t");
+    const sha = line.slice(0, tab);
+    if (line.slice(tab + 1) === REGENERATE_COMMIT) continue;
+    const files = await gitLines(o.repoDir, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha]);
+    for (const f of files.lines.filter(isGen)) bad.add(f);
+  }
+  return [...bad];
+}
+
 export async function checkBoundaries(o: {
   repoDir: string;
   baseRef: string;
   branch: string;
   role: "surgeon" | "testMedic";
   adapter?: TargetAdapter;
+  /** Extra generated-file globs (config generatedPaths) on top of the adapter's own. */
+  generatedPaths?: string[];
 }): Promise<Check> {
   const name = "boundaries" as const;
   const adapter = o.adapter ?? goAdapter;
   const d = await changedFiles(o.repoDir, o.baseRef, o.branch);
   if (!d.ok) return { name, passed: false, detail: `git diff failed: ${d.error}` };
   if (d.files.length === 0) return { name, passed: false, detail: "no changes" };
-  const hand = adapter.regenerateCommand() === null; // without a regenerate step, generated files can only be hand edited
-  const offending = d.files.filter((f) =>
-    o.role === "surgeon" ? adapter.isTestFile(f) || (hand && adapter.isGeneratedFile(f)) : !adapter.isTestFile(f),
-  );
+  const isGen = (f: string) => isGeneratedPath(adapter, f, o.generatedPaths);
+  const offending = d.files.filter((f) => (o.role === "surgeon" ? adapter.isTestFile(f) : !adapter.isTestFile(f)));
   if (offending.length) {
-    const why = o.role === "surgeon" ? "surgeon may not touch test files or hand-edit generated files" : "testMedic may touch only test files";
+    const why = o.role === "surgeon" ? "surgeon may not touch test files" : "testMedic may touch only test files";
     return { name, passed: false, detail: `${why}: ${offending.join(", ")}` };
+  }
+  if (o.role === "surgeon") {
+    // Generated files may be in the diff only through a "Regenerate" commit made by running the regenerate command.
+    const generated = d.files.filter(isGen);
+    if (generated.length) {
+      const handEdited = adapter.regenerateCommand() === null ? generated : await handEditedGenerated(o, isGen);
+      if (handEdited.length) {
+        return {
+          name,
+          passed: false,
+          detail: `hand-edited generated files (surgeon must run the regenerate command and commit its output in a commit named "${REGENERATE_COMMIT}"): ${handEdited.join(", ")}`,
+        };
+      }
+    }
   }
   return { name, passed: true, detail: `${d.files.length} file(s) changed, all allowed for ${o.role}` };
 }
@@ -243,6 +276,7 @@ export interface Checks123Opts {
   runner?: Runner;
   timeoutSec?: number;
   adapter?: TargetAdapter;
+  generatedPaths?: string[];
 }
 
 /** Runs boundaries, build, behaviour in order; stops at the first failure. */

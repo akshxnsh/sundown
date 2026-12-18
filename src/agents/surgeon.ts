@@ -9,6 +9,9 @@ import { runTirion as defaultRunTirion } from "../tools/tirion.ts";
 import type { TirionOpts, TirionResult } from "../tools/tirion.ts";
 import type { TargetAdapter } from "../targets/adapter.ts";
 import { goAdapter } from "../targets/go.ts";
+import { isGeneratedPath } from "../targets/glob.ts";
+import { defaultRunner, REGENERATE_COMMIT } from "./court.ts";
+import type { Runner } from "./court.ts";
 
 export interface SurgeonOpts {
   repoDir: string;
@@ -23,6 +26,8 @@ export interface SurgeonOpts {
   runTirion?: (o: TirionOpts) => Promise<TirionResult>;
   sessionFile?: string;
   adapter?: TargetAdapter;
+  /** Runs the adapter's regenerate command (inside the container when set). Tests inject a fake. */
+  runCommand?: Runner;
 }
 
 /** Returns the id only if it is a well-formed session id; otherwise undefined. */
@@ -82,6 +87,9 @@ export function buildSurgeonPrompt(o: Pick<SurgeonOpts, "flag" | "flagFile" | "e
     `Do NOT edit any ${adapter.testFileHint} (a separate agent handles tests).`,
     adapter.forceFlagOnTests(o.flag),
     `Run \`${adapter.buildCommand().join(" ")}\` and fix compile errors in non-test files. Do not commit.`,
+    ...(adapter.regenerateCommand()
+      ? [`Do NOT hand-edit generated files; Sundown regenerates them afterwards with \`${adapter.regenerateCommand()!.join(" ")}\`.`]
+      : []),
     `Evidence it is safe: ${o.evidence.join("; ")}.`,
   ];
   if (o.lessons?.length) parts.push(`Lessons from earlier flags: ${o.lessons.join("; ")}.`);
@@ -150,6 +158,26 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
       "-c", "user.email=sundown@users.noreply.github.com",
       "commit", "-m", `Remove stale feature flag ${flag}`, "-m", `Tirion session: ${tirionSessionId}`,
     ]);
+  }
+  // Regenerate generated files with the tool, never by hand, and commit them separately.
+  const regen = adapter.regenerateCommand();
+  if (regen && staged) {
+    const image = adapter.containerImage;
+    const r = await (opts.runCommand ?? defaultRunner)(regen, {
+      cwd: repoDir,
+      timeoutSec: opts.timeoutSec ?? 600,
+      ...(image ? { container: { image, ...adapter.containerOpts } } : {}),
+    });
+    log.write({ ...base, event: "regenerate", data: { command: regen, exitCode: r.exitCode, timedOut: r.timedOut === true } });
+    if (r.exitCode === 0) {
+      const generated = splitChanges(repoDir, adapter).include.filter((p) => isGeneratedPath(adapter, p));
+      if (generated.length) {
+        git(repoDir, ["--literal-pathspecs", "add", "--", ...generated]);
+        if (!gitOk(repoDir, ["diff", "--cached", "--quiet"])) {
+          git(repoDir, ["-c", "user.name=Sundown", "-c", "user.email=sundown@users.noreply.github.com", "commit", "-m", REGENERATE_COMMIT]);
+        }
+      }
+    }
   }
   const names = git(repoDir, ["diff", "--name-only", `${baseBranch}...${branch}`, "--"]).split(/\r?\n/).filter(Boolean);
   if (names.length === 0) {

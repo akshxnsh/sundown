@@ -1,10 +1,12 @@
 import type { TargetAdapter } from "./adapter.ts";
 import { goAdapter } from "./go.ts";
+import { typescriptAdapter } from "./typescript.ts";
 
 export type { TargetAdapter } from "./adapter.ts";
 export { goAdapter } from "./go.ts";
+export { typescriptAdapter } from "./typescript.ts";
 
-const ADAPTERS: Record<string, TargetAdapter> = { go: goAdapter };
+const ADAPTERS: Record<string, TargetAdapter> = { go: goAdapter, typescript: typescriptAdapter };
 
 export const adapterNames = (): string[] => Object.keys(ADAPTERS);
 
