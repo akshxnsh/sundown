@@ -154,6 +154,16 @@ function failingTests(output: string): string[] {
   return out;
 }
 
+/** Top-level tests with a `--- PASS:` line (subtests are indented and ignored). */
+function passingTests(output: string): Set<string> {
+  const out = new Set<string>();
+  for (const raw of output.replace(/\r\n/g, "\n").split("\n")) {
+    const m = /^--- PASS: (\S+)/.exec(raw);
+    if (m) out.add(m[1]!);
+  }
+  return out;
+}
+
 export async function checkBehaviour(o: {
   repoDir: string;
   baselineTests: string[];
@@ -178,9 +188,13 @@ export async function checkBehaviour(o: {
   }
   if (badPkgs.length) return { name, passed: false, detail: `invalid package paths: ${[...new Set(badPkgs)].join(", ")}` };
 
-  const runs: { label: string; cmd: string[] }[] = [];
+  const runs: { label: string; cmd: string[]; expect?: string[] }[] = [];
   for (const [pkg, tests] of byPkg) {
-    runs.push({ label: `baseline ${pkg}`, cmd: ["go", "test", pkg, "-run", `^(${[...tests].join("|")})$`] });
+    runs.push({
+      label: `baseline ${pkg}`,
+      cmd: ["go", "test", pkg, "-v", "-count=1", "-run", `^(${[...tests].join("|")})$`],
+      expect: [...tests],
+    });
   }
   const touched = [...new Set(o.touchedPackages)];
   if (touched.length) runs.push({ label: "touched packages", cmd: ["go", "test", ...touched] });
@@ -190,7 +204,16 @@ export async function checkBehaviour(o: {
   const extra: string[] = [];
   for (const run of runs) {
     const r = await runner(run.cmd, { cwd: o.repoDir, timeoutSec });
-    if (r.exitCode === 0) continue;
+    if (r.exitCode === 0) {
+      if (run.expect) {
+        if (/no tests to run/.test(r.output)) extra.push(`${run.label}: no tests to run`);
+        const passed = passingTests(r.output);
+        for (const t of run.expect) {
+          if (!passed.has(t)) extra.push(`${run.label}: baseline test ${t} did not run`);
+        }
+      }
+      continue;
+    }
     const fails = failingTests(r.output);
     if (r.timedOut) extra.push(`${run.label}: timed out`);
     else if (fails.length) failures.push(...fails.map((t) => `${t} (${run.label})`));

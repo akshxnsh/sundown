@@ -76,6 +76,10 @@ async function main(): Promise<number> {
     retryReason: a.retryReason,
     log: log as { write: (e: any) => unknown },
   });
+  if (surgery.noChanges) {
+    console.log(JSON.stringify({ ok: false, reason: "no changes", branch: surgery.branch, tirionOk: surgery.tirionOk }));
+    return 1;
+  }
   const branch = `sundown/${a.flag}`;
   const surgeonCommit = execFileSync(GIT_BIN, ["-C", repoDir, "rev-parse", "HEAD"], { encoding: "utf8", windowsHide: true }).trim();
   let checks: Check[] = await runChecks123({

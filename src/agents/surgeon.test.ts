@@ -106,9 +106,44 @@ test("session id is saved to the session file via onSessionId", async () => {
   assert.equal(saved.sessionId, "sess_new");
 });
 
-test("no changes throws", async () => {
+test("no changes returns a noChanges result", async () => {
   const dir = makeRepo();
-  await assert.rejects(runSurgeon(base(dir, fakeTirion(null))), /Surgeon made no changes/);
+  const r = await runSurgeon(base(dir, fakeTirion(null)));
+  assert.equal(r.noChanges, true);
+  assert.deepEqual(r.filesChanged, []);
+  assert.equal(r.tirionOk, true);
+});
+
+test("build output and tool state are excluded and logged as skip", async () => {
+  const dir = makeRepo();
+  const events: any[] = [];
+  const f = fakeTirion((cwd) => {
+    writeFileSync(join(cwd, "internal", "flag.go"), "package internal\n");
+    writeFileSync(join(cwd, "app.exe"), "x");
+    writeFileSync(join(cwd, "pkg.test"), "x");
+    writeFileSync(join(cwd, "cover.out"), "x");
+    writeFileSync(join(cwd, ".tirion-state"), "x");
+    mkdirSync(join(cwd, "_build"), { recursive: true });
+    writeFileSync(join(cwd, "_build", "a.go"), "x");
+    writeFileSync(join(cwd, "big.bin"), Buffer.alloc(1024 * 1024 + 1));
+  });
+  const r = await runSurgeon({ ...base(dir, f), log: { write: (e: any) => events.push(e) } });
+  assert.deepEqual(r.filesChanged, ["internal/flag.go"]);
+  const skipped = events.filter((e) => e.event === "skip").map((e) => e.data.path).sort();
+  assert.deepEqual(skipped, [".tirion-state", "_build/a.go", "app.exe", "big.bin", "cover.out", "pkg.test"]);
+});
+
+test("tirion not ok is logged but the verified diff is still committed", async () => {
+  const dir = makeRepo();
+  const events: any[] = [];
+  const f = fakeTirion();
+  const run = f.run;
+  f.run = async (o) => ({ ...(await run(o)), ok: false, exitCode: 1, outcomeStatus: "failed" });
+  const r = await runSurgeon({ ...base(dir, f), log: { write: (e: any) => events.push(e) } });
+  assert.equal(r.tirionOk, false);
+  assert.deepEqual(r.filesChanged, ["internal/flag.go"]);
+  const ev = events.find((e) => e.event === "tirion_not_ok");
+  assert.deepEqual(ev.data, { outcomeStatus: "failed", exitCode: 1 });
 });
 
 test("prompt has flag, keep-on-path, no-tests and retry reason", async () => {

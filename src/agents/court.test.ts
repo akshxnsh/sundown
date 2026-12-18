@@ -127,7 +127,7 @@ test("behaviour builds the right commands via a fake runner", async () => {
   const seen: string[][] = [];
   const runner: Runner = async (cmd) => {
     seen.push(cmd);
-    return { exitCode: 0, output: "" };
+    return { exitCode: 0, output: cmd.includes("-run") ? "--- PASS: TestA (0s)\n--- PASS: TestB (0s)\n--- PASS: TestC (0s)\n" : "" };
   };
   const c = await checkBehaviour({
     repoDir: dir,
@@ -137,10 +137,37 @@ test("behaviour builds the right commands via a fake runner", async () => {
   });
   assert.equal(c.passed, true);
   assert.deepEqual(seen, [
-    ["go", "test", "./a", "-run", "^(TestA|TestB)$"],
-    ["go", "test", "./b", "-run", "^(TestC)$"],
+    ["go", "test", "./a", "-v", "-count=1", "-run", "^(TestA|TestB)$"],
+    ["go", "test", "./b", "-v", "-count=1", "-run", "^(TestC)$"],
     ["go", "test", "./a", "./c"],
   ]);
+});
+
+const oneBaseline = { repoDir: dir, baselineTests: ["./a:TestA", "./a:TestB/sub"], touchedPackages: [] as string[] };
+
+test("behaviour passes when every baseline test has a top-level PASS (subtest parent counts)", async () => {
+  const runner: Runner = async () => ({
+    exitCode: 0,
+    output: "=== RUN TestA\n--- PASS: TestA (0s)\n--- PASS: TestB (0s)\n    --- PASS: TestB/sub (0s)\n",
+  });
+  const c = await checkBehaviour({ ...oneBaseline, runner });
+  assert.equal(c.passed, true, c.detail);
+});
+
+test("behaviour fails when one baseline test did not run", async () => {
+  const runner: Runner = async () => ({ exitCode: 0, output: "--- PASS: TestA (0s)\nok  example/a\n" });
+  const c = await checkBehaviour({ ...oneBaseline, runner });
+  assert.equal(c.passed, false);
+  assert.match(c.detail, /baseline test TestB did not run/);
+  assert.doesNotMatch(c.detail, /baseline test TestA did not run/);
+});
+
+test("behaviour fails when no tests ran", async () => {
+  const runner: Runner = async () => ({ exitCode: 0, output: "testing: warning: no tests to run\nok  example/a\n" });
+  const c = await checkBehaviour({ ...oneBaseline, runner });
+  assert.equal(c.passed, false);
+  assert.match(c.detail, /no tests to run/);
+  assert.match(c.detail, /baseline test TestA did not run/);
 });
 
 test("touchedPackages maps go files to unique package dirs", () => {

@@ -1,0 +1,7 @@
+Fix these review findings. Read the files first; keep changes small and tested. No suppression comments.
+
+F3 (src/agents/court.ts checkBehaviour): `go test -run '^(A|B)$'` exits 0 with "no tests to run" when a baseline test no longer exists, and also passes if only some names exist. Add `-v -count=1` to the baseline `go test` commands and parse `--- PASS: <name>` lines (top-level names only; a subtest's parent counts). Fail the check if any baseline test name has no `--- PASS` (detail: "baseline test X did not run"), and also fail on "no tests to run". Tests with a fake runner: all pass, one missing, none ran.
+
+F6 (src/agents/surgeon.ts): (1) before committing, list untracked and modified files and exclude from the commit anything that is build output or tool state: `.tirion*`, `*.exe`, `*.test`, `*.out`, anything under `_build/`, and any file over 1 MB; add only the remaining paths with `git add -- <paths>`; log excluded paths as `skip` events. (2) Add `tirionOk: boolean` to SurgeryResult (types.ts) and log `tirion_not_ok` with outcomeStatus and exitCode when Tirion did not finish with run_outcome completed, still committing whatever verified diff exists (Court decides). (3) Replace the thrown "Surgeon made no changes" with a returned result flagged `noChanges: true` (empty filesChanged) so the caller can hold the flag; update oneflag.ts to print a JSON line with ok:false and reason "no changes" in that case. Update tests.
+
+Run `npm test` (Go at C:\Program Files\Go\bin) until all pass. Reply with the test summary and changed files.

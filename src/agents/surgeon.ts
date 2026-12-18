@@ -1,6 +1,6 @@
 // Surgeon: removes ONE stale flag via Tirion on branch sundown/<flag>, then verifies with git.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveInside, safeBranch, safeFlagName, safeRef, safeSessionId } from "../validate.ts";
 import type { SurgeryResult } from "../types.ts";
@@ -42,6 +42,34 @@ function gitOk(repoDir: string, args: string[]): boolean {
   } catch {
     return false;
   }
+}
+
+const MAX_COMMIT_FILE_BYTES = 1024 * 1024;
+
+/** True for build output or tool state that must never be committed. */
+export function isExcludedPath(path: string, sizeBytes?: number): boolean {
+  const segs = path.replace(/\\/g, "/").split("/");
+  const name = segs[segs.length - 1]!;
+  if (segs.some((s) => s.startsWith(".tirion") || s === "_build")) return true;
+  if (/\.(exe|test|out)$/.test(name)) return true;
+  return sizeBytes !== undefined && sizeBytes > MAX_COMMIT_FILE_BYTES;
+}
+
+/** Splits modified and untracked paths into those safe to commit and those to skip. */
+function splitChanges(repoDir: string): { include: string[]; excluded: string[] } {
+  const entries = git(repoDir, ["status", "--porcelain", "-z", "-uall"]).split("\0").filter(Boolean);
+  const include: string[] = [];
+  const excluded: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
+    const status = e.slice(0, 2);
+    const path = e.slice(3);
+    if (status[0] === "R" || status[0] === "C") i++; // next entry is the rename source
+    let size: number | undefined;
+    try { size = statSync(join(repoDir, path)).size; } catch { /* deleted */ }
+    (isExcludedPath(path, size) ? excluded : include).push(path);
+  }
+  return { include, excluded };
 }
 
 export function buildSurgeonPrompt(o: Pick<SurgeonOpts, "flag" | "flagFile" | "evidence" | "lessons" | "retryReason">): string {
@@ -104,9 +132,14 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
   const tirionSessionId = validSessionId(result.sessionId) ?? resumeSessionId ?? "unknown";
 
   // 4. Verify with git, not Tirion's word.
-  const dirty = git(repoDir, ["status", "--porcelain"]).trim() !== "";
-  if (dirty) {
-    git(repoDir, ["add", "-A"]);
+  if (!result.ok) {
+    log.write({ ...base, event: "tirion_not_ok", data: { outcomeStatus: result.outcomeStatus, exitCode: result.exitCode } });
+  }
+  const { include, excluded } = splitChanges(repoDir);
+  for (const p of excluded) log.write({ ...base, event: "skip", data: { path: p, reason: "build output or tool state" } });
+  if (include.length) git(repoDir, ["--literal-pathspecs", "add", "--", ...include]);
+  const staged = include.length > 0 && !gitOk(repoDir, ["diff", "--cached", "--quiet"]);
+  if (staged) {
     git(repoDir, [
       "-c", "user.name=Sundown",
       "-c", "user.email=sundown@users.noreply.github.com",
@@ -114,9 +147,9 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
     ]);
   }
   const names = git(repoDir, ["diff", "--name-only", `${baseBranch}...${branch}`, "--"]).split(/\r?\n/).filter(Boolean);
-  if (!dirty && names.length === 0) {
+  if (names.length === 0) {
     log.write({ ...base, event: "step_failed", data: { reason: "no changes", tirionOk: result.ok } });
-    throw new Error("Surgeon made no changes");
+    return { branch, tirionSessionId, filesChanged: [], linesRemoved: 0, linesAdded: 0, tirionOk: result.ok, noChanges: true };
   }
 
   let linesRemoved = 0;
@@ -129,8 +162,8 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
     }
   }
 
-  const out: SurgeryResult = { branch, tirionSessionId, filesChanged: names, linesRemoved, linesAdded };
+  const out: SurgeryResult = { branch, tirionSessionId, filesChanged: names, linesRemoved, linesAdded, tirionOk: result.ok };
   // Log only explicitly chosen fields.
-  log.write({ ...base, event: "step_done", data: { ...out, tirionOk: result.ok } });
+  log.write({ ...base, event: "step_done", data: { ...out } });
   return out;
 }

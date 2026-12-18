@@ -17,6 +17,8 @@ export interface SurgeryResult {
   filesChanged: string[];
   linesRemoved: number;
   linesAdded: number;
+  tirionOk: boolean; // Tirion finished with run_outcome completed
+  noChanges?: boolean; // true when the surgeon produced no diff (filesChanged is empty)
 }
 
 export interface CourtVerdict {
