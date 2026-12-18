@@ -1,0 +1,77 @@
+// GitHub access through the `gh` CLI via an injectable command runner.
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+export interface CommandResult { code: number | null; stdout: string; stderr: string }
+export type CommandRunner = (cmd: string[]) => Promise<CommandResult>;
+
+/** Default runner: spawns the command (normally `gh`) without a shell. */
+export const defaultCommandRunner: CommandRunner = (cmd) =>
+  new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    const child = spawn(cmd[0]!, cmd.slice(1), { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (c: string) => (stdout += c));
+    child.stderr.on("data", (c: string) => (stderr += c));
+    child.on("error", (e) => resolve({ code: -1, stdout, stderr: stderr + e.message }));
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+
+export interface PullRequestRef { number: number; url: string; created: boolean }
+export interface PrCheck { name: string; state: string }
+export interface PrStatus { mergeable: string; mergeStateStatus: string }
+
+export function createGithub(run: CommandRunner = defaultCommandRunner, opts: { allowedRepos: string[] } = { allowedRepos: [] }) {
+  const allowed = new Set(opts.allowedRepos);
+
+  async function gh(args: string[]): Promise<string> {
+    const r = await run(["gh", ...args]);
+    if (r.code !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")} failed (${r.code}): ${r.stderr.trim()}`);
+    return r.stdout;
+  }
+
+  return {
+    /** Idempotent: reuse an open PR for `head`, else create one. Never targets anything but main on an allowlisted repo. */
+    async openPullRequest(o: { repo: string; base: string; head: string; title: string; body: string }): Promise<PullRequestRef> {
+      if (o.base !== "main") throw new Error(`refusing to open PR: base must be "main", got "${o.base}"`);
+      if (!allowed.has(o.repo)) throw new Error(`refusing to open PR: repo "${o.repo}" is not in the allowlist`);
+
+      const listed = JSON.parse(
+        (await gh(["pr", "list", "--repo", o.repo, "--head", o.head, "--state", "open", "--json", "number,url"])) || "[]",
+      ) as { number: number; url: string }[];
+      if (listed.length) return { number: listed[0]!.number, url: listed[0]!.url, created: false };
+
+      // Body goes through a temp file to avoid command-line quoting problems.
+      const dir = mkdtempSync(join(tmpdir(), "sundown-pr-"));
+      try {
+        const bodyFile = join(dir, "body.md");
+        writeFileSync(bodyFile, o.body);
+        const out = await gh([
+          "pr", "create", "--repo", o.repo, "--base", o.base, "--head", o.head,
+          "--title", o.title, "--body-file", bodyFile,
+        ]);
+        const url = out.trim().split(/\s+/).pop() ?? "";
+        const m = /\/pull\/(\d+)/.exec(url);
+        if (!m) throw new Error(`could not parse PR url from gh output: ${out.trim()}`);
+        return { number: Number(m[1]), url, created: true };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+
+    async getPrChecks(repo: string, number: number): Promise<PrCheck[]> {
+      const out = await gh(["pr", "checks", String(number), "--repo", repo, "--json", "name,state"]);
+      return JSON.parse(out || "[]") as PrCheck[];
+    },
+
+    async getPrStatus(repo: string, number: number): Promise<PrStatus> {
+      const out = await gh(["pr", "view", String(number), "--repo", repo, "--json", "mergeStateStatus,mergeable"]);
+      const j = JSON.parse(out) as PrStatus;
+      return { mergeable: j.mergeable, mergeStateStatus: j.mergeStateStatus };
+    },
+  };
+}

@@ -1,0 +1,6 @@
+﻿session_id=sess_575a5f8b89aae4d6 exit=0 log=C:\Coding Shuttle\Sundown\docs\tirion-log\20261219-010630-T9-court-pr-sonar.md
+`npm test`: 35 tests, 35 passed, 0 failed (earlier tests included).
+
+I assumed `createGithub(run?, { allowedRepos })` takes the allowlist as a second argument. With no allowlist given, it refuses every repo.
+
+`npm test` run on its own exited 0: 35 tests, 35 passed, 0 failed (earlier tests included).

@@ -1,6 +1,7 @@
 // Court checks 1 to 3: boundaries, build, behaviour (see docs/PLAN.md).
 import { spawn } from "node:child_process";
 import type { CourtVerdict } from "../types.ts";
+import type { Sonar } from "../tools/sonar.ts";
 
 export type Check = CourtVerdict["checks"][number];
 
@@ -223,4 +224,83 @@ export async function runChecks123(o: Checks123Opts): Promise<Check[]> {
     }),
   );
   return checks;
+}
+
+/** Check 5: SonarQube gate on the PR. Only an OK gate passes; PENDING after timeout holds the flag. */
+export async function checkSonar(o: { sonar: Sonar; prNumber: number; timeoutSec?: number }): Promise<Check> {
+  const name = "sonar" as const;
+  const gate = await o.sonar.waitForGate(o.prNumber, { timeoutSec: o.timeoutSec });
+  if (gate.status === "OK") return { name, passed: true, detail: "quality gate OK" };
+  if (gate.status === "ERROR") {
+    const failed = gate.conditions.filter((c) => c.status !== "OK");
+    const issues = await o.sonar.getPullRequestIssues(o.prNumber);
+    const lines = [
+      "quality gate ERROR",
+      ...failed.map((c) => `condition ${c.metric}: ${c.status}${c.actual !== undefined ? ` (actual ${c.actual})` : ""}`),
+      ...issues.map((i) => `${i.key}: ${i.message}`),
+    ];
+    return { name, passed: false, detail: lines.join("\n"), sonarIssueKeys: issues.map((i) => i.key) };
+  }
+  return { name, passed: false, detail: gate.status === "PENDING" ? "no gate result" : `gate status ${gate.status}: no gate result` };
+}
+
+/** Markdown PR description (see docs/PLAN.md "Trust and verification"). */
+export function buildPrBody(o: {
+  flag: string;
+  evidence: string[];
+  filesChanged: string[];
+  linesRemoved: number;
+  linesAdded: number;
+  testsKept: string[];
+  testsChanged: string[];
+  gate: string;
+  retries: number;
+  tirionSessionId: string;
+}): string {
+  const list = (xs: string[]) => (xs.length ? xs.map((x) => `- ${x}`).join("\n") : "- none");
+  return [
+    "**Sundown never merges. A person must review this pull request before it is merged.**",
+    "",
+    `## Flag removed: \`${o.flag}\``,
+    "",
+    "## Evidence",
+    list(o.evidence),
+    "",
+    "## Size",
+    `Lines removed: ${o.linesRemoved}, lines added: ${o.linesAdded}`,
+    "",
+    "## Files touched",
+    list(o.filesChanged),
+    "",
+    "## Tests passing with the flag on, before and after",
+    list(o.testsKept),
+    "",
+    "## Tests changed",
+    list(o.testsChanged),
+    "",
+    "## SonarQube gate",
+    o.gate,
+    "",
+    "## Retries",
+    String(o.retries),
+    "",
+    "## Tirion session",
+    o.tirionSessionId,
+    "",
+  ].join("\n");
+}
+
+/** Final verdict: ready if all passed; retry with a concrete reason while attempts remain; else held. */
+export function decideVerdict(o: { checks: Check[]; attempt: number; maxRetries?: number }): CourtVerdict {
+  const maxRetries = o.maxRetries ?? 2;
+  const failed = o.checks.filter((c) => !c.passed);
+  if (failed.length === 0) return { outcome: "ready", attempt: o.attempt, checks: o.checks };
+  if (o.attempt > maxRetries) return { outcome: "held", attempt: o.attempt, checks: o.checks };
+  const reason = failed
+    .map((c) => {
+      const keys = c.sonarIssueKeys?.length ? `\nSonarQube issue keys: ${c.sonarIssueKeys.join(", ")}` : "";
+      return `Check "${c.name}" failed: ${c.detail}${keys}`;
+    })
+    .join("\n\n");
+  return { outcome: "retry", attempt: o.attempt, checks: o.checks, reasonForSurgeon: reason };
 }
