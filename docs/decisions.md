@@ -65,3 +65,12 @@ Node 22.24.0 (nvm), Go 1.27.5 (~/.local/go), gh 2.108.0, staticcheck 2026.2.2, a
 
 ### C12 ANSWERED (from the official hackathon page FAQ, no Discord ask needed)
 Source: https://www.wemakedevs.org/hackathons/nightshift. FAQ: "A personal repo, a fork of an open-source project or a sample project is fine." The submission must be "A public GitHub repo with your project, started during the hackathon." Rule 2: code, agents and SonarQube project must be created during the hackathon. So: a new Sundown repo plus pre-existing Gitaly/Mattermost forks (or imports) as targets is allowed. Never send anything upstream.
+
+## T3 PASSED (2026-12-19, Windows native, Node 22.24, Omega core 1.5.0, Tirion 0.5.0.983)
+Spike in `spike/` (written by Tirion; prompts and replies in docs/tirion-log/): an Omega checkpointed workflow (`defineWorkflow` + `AgentWorkflowRunner`, file run store under spike/.run) with steps prepare, tirion_edit, finish. `node plug-test.mjs` starts the run, waits until Tirion has made part2.txt (half done), hard-kills the whole process tree (taskkill /T /F), then runs `node run.mjs resume`.
+Result (PASS): `prepare` ran once and was skipped on resume ("skip prepare (already done)"); `tirion_edit` has 1 start + 1 resume event with the SAME Tirion session id (`tirion --resume <id>` continued the half-done edit); part1..part6 exist and target.txt is alpha then beta; `finish` ran once.
+Findings:
+- Omega prints `OMEGA_WORKFLOW_TOOL_JOURNAL_ABSENT`: a tool step in flight when the process dies re-runs on resume (no durable tool journal). Our step is written to be safe to run twice (it resumes the saved Tirion session). A durable tool journal (`workflowRunStoreToolJournal`) can be added later.
+- Omega works natively on Windows for this use (partial-support note in its README did not bite). WSL stays available, with WSL Tirion still unsigned-in.
+- RELIABILITY RISK: Tirion on the `claude_code` provider (Claude Code Pro plan) failed several times mid-task with "provider stream failed: Claude Code stopped before it answered; gave up after 5 reconnect attempts" on longer prompts (about 1 minute in), and the failed run exits 1 with empty final text. Short runs are fine. For the official night run use a real API-key provider (set in `.env`) and make every step retry once with `--resume`; Court/Surgeon must verify by diff and tests, never by Tirion's exit code.
+- Wrapper `scripts/tirion-run.ps1` logs every prompt and reply; it passes the prompt with `--prompt @file` because PowerShell 5.1 mangles quotes in long inline prompts (exit 2).

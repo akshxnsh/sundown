@@ -1,0 +1,1 @@
+Continue the task from the original prompt (spike/prompt-t3.txt). Check what already exists in spike/ (workflow.mjs, run.mjs, plug-test.mjs), finish whatever is missing or broken, then run node plug-test.mjs from spike/ and iterate until it prints PASS. Reply with the PASS/FAIL output, the exact Omega API names you used, and any doc differences.

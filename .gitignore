@@ -3,3 +3,7 @@
 media/clips/
 *.log.tmp
 dist/
+
+spike/.run/
+spike/scratch/
+spike/t3-run*.out
