@@ -13,7 +13,8 @@ export interface SonarOpts {
 }
 
 export function createSonar(o: SonarOpts) {
-  const baseUrl = (o.baseUrl ?? "https://sonarcloud.io").replace(/\/+$/, "");
+  let baseUrl = o.baseUrl ?? "https://sonarcloud.io";
+  while (baseUrl.endsWith("/")) baseUrl = baseUrl.slice(0, -1);
   const token = o.token ?? process.env.SONAR_TOKEN ?? "";
   const doFetch = o.fetchImpl ?? fetch;
 

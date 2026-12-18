@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveInside, safeBranch, safeFlagName, safeRef, safeSessionId } from "../validate.ts";
 import type { SurgeryResult } from "../types.ts";
+import { GIT_BIN } from "../tools/bins.ts";
 import { runTirion as defaultRunTirion } from "../tools/tirion.ts";
 import type { TirionOpts, TirionResult } from "../tools/tirion.ts";
 
@@ -31,7 +32,7 @@ function validSessionId(id: unknown): string | undefined {
 }
 
 function git(repoDir: string, args: string[]): string {
-  return execFileSync("git", ["-C", repoDir, ...args], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  return execFileSync(GIT_BIN, ["-C", repoDir, ...args], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
 }
 
 function gitOk(repoDir: string, args: string[]): boolean {

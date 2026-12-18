@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import type { CourtVerdict } from "../types.ts";
 import type { Sonar } from "../tools/sonar.ts";
 import { safePackagePath, safeRef } from "../validate.ts";
+import { resolveExecutable } from "../tools/bins.ts";
 
 export type Check = CourtVerdict["checks"][number];
 
@@ -30,7 +31,7 @@ export const defaultRunner: Runner = (cmd, { cwd, timeoutSec }) =>
     let output = "";
     let timedOut = false;
     let done = false;
-    const child = spawn(cmd[0]!, cmd.slice(1), {
+    const child = spawn(resolveExecutable(cmd[0]!), cmd.slice(1), {
       cwd,
       shell: false,
       windowsHide: true,

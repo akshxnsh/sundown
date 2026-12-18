@@ -25,8 +25,8 @@ export interface PullRequestRef { number: number; url: string; created: boolean 
 export interface PrCheck { name: string; state: string }
 export interface PrStatus { mergeable: string; mergeStateStatus: string }
 
-export function createGithub(run: CommandRunner = defaultCommandRunner, opts: { allowedRepos: string[] } = { allowedRepos: [] }) {
-  const allowed = new Set(opts.allowedRepos);
+export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: { allowedRepos: string[] }) {
+  const allowed = new Set(opts?.allowedRepos ?? []);
 
   async function gh(args: string[]): Promise<string> {
     const r = await run(["gh", ...args]);

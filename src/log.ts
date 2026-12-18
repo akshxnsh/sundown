@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import type { LogEvent } from "./types.ts";
 import { resolveInside } from "./validate.ts";
 
-const SECRET_KEY = /token|key|secret|password/i;
+const SECRET_KEY = /^(token|apikey|api_key|secret|password|authorization|sonar_token|github_token)$|(token|secret)$/i;
 
 /** Deep-copy `value`, replacing values of secret-looking keys with "[redacted]". */
 export function redact(value: unknown): unknown {

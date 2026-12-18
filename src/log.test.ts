@@ -36,6 +36,23 @@ test("redacts secrets deeply", () => {
   assert.ok(!JSON.stringify(log.read()).includes("abc"));
 });
 
+test("keeps sonarIssueKeys and session ids visible, redacts exact secret names", () => {
+  const log = createRunLog(tmpFile(), "run1");
+  const e = log.write({
+    agent: "system",
+    event: "x",
+    data: { sonarIssueKeys: ["K1"], sessionId: "s", tirionSessionId: "t", token: "x", myToken: "y", clientSecret: "z" },
+  });
+  assert.deepEqual(e.data, {
+    sonarIssueKeys: ["K1"],
+    sessionId: "s",
+    tirionSessionId: "t",
+    token: "[redacted]",
+    myToken: "[redacted]",
+    clientSecret: "[redacted]",
+  });
+});
+
 test("rejects a log path outside the runs directory", () => {
   assert.throws(() => createRunLog(join(root, "..", "evil.jsonl"), "r"));
 });
