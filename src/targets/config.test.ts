@@ -22,7 +22,7 @@ test("loads the shipped sundown.targets.yml", () => {
   assert.equal(g.container, "golang:1.27");
   assert.deepEqual(g.regenerate, ["make", "gen-feature-toggles"]);
   assert.equal(g.flagDiscovery.onByDefault, 'Expression: "true" and Stage GeneralAvailability');
-  assert.equal(g.generatedPaths.length, 4);
+  assert.equal(g.generatedPaths.length, 5);
   assert.equal(t["grafana-ts"]!.adapter, "typescript");
   assert.equal(t["grafana-ts"]!.container, "node:22");
   const m = t.mattermost!;

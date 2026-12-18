@@ -109,3 +109,10 @@ Judging weights: Tirion + SonarQube 25 (issues found and fixed), Omega 25 (clear
 
 ## Open: SonarQube gate on sundown main is still ERROR (2026-12-19)
 - After S1/S2/S3, 15 issues remain (new_security_rating 3): tssecurity:S8707/S8705 taint flows from the CLI args in oneflag.ts (our validate.ts helpers are not recognised as sanitizers), 3 regex S8786 findings, S4036 PATH in court.ts and two spike files. Flows are saved in prompts/sonar-flows.txt; prompts/s4.txt is the next Tirion step (fix at the CLI chokepoint). The first S4 attempt was cut off by Tirion stream drops and left a half edit that broke 6 tests, so it was reverted; the Tirion logs are kept.
+
+## Hand edits (Claude Code, tiny fixes)
+- 2026-12-19: `src/targets/config.test.ts` line 25, expected generatedPaths count 4 to 5 after adding `packages/grafana-data/src/types/featureToggles.gen.ts` (config change; Surgeon's first Grafana run showed `make gen-feature-toggles` also rewrites that file).
+- 2026-12-19: `sundown.targets.yml` generatedPaths for both Grafana targets, same reason.
+
+## Pacing and limits (requirements from Akshansh, for T13)
+- The official run must not stall on the Pro usage limit: cap Tirion calls per hour, cooldown between flags, and on a limit or stream error hold the flag, back off and retry (waits of up to an hour or more, each logged as a "limit pause" and shown in the Morning Report) rather than fail or spin. Akshansh will time the run so the limit resets once mid-run. Measure one full flag's cost (wall time, Tirion calls) and log it.
