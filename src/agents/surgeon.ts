@@ -7,6 +7,8 @@ import type { SurgeryResult } from "../types.ts";
 import { GIT_BIN } from "../tools/bins.ts";
 import { runTirion as defaultRunTirion } from "../tools/tirion.ts";
 import type { TirionOpts, TirionResult } from "../tools/tirion.ts";
+import type { TargetAdapter } from "../targets/adapter.ts";
+import { goAdapter } from "../targets/go.ts";
 
 export interface SurgeonOpts {
   repoDir: string;
@@ -20,6 +22,7 @@ export interface SurgeonOpts {
   log: { write: (e: any) => unknown };
   runTirion?: (o: TirionOpts) => Promise<TirionResult>;
   sessionFile?: string;
+  adapter?: TargetAdapter;
 }
 
 /** Returns the id only if it is a well-formed session id; otherwise undefined. */
@@ -47,16 +50,15 @@ function gitOk(repoDir: string, args: string[]): boolean {
 const MAX_COMMIT_FILE_BYTES = 1024 * 1024;
 
 /** True for build output or tool state that must never be committed. */
-export function isExcludedPath(path: string, sizeBytes?: number): boolean {
+export function isExcludedPath(path: string, sizeBytes?: number, adapter: TargetAdapter = goAdapter): boolean {
   const segs = path.replace(/\\/g, "/").split("/");
-  const name = segs[segs.length - 1]!;
   if (segs.some((s) => s.startsWith(".tirion") || s === "_build")) return true;
-  if (/\.(exe|test|out)$/.test(name)) return true;
+  if (adapter.isBuildArtifact(path)) return true;
   return sizeBytes !== undefined && sizeBytes > MAX_COMMIT_FILE_BYTES;
 }
 
 /** Splits modified and untracked paths into those safe to commit and those to skip. */
-function splitChanges(repoDir: string): { include: string[]; excluded: string[] } {
+function splitChanges(repoDir: string, adapter: TargetAdapter): { include: string[]; excluded: string[] } {
   const entries = git(repoDir, ["status", "--porcelain", "-z", "-uall"]).split("\0").filter(Boolean);
   const include: string[] = [];
   const excluded: string[] = [];
@@ -67,17 +69,19 @@ function splitChanges(repoDir: string): { include: string[]; excluded: string[] 
     if (status[0] === "R" || status[0] === "C") i++; // next entry is the rename source
     let size: number | undefined;
     try { size = statSync(join(repoDir, path)).size; } catch { /* deleted */ }
-    (isExcludedPath(path, size) ? excluded : include).push(path);
+    (isExcludedPath(path, size, adapter) ? excluded : include).push(path);
   }
   return { include, excluded };
 }
 
-export function buildSurgeonPrompt(o: Pick<SurgeonOpts, "flag" | "flagFile" | "evidence" | "lessons" | "retryReason">): string {
+export function buildSurgeonPrompt(o: Pick<SurgeonOpts, "flag" | "flagFile" | "evidence" | "lessons" | "retryReason" | "adapter">): string {
+  const adapter = o.adapter ?? goAdapter;
   const parts = [
-    `Remove the stale feature flag \`${o.flag}\` (defined in ${o.flagFile}) from this Go codebase.`,
+    `Remove the feature flag \`${o.flag}\` (defined in ${o.flagFile}) from this codebase.`,
     "The flag has been ON for everyone, so KEEP the code path that runs when the flag is on and DELETE the code path that runs when it is off, delete the flag definition and its registration, and delete every helper, constant, import or fixture that only the removed path used.",
-    "Do NOT edit any `_test.go` file or testdata (a separate agent handles tests).",
-    "Run `go build ./...` and fix compile errors in non-test files. Do not commit.",
+    `Do NOT edit any ${adapter.testFileHint} (a separate agent handles tests).`,
+    adapter.forceFlagOnTests(o.flag),
+    `Run \`${adapter.buildCommand().join(" ")}\` and fix compile errors in non-test files. Do not commit.`,
     `Evidence it is safe: ${o.evidence.join("; ")}.`,
   ];
   if (o.lessons?.length) parts.push(`Lessons from earlier flags: ${o.lessons.join("; ")}.`);
@@ -87,6 +91,7 @@ export function buildSurgeonPrompt(o: Pick<SurgeonOpts, "flag" | "flagFile" | "e
 
 export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
   const { repoDir, log } = opts;
+  const adapter = opts.adapter ?? goAdapter;
   const flag = safeFlagName(opts.flag);
   const baseBranch = safeRef(opts.baseBranch);
   const branch = safeBranch(`sundown/${flag}`);
@@ -115,7 +120,7 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
   }
   if (resumeSessionId) log.write({ ...base, event: "resume", data: { sessionId: resumeSessionId } });
 
-  const prompt = buildSurgeonPrompt(opts);
+  const prompt = buildSurgeonPrompt({ ...opts, adapter });
   const result = await runTirion({
     prompt,
     cwd: repoDir,
@@ -135,7 +140,7 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
   if (!result.ok) {
     log.write({ ...base, event: "tirion_not_ok", data: { outcomeStatus: result.outcomeStatus, exitCode: result.exitCode } });
   }
-  const { include, excluded } = splitChanges(repoDir);
+  const { include, excluded } = splitChanges(repoDir, adapter);
   for (const p of excluded) log.write({ ...base, event: "skip", data: { path: p, reason: "build output or tool state" } });
   if (include.length) git(repoDir, ["--literal-pathspecs", "add", "--", ...include]);
   const staged = include.length > 0 && !gitOk(repoDir, ["diff", "--cached", "--quiet"]);

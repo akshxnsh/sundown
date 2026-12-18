@@ -2,9 +2,12 @@
 import { spawn } from "node:child_process";
 import type { CourtVerdict } from "../types.ts";
 import type { Sonar } from "../tools/sonar.ts";
-import { safePackagePath, safeRef } from "../validate.ts";
+import { safeRef } from "../validate.ts";
 import { resolveExecutable } from "../tools/bins.ts";
-import { dockerGoCommand } from "../tools/godocker.ts";
+import { dockerCommand } from "../tools/godocker.ts";
+import type { ContainerOpts } from "../tools/godocker.ts";
+import type { TargetAdapter } from "../targets/adapter.ts";
+import { goAdapter } from "../targets/go.ts";
 
 export type Check = CourtVerdict["checks"][number];
 
@@ -13,7 +16,19 @@ export interface RunResult {
   output: string; // stdout + stderr combined
   timedOut?: boolean;
 }
-export type Runner = (cmd: string[], opts: { cwd: string; timeoutSec: number }) => Promise<RunResult>;
+export interface RunOpts {
+  cwd: string;
+  timeoutSec: number;
+  /** When set, the command runs inside this container image. */
+  container?: ContainerOpts;
+}
+export type Runner = (cmd: string[], opts: RunOpts) => Promise<RunResult>;
+
+/** Run options for a command that belongs to the adapter's toolchain. */
+function adapterRun(adapter: TargetAdapter, cwd: string, timeoutSec: number): RunOpts {
+  const image = adapter.containerImage;
+  return { cwd, timeoutSec, ...(image ? { container: { image, ...adapter.containerOpts } } : {}) };
+}
 
 function killTree(pid: number | undefined) {
   if (!pid) return;
@@ -27,16 +42,15 @@ function killTree(pid: number | undefined) {
 }
 
 /** Default runner: real process, timeout, kills the whole process tree. */
-export const defaultRunner: Runner = (cmd, { cwd, timeoutSec }) =>
+export const defaultRunner: Runner = (cmd, { cwd, timeoutSec, container }) =>
   new Promise((resolve) => {
     let output = "";
     let timedOut = false;
     let done = false;
     let argv = cmd;
-    const image = process.env.SUNDOWN_GO_DOCKER;
-    if (image && cmd[0] === "go") {
+    if (container) {
       try {
-        argv = dockerGoCommand(image, cwd, cmd);
+        argv = dockerCommand(container, cwd, cmd);
       } catch (e) {
         resolve({ exitCode: -1, output: `docker mode error: ${(e as Error).message}\n` });
         return;
@@ -78,10 +92,11 @@ function lastLines(text: string, n = 40): string {
 
 const toPosix = (p: string) => p.replace(/\\/g, "/");
 
-export function isTestFile(path: string): boolean {
-  const p = toPosix(path);
-  return p.endsWith("_test.go") || p.startsWith("testdata/") || p.includes("/testdata/");
-}
+/** Compatibility re-export: the default (Go) adapter's test file rule. */
+export const isTestFile = (path: string): boolean => goAdapter.isTestFile(path);
+
+/** Compatibility re-export: the default (Go) adapter's unit mapping. */
+export const touchedPackages = (changed: string[]): string[] => goAdapter.unitsFor(changed);
 
 async function gitLines(repoDir: string, args: string[]): Promise<{ ok: boolean; lines: string[]; output: string }> {
   const r = await defaultRunner(["git", "-C", repoDir, ...args], { cwd: repoDir, timeoutSec: 60 });
@@ -108,16 +123,19 @@ export async function checkBoundaries(o: {
   baseRef: string;
   branch: string;
   role: "surgeon" | "testMedic";
+  adapter?: TargetAdapter;
 }): Promise<Check> {
   const name = "boundaries" as const;
+  const adapter = o.adapter ?? goAdapter;
   const d = await changedFiles(o.repoDir, o.baseRef, o.branch);
   if (!d.ok) return { name, passed: false, detail: `git diff failed: ${d.error}` };
   if (d.files.length === 0) return { name, passed: false, detail: "no changes" };
+  const hand = adapter.regenerateCommand() === null; // without a regenerate step, generated files can only be hand edited
   const offending = d.files.filter((f) =>
-    o.role === "surgeon" ? isTestFile(f) : !toPosix(f).endsWith("_test.go"),
+    o.role === "surgeon" ? adapter.isTestFile(f) || (hand && adapter.isGeneratedFile(f)) : !adapter.isTestFile(f),
   );
   if (offending.length) {
-    const why = o.role === "surgeon" ? "surgeon may not touch test files" : "testMedic may touch only *_test.go files";
+    const why = o.role === "surgeon" ? "surgeon may not touch test files or hand-edit generated files" : "testMedic may touch only test files";
     return { name, passed: false, detail: `${why}: ${offending.join(", ")}` };
   }
   return { name, passed: true, detail: `${d.files.length} file(s) changed, all allowed for ${o.role}` };
@@ -128,10 +146,12 @@ export async function checkBuild(o: {
   command?: string[];
   timeoutSec?: number;
   runner?: Runner;
+  adapter?: TargetAdapter;
 }): Promise<Check> {
   const name = "build" as const;
-  const cmd = o.command ?? ["go", "build", "./..."];
-  const r = await (o.runner ?? defaultRunner)(cmd, { cwd: o.repoDir, timeoutSec: o.timeoutSec ?? 300 });
+  const adapter = o.adapter ?? goAdapter;
+  const cmd = o.command ?? adapter.buildCommand();
+  const r = await (o.runner ?? defaultRunner)(cmd, adapterRun(adapter, o.repoDir, o.timeoutSec ?? 300));
   if (r.exitCode === 0) return { name, passed: true, detail: `${cmd.join(" ")} ok` };
   const prefix = r.timedOut ? "timed out\n" : "";
   return { name, passed: false, detail: prefix + lastLines(r.output, 40) };
@@ -145,33 +165,20 @@ function parseBaseline(s: string): { pkg: string; test: string } | undefined {
   return { pkg: s.slice(0, i), test };
 }
 
-function failingTests(output: string): string[] {
-  const out: string[] = [];
-  for (const raw of output.replace(/\r\n/g, "\n").split("\n")) {
-    const m = /^\s*--- FAIL: (\S+)/.exec(raw);
-    if (m) out.push(m[1]!);
-  }
-  return out;
-}
-
-/** Top-level tests with a `--- PASS:` line (subtests are indented and ignored). */
-function passingTests(output: string): Set<string> {
-  const out = new Set<string>();
-  for (const raw of output.replace(/\r\n/g, "\n").split("\n")) {
-    const m = /^--- PASS: (\S+)/.exec(raw);
-    if (m) out.add(m[1]!);
-  }
-  return out;
-}
-
 export async function checkBehaviour(o: {
   repoDir: string;
   baselineTests: string[];
-  touchedPackages: string[];
+  /** Units (packages or test files) touched by the change. */
+  units?: string[];
+  /** Older name for `units`. */
+  touchedPackages?: string[];
   runner?: Runner;
   timeoutSec?: number;
+  adapter?: TargetAdapter;
 }): Promise<Check> {
   const name = "behaviour" as const;
+  const adapter = o.adapter ?? goAdapter;
+  const touchedUnits = o.units ?? o.touchedPackages ?? [];
   const runner = o.runner ?? defaultRunner;
   const timeoutSec = o.timeoutSec ?? 600;
   const byPkg = new Map<string, Set<string>>();
@@ -183,38 +190,38 @@ export async function checkBehaviour(o: {
   }
   if (bad.length) return { name, passed: false, detail: `malformed baseline test entries: ${bad.join(", ")}` };
   const badPkgs: string[] = [];
-  for (const pkg of [...byPkg.keys(), ...o.touchedPackages]) {
-    try { safePackagePath(pkg); } catch { badPkgs.push(pkg); }
+  for (const pkg of [...byPkg.keys(), ...touchedUnits]) {
+    try { adapter.validateUnit(pkg); } catch { badPkgs.push(pkg); }
   }
-  if (badPkgs.length) return { name, passed: false, detail: `invalid package paths: ${[...new Set(badPkgs)].join(", ")}` };
+  if (badPkgs.length) return { name, passed: false, detail: `invalid test units: ${[...new Set(badPkgs)].join(", ")}` };
 
   const runs: { label: string; cmd: string[]; expect?: string[] }[] = [];
   for (const [pkg, tests] of byPkg) {
     runs.push({
       label: `baseline ${pkg}`,
-      cmd: ["go", "test", pkg, "-v", "-count=1", "-run", `^(${[...tests].join("|")})$`],
+      cmd: adapter.testCommand({ units: [pkg], names: [...tests] }),
       expect: [...tests],
     });
   }
-  const touched = [...new Set(o.touchedPackages)];
-  if (touched.length) runs.push({ label: "touched packages", cmd: ["go", "test", ...touched] });
+  const touched = [...new Set(touchedUnits)];
+  if (touched.length) runs.push({ label: "touched units", cmd: adapter.testCommand({ units: touched }) });
   if (!runs.length) return { name, passed: true, detail: "no tests to run" };
 
   const failures: string[] = [];
   const extra: string[] = [];
   for (const run of runs) {
-    const r = await runner(run.cmd, { cwd: o.repoDir, timeoutSec });
+    const r = await runner(run.cmd, adapterRun(adapter, o.repoDir, timeoutSec));
     if (r.exitCode === 0) {
       if (run.expect) {
-        if (/no tests to run/.test(r.output)) extra.push(`${run.label}: no tests to run`);
-        const passed = passingTests(r.output);
+        if (adapter.noTestsRan(r.output)) extra.push(`${run.label}: no tests to run`);
+        const passed = new Set(adapter.parseTestResults(r.output));
         for (const t of run.expect) {
           if (!passed.has(t)) extra.push(`${run.label}: baseline test ${t} did not run`);
         }
       }
       continue;
     }
-    const fails = failingTests(r.output);
+    const fails = adapter.parseTestFailures(r.output);
     if (r.timedOut) extra.push(`${run.label}: timed out`);
     else if (fails.length) failures.push(...fails.map((t) => `${t} (${run.label})`));
     else extra.push(`${run.label}: failed\n${lastLines(r.output, 40)}`);
@@ -226,18 +233,6 @@ export async function checkBehaviour(o: {
   return { name, passed: false, detail: parts.join("\n") };
 }
 
-/** Map changed Go files to unique "./dir" package paths. */
-export function touchedPackages(changed: string[]): string[] {
-  const set = new Set<string>();
-  for (const f of changed) {
-    const p = toPosix(f);
-    if (!p.endsWith(".go")) continue;
-    const i = p.lastIndexOf("/");
-    set.add(i < 0 ? "." : `./${p.slice(0, i)}`);
-  }
-  return [...set];
-}
-
 export interface Checks123Opts {
   repoDir: string;
   baseRef: string;
@@ -247,6 +242,7 @@ export interface Checks123Opts {
   buildCommand?: string[];
   runner?: Runner;
   timeoutSec?: number;
+  adapter?: TargetAdapter;
 }
 
 /** Runs boundaries, build, behaviour in order; stops at the first failure. */
@@ -256,7 +252,7 @@ export async function runChecks123(o: Checks123Opts): Promise<Check[]> {
   checks.push(b);
   if (!b.passed) return checks;
 
-  const bu = await checkBuild({ repoDir: o.repoDir, command: o.buildCommand, timeoutSec: o.timeoutSec, runner: o.runner });
+  const bu = await checkBuild({ repoDir: o.repoDir, command: o.buildCommand, timeoutSec: o.timeoutSec, runner: o.runner, adapter: o.adapter });
   checks.push(bu);
   if (!bu.passed) return checks;
 
@@ -265,8 +261,9 @@ export async function runChecks123(o: Checks123Opts): Promise<Check[]> {
     await checkBehaviour({
       repoDir: o.repoDir,
       baselineTests: o.baselineTests,
-      touchedPackages: touchedPackages(d.files),
+      units: (o.adapter ?? goAdapter).unitsFor(d.files),
       runner: o.runner,
+      adapter: o.adapter,
       timeoutSec: o.timeoutSec,
     }),
   );

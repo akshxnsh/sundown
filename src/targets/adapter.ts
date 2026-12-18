@@ -1,0 +1,35 @@
+// Per-target adapter: everything language specific lives behind this interface.
+import type { ContainerOpts } from "../tools/godocker.ts";
+
+export interface TargetAdapter {
+  name: string;
+  /** Test files and fixtures. Court's boundaries check and Test Medic use this. */
+  isTestFile(path: string): boolean;
+  /** Human text describing test files, for agent prompts. */
+  testFileHint: string;
+  /** Files a tool regenerates; Surgeon may not hand-edit them. */
+  isGeneratedFile(path: string): boolean;
+  /** Build output or tool state that must never be committed. */
+  isBuildArtifact(path: string): boolean;
+  buildCommand(): string[];
+  /** `units` are packages or test files touched; `names` are baseline test names to run. */
+  testCommand(o: { units: string[]; names?: string[] }): string[];
+  /** Top-level tests that passed in the test command's output. */
+  parseTestResults(output: string): string[];
+  /** Names of tests that failed in the test command's output. */
+  parseTestFailures(output: string): string[];
+  /** True when the output says the selection matched no tests. */
+  noTestsRan(output: string): boolean;
+  /** Validates a unit string before it reaches a command line; throws when unsafe. */
+  validateUnit(unit: string): string;
+  /** Changed files to the units whose tests must run. */
+  unitsFor(changedFiles: string[]): string[];
+  /** One-line hint on how tests force a feature flag. */
+  forceFlagOnTests(flagName: string): string;
+  deadCodeCommand(units: string[]): string[] | null;
+  regenerateCommand(): string[] | null;
+  /** When set, commands run through Docker with this image. */
+  containerImage?: string;
+  /** Extra docker env and mounts for the container. */
+  containerOpts?: Omit<ContainerOpts, "image">;
+}

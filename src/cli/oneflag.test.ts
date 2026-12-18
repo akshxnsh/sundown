@@ -29,6 +29,12 @@ test("--test-medic is optional and off by default", () => {
   assert.equal(parseOneFlagArgs([...base, "--test-medic"]).testMedic, true);
 });
 
+test("--adapter defaults to go and rejects unknown names", () => {
+  assert.equal(parseOneFlagArgs(base).adapter, "go");
+  assert.equal(parseOneFlagArgs([...base, "--adapter", "go"]).adapter, "go");
+  assert.throws(() => parseOneFlagArgs([...base, "--adapter", "nope"]), /unknown adapter/);
+});
+
 test("rejects missing and invalid args", () => {
   assert.throws(() => parseOneFlagArgs(base.slice(2)), /--repo-dir/);
   assert.throws(() => parseOneFlagArgs(base.map((x) => (x === "gitaly" ? "other" : x))), /--repo must be/);

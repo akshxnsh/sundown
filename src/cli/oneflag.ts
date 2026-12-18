@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process";
 import { GIT_BIN } from "../tools/bins.ts";
 import { createRunLog } from "../log.ts";
 import type { Repo } from "../types.ts";
+import { getAdapter } from "../targets/index.ts";
 
 export interface OneFlagArgs {
   repoDir: string;
@@ -22,6 +23,7 @@ export interface OneFlagArgs {
   retryReason?: string;
   runId?: string;
   testMedic: boolean;
+  adapter: string;
 }
 
 export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
@@ -37,6 +39,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
       "retry-reason": { type: "string" },
       "run-id": { type: "string" },
       "test-medic": { type: "boolean" },
+      adapter: { type: "string" },
     },
     allowPositionals: false,
     strict: true,
@@ -57,6 +60,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
     retryReason: values["retry-reason"],
     runId: values["run-id"],
     testMedic: values["test-medic"] === true,
+    adapter: getAdapter(values.adapter ?? "go").name,
   };
 }
 
@@ -66,6 +70,7 @@ async function main(): Promise<number> {
   const day = new Date().toISOString().slice(0, 10);
   const log = createRunLog(resolve("runs", day, `${runId}.jsonl`), runId);
   const repoDir = resolve(a.repoDir);
+  const adapter = getAdapter(a.adapter);
 
   const surgery = await runSurgeon({
     repoDir,
@@ -74,6 +79,7 @@ async function main(): Promise<number> {
     flagFile: a.flagFile,
     evidence: a.evidence,
     retryReason: a.retryReason,
+    adapter,
     log: log as { write: (e: any) => unknown },
   });
   if (surgery.noChanges) {
@@ -88,6 +94,7 @@ async function main(): Promise<number> {
     branch,
     role: "surgeon",
     baselineTests: a.baseline,
+    adapter,
   });
   let medic: TestMedicResult | undefined;
   let expected = 3;
@@ -97,6 +104,7 @@ async function main(): Promise<number> {
       repoDir,
       flag: a.flag,
       failureOutput: behaviour.detail,
+      adapter,
       log: log as { write: (e: any) => unknown },
     });
     if (!medic.noChanges) {
@@ -107,8 +115,9 @@ async function main(): Promise<number> {
         branch: surgeonCommit,
         role: "surgeon",
         baselineTests: a.baseline,
+        adapter,
       });
-      const medicBoundary = await checkBoundaries({ repoDir, baseRef: surgeonCommit, branch: "HEAD", role: "testMedic" });
+      const medicBoundary = await checkBoundaries({ repoDir, baseRef: surgeonCommit, branch: "HEAD", role: "testMedic", adapter });
       checks = [...checks, { ...medicBoundary, detail: `testMedic commits: ${medicBoundary.detail}` }];
       expected = 4;
     }

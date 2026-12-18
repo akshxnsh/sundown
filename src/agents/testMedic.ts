@@ -6,7 +6,8 @@ import { resolveInside, safeBranch, safeFlagName, safeSessionId } from "../valid
 import { GIT_BIN } from "../tools/bins.ts";
 import { runTirion as defaultRunTirion } from "../tools/tirion.ts";
 import type { TirionOpts, TirionResult } from "../tools/tirion.ts";
-import { isTestFile } from "./court.ts";
+import type { TargetAdapter } from "../targets/adapter.ts";
+import { goAdapter } from "../targets/go.ts";
 
 export interface TestMedicOpts {
   repoDir: string;
@@ -16,6 +17,7 @@ export interface TestMedicOpts {
   log: { write: (e: any) => unknown };
   runTirion?: (o: TirionOpts) => Promise<TirionResult>;
   sessionFile?: string;
+  adapter?: TargetAdapter;
 }
 
 export interface TestMedicResult {
@@ -51,11 +53,13 @@ function gitOk(repoDir: string, args: string[]): boolean {
 
 const lines = (s: string) => s.split(/\r?\n/).filter(Boolean);
 
-export function buildTestMedicPrompt(o: Pick<TestMedicOpts, "flag" | "failureOutput">): string {
+export function buildTestMedicPrompt(o: Pick<TestMedicOpts, "flag" | "failureOutput" | "adapter">): string {
+  const adapter = o.adapter ?? goAdapter;
   return [
-    `Surgeon removed the feature flag \`${o.flag}\` from this Go codebase, keeping the behaviour when the flag is on.`,
+    `Surgeon removed the feature flag \`${o.flag}\` from this codebase, keeping the behaviour when the flag is on.`,
     `The tests now fail to build or run, as shown here:\n${o.failureOutput}\n`,
-    "Edit ONLY test files (names ending _test.go, or files under testdata/) so the tests no longer reference the removed flag.",
+    `Edit ONLY test files (any ${adapter.testFileHint}) so the tests no longer reference the removed flag.`,
+    adapter.forceFlagOnTests(o.flag),
     "Keep the \"flag on\" behaviour as the only tested path. Do not weaken or delete assertions.",
     "If a test only existed to cover the flag-off path, remove just that case.",
     "Do not touch non-test files. Do not commit.",
@@ -71,6 +75,7 @@ function dirtyFiles(repoDir: string): { tracked: string[]; untracked: string[] }
 
 export async function runTestMedic(opts: TestMedicOpts): Promise<TestMedicResult> {
   const { repoDir, log } = opts;
+  const adapter = opts.adapter ?? goAdapter;
   const flag = safeFlagName(opts.flag);
   const branch = safeBranch(`sundown/${flag}`);
   const runTirion = opts.runTirion ?? defaultRunTirion;
@@ -96,7 +101,7 @@ export async function runTestMedic(opts: TestMedicOpts): Promise<TestMedicResult
   if (resumeSessionId) log.write({ ...base, event: "resume", data: { sessionId: resumeSessionId } });
 
   const result = await runTirion({
-    prompt: buildTestMedicPrompt({ flag, failureOutput: opts.failureOutput }),
+    prompt: buildTestMedicPrompt({ flag, failureOutput: opts.failureOutput, adapter }),
     cwd: repoDir,
     timeoutSec: opts.timeoutSec,
     resumeSessionId,
@@ -112,7 +117,7 @@ export async function runTestMedic(opts: TestMedicOpts): Promise<TestMedicResult
 
   // Verify with git: revert anything that is not a test file.
   const { tracked, untracked } = dirtyFiles(repoDir);
-  const breaches = [...tracked, ...untracked].filter((f) => !isTestFile(f));
+  const breaches = [...tracked, ...untracked].filter((f) => !adapter.isTestFile(f));
   for (const f of breaches) {
     if (tracked.includes(f)) git(repoDir, ["checkout", "--", f]);
     else rmSync(resolveInside(repoDir, join(repoDir, f)), { force: true });
