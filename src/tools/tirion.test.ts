@@ -9,7 +9,10 @@ import { createRunLog } from "../log.ts";
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fake-tirion.mjs");
 
-function setup(failFirst: boolean) {
+function setup(failFirst: boolean, extra: Record<string, string> = {}) {
+  delete process.env.FAKE_OUTCOME_FAIL_FIRST;
+  delete process.env.FAKE_SPLIT;
+  Object.assign(process.env, extra);
   const dir = mkdtempSync(join(tmpdir(), "fake-tirion-test-"));
   process.env.FAKE_CALLS = join(dir, "calls.jsonl");
   process.env.FAKE_STATE = join(dir, "state");
@@ -48,6 +51,26 @@ test("failure then retry with --resume", async () => {
   assert.equal(c[1][i + 1], "sess_fake123");
 });
 
+test("only the last contiguous text_delta run is the final text", async () => {
+  const { calls } = setup(false, { FAKE_SPLIT: "1" });
+  const res = await runTirion({ ...base, prompt: "do it" });
+  assert.equal(res.finalText, "all done");
+  assert.equal(res.outcomeStatus, "completed");
+  assert.equal(res.ok, true);
+  assert.equal(calls().length, 1);
+});
+
+test("run_outcome failed with exit 0 triggers a retry", async () => {
+  const { calls } = setup(false, { FAKE_OUTCOME_FAIL_FIRST: "1" });
+  const res = await runTirion({ ...base, prompt: "do it" });
+  assert.equal(res.attempts, 2);
+  assert.equal(res.ok, true);
+  assert.equal(res.outcomeStatus, "completed");
+  const c = calls();
+  assert.equal(c.length, 2);
+  assert.ok(c[1].includes("--resume"));
+});
+
 test("prompt, retry and reply events are written to the run log", async () => {
   const { dir } = setup(true);
   const log = createRunLog(join(dir, "run.jsonl"), "r1");
@@ -56,5 +79,6 @@ test("prompt, retry and reply events are written to the run log", async () => {
   assert.deepEqual(events.map((e) => e.event), ["tirion_prompt", "tirion_retry", "tirion_reply"]);
   assert.equal((events[0].data as any).prompt, "hello there");
   assert.equal((events[2].data as any).finalText, "all done");
+  assert.equal((events[2].data as any).outcomeStatus, "completed");
   assert.equal(events[0].agent, "surgeon");
 });

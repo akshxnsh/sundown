@@ -24,28 +24,15 @@ export interface TirionResult {
   exitCode: number | null;
   finalText: string;
   attempts: number;
-  ok: boolean; // last attempt exited 0; callers must still verify by diff/tests
+  outcomeStatus: string | undefined; // run_outcome status, undefined if none seen
+  ok: boolean; // exit 0 and run_outcome completed; callers must still verify by diff/tests
 }
 
 interface Attempt {
   exitCode: number | null;
   sessionId?: string;
   finalText: string;
-}
-
-/** Best-effort text of an assistant event; undefined if the event has none. */
-function eventText(ev: any): string | undefined {
-  if (!ev || typeof ev !== "object" || !/assistant|final|message|text/i.test(String(ev.type))) return undefined;
-  if (/user|tool|header/i.test(String(ev.type))) return undefined;
-  const d = ev.data ?? ev;
-  for (const v of [d?.text, d?.content, d?.message]) {
-    if (typeof v === "string" && v.trim()) return v;
-    if (Array.isArray(v)) {
-      const t = v.map((p) => (typeof p === "string" ? p : p?.text ?? "")).join("");
-      if (t.trim()) return t;
-    }
-  }
-  return undefined;
+  outcomeStatus?: string;
 }
 
 /** Spawn one Tirion invocation and parse its jsonl stdout. */
@@ -68,6 +55,8 @@ function runOnce(o: TirionOpts, prompt: string, resumeId: string | undefined, ti
     const out: Attempt = { exitCode: null, sessionId: resumeId, finalText: "" };
     let buf = "";
     let firstLine = true;
+    let run = ""; // current contiguous run of text_delta chunks
+    let inText = false;
     const handle = (line: string) => {
       if (!line.trim()) return;
       let ev: any;
@@ -80,8 +69,17 @@ function runOnce(o: TirionOpts, prompt: string, resumeId: string | undefined, ti
           return;
         }
       }
-      const t = eventText(ev);
-      if (t !== undefined) out.finalText = t; // keep the last one
+      if (ev?.type === "text_delta" && typeof ev.data === "string") {
+        run = inText ? run + ev.data : ev.data;
+        inText = true;
+        out.finalText = run.trim();
+        return;
+      }
+      inText = false;
+      if (ev?.type === "run_outcome") {
+        const s = ev.data?.outcome?.status;
+        if (typeof s === "string") out.outcomeStatus = s;
+      }
     };
 
     const child = spawn(bin, args, { cwd: o.cwd, shell: false, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -128,7 +126,7 @@ export async function runTirion(opts: TirionOpts): Promise<TirionResult> {
     attempts++;
     last = await runOnce(opts, prompt, sessionId, timeoutSec);
     sessionId = last.sessionId ?? sessionId;
-    const failed = last.exitCode !== 0 || last.finalText === "";
+    const failed = last.exitCode !== 0 || last.outcomeStatus !== "completed";
     if (!failed || !sessionId || attempts > maxRetries) break;
     opts.log?.write({ ...base, event: "tirion_retry", data: { attempt: attempts + 1, sessionId, exitCode: last.exitCode } });
     prompt = "Continue the task. Reply when done.";
@@ -139,12 +137,13 @@ export async function runTirion(opts: TirionOpts): Promise<TirionResult> {
     exitCode: last.exitCode,
     finalText: last.finalText,
     attempts,
-    ok: last.exitCode === 0,
+    outcomeStatus: last.outcomeStatus,
+    ok: last.exitCode === 0 && last.outcomeStatus === "completed",
   };
   opts.log?.write({
     ...base,
     event: "tirion_reply",
-    data: { exitCode: result.exitCode, sessionId, finalText: result.finalText, durationMs: Date.now() - started, attempts },
+    data: { exitCode: result.exitCode, sessionId, finalText: result.finalText, durationMs: Date.now() - started, attempts, outcomeStatus: result.outcomeStatus },
   });
   return result;
 }
