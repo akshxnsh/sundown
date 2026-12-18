@@ -1,5 +1,8 @@
 // Court checks 1 to 3: boundaries, build, behaviour (see docs/PLAN.md).
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { CourtVerdict } from "../types.ts";
 import type { Sonar } from "../tools/sonar.ts";
 import { safeRef } from "../validate.ts";
@@ -302,6 +305,74 @@ export async function runChecks123(o: Checks123Opts): Promise<Check[]> {
     }),
   );
   return checks;
+}
+
+interface Finding { file: string; line: string; message: string }
+
+function parseFindings(output: string, repoDir: string): Finding[] {
+  const root = toPosix(repoDir).replace(/\/+$/, "") + "/";
+  const out: Finding[] = [];
+  for (const raw of output.split(/\r?\n/)) {
+    const m = /^(.+?):(\d+):(\d+):\s*(.*)$/.exec(raw.trim());
+    if (!m) continue;
+    let file = toPosix(m[1]!).replace(/^\.\//, "");
+    if (file.startsWith(root)) file = file.slice(root.length);
+    out.push({ file, line: m[2]!, message: m[4]!.trim() });
+  }
+  return out;
+}
+
+/** Check 4: dead code the change left behind. Only findings in changed files that the base does not have count. */
+export async function checkLeftovers(o: {
+  repoDir: string;
+  baseRef: string;
+  branch: string;
+  adapter?: TargetAdapter;
+  runner?: Runner;
+  timeoutSec?: number;
+}): Promise<Check> {
+  const name = "leftovers" as const;
+  const adapter = o.adapter ?? goAdapter;
+  const runner = o.runner ?? defaultRunner;
+  const timeoutSec = o.timeoutSec ?? 300;
+  const d = await changedFiles(o.repoDir, o.baseRef, o.branch);
+  if (!d.ok) return { name, passed: false, detail: `git diff failed: ${d.error}` };
+  const cmd = adapter.deadCodeCommand(adapter.unitsFor(d.files));
+  if (cmd === null) return { name, passed: true, detail: "no dead-code tool for this adapter" };
+  const infra = (why: string): Check => ({ name, passed: false, infra: true, detail: `dead-code tool did not run: ${why}` });
+  const failedToRun = (r: RunResult, f: Finding[]) => r.timedOut === true || (r.exitCode !== 0 && r.exitCode !== 1 && f.length === 0);
+
+  const r = await runner(cmd, adapterRun(adapter, o.repoDir, timeoutSec));
+  const found = parseFindings(r.output, o.repoDir);
+  if (failedToRun(r, found)) return infra(r.timedOut ? "timed out" : lastLines(r.output, 10));
+  const changed = new Set(d.files.map(toPosix));
+  const mine = found.filter((f) => changed.has(f.file));
+  if (!mine.length) return { name, passed: true, detail: "no leftovers" };
+
+  const base = new Set<string>();
+  let wt: string | undefined;
+  let added = false;
+  try {
+    wt = mkdtempSync(join(tmpdir(), "sundown-base-"));
+    const add = await gitLines(o.repoDir, ["worktree", "add", "--detach", wt, safeRef(o.baseRef)]);
+    if (!add.ok) return infra(`git worktree add failed: ${lastLines(add.output, 5)}`);
+    added = true;
+    const br = await runner(cmd, adapterRun(adapter, wt, timeoutSec));
+    const bf = parseFindings(br.output, wt);
+    if (failedToRun(br, bf)) return infra(`on base: ${br.timedOut ? "timed out" : lastLines(br.output, 10)}`);
+    for (const f of bf) base.add(`${f.file}\u0000${f.message}`);
+  } catch (e) {
+    return infra((e as Error).message);
+  } finally {
+    if (added) await gitLines(o.repoDir, ["worktree", "remove", "--force", wt!]);
+    if (wt) rmSync(wt, { recursive: true, force: true });
+    if (added) await gitLines(o.repoDir, ["worktree", "prune"]);
+  }
+  const fresh = mine.filter((f) => !base.has(`${f.file}\u0000${f.message}`));
+  if (!fresh.length) return { name, passed: true, detail: "no new leftovers" };
+  const lines = fresh.slice(0, 10).map((f) => `${f.file}:${f.line} ${f.message}`);
+  const more = fresh.length > 10 ? `\n(+${fresh.length - 10} more)` : "";
+  return { name, passed: false, detail: lines.join("\n") + more };
 }
 
 /** Check 5: SonarQube gate on the PR. Only an OK gate passes; PENDING after timeout holds the flag. */
