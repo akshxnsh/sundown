@@ -48,3 +48,17 @@ Source: https://www.tirioncode.com/docs/automation/
 - Recipe 52 is about wrapping any stdin-to-stdout CLI as a worker: `createShellSubagentProfile({ id, command, args, env, timeoutMs })` (task goes to stdin), `SubagentSupervisor` + `FileSubagentSessionStore` (start, wait, cancel, replay), `LocalSandbox({ mode: "local", root, inheritEnv: false })` keeps keys away from the CLI. Crash recovery is by `omega agent-mailbox` + `omega workers recovery-plan` / `apply-recovery`.
 - Note: `tirion --prompt` takes the task as an argument or piped stdin, so it fits this profile. `inheritEnv: false` hides provider keys from Tirion, so the profile's `env` must pass whatever Tirion needs (or Tirion uses its own saved sign-in).
 - Recipe 39 (checkpointed workflow) shows a SIGKILL then resume with no repeated side effects: the model for T3.
+
+## T2 live tests (2026-12-19, Windows Tirion 0.5.0.983, claude_code / claude-sonnet-5-5)
+
+### C1 CONFIRMED
+`tirion --prompt "..." --prompt-permission-mode fail-on-ask --format result-json --timeout 180` edited a file headlessly, exited 0, printed JSON with `session_id`, `outcome.status: completed`, `final_text`, `usage`. `--format jsonl` prints `session_id` in the first event (`stream_header`), so Sundown can save the session id before the work ends. No approval prompts.
+
+### C2 CONFIRMED (with a caveat)
+Started a six-file task headless, hard-killed the process (Stop-Process -Force) after two files, then ran `tirion --resume <session_id> --prompt "..."`. The same session id continued, kept the first two files and created the remaining four (f3..f6). Caveat: the resumed run exited with code 1 and empty `final_text` although the work finished; Surgeon must verify the result by the diff and tests, not by Tirion's exit code. Tirion's background service also stays alive after the kill (sessions run in a background service), which is what makes resume work.
+
+### C8/C9 (from the parallel research thread)
+Saved in docs/decisions-C8-C9.md. Key points: Gitaly has only 4 on-by-default flags; suggested T7 flag is `ref_iterator`. Mattermost candidates: CJKSearch for the demo, NotificationMonitoring for a dry run.
+
+### WSL toolchain installed (approved 2026-12-19, no sudo, user-space)
+Node 22.24.0 (nvm), Go 1.27.5 (~/.local/go), gh 2.108.0, staticcheck 2026.2.2, asciinema 3.2.1, agg 1.9.0, Tirion 0.5.0.983. WSL Tirion has no provider sign-in yet.
