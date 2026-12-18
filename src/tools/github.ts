@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { safeBranch } from "../validate.ts";
 
 export interface CommandResult { code: number | null; stdout: string; stderr: string }
 export type CommandRunner = (cmd: string[]) => Promise<CommandResult>;
@@ -64,8 +65,29 @@ export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: {
     },
 
     async getPrChecks(repo: string, number: number): Promise<PrCheck[]> {
-      const out = await gh(["pr", "checks", String(number), "--repo", repo, "--json", "name,state"]);
-      return JSON.parse(out || "[]") as PrCheck[];
+      const args = ["pr", "checks", String(number), "--repo", repo, "--json", "name,state"];
+      const r = await run(["gh", ...args]);
+      // gh exits 0 (pass), 1 (fail) or 8 (pending); accept those when stdout is JSON.
+      if ((r.code === 0 || r.code === 1 || r.code === 8) && (r.code === 0 || r.stdout.trim())) {
+        try {
+          const parsed = JSON.parse(r.stdout || "[]") as unknown;
+          if (Array.isArray(parsed)) return parsed as PrCheck[];
+        } catch { /* fall through to error */ }
+      }
+      throw new Error(`gh pr checks failed (${r.code}): ${r.stderr.trim()}`);
+    },
+
+    /** Push a sundown/* branch to origin, only if origin is the allowlisted repo. */
+    async pushBranch(o: { repoDir: string; repo: string; branch: string }): Promise<void> {
+      if (!allowed.has(o.repo)) throw new Error(`refusing to push: repo "${o.repo}" is not in the allowlist`);
+      safeBranch(o.branch);
+      const r = await run(["git", "-C", o.repoDir, "remote", "get-url", "origin"]);
+      if (r.code !== 0) throw new Error(`could not read origin url: ${r.stderr.trim()}`);
+      const url = r.stdout.trim();
+      const okUrls = [`https://github.com/${o.repo}`, `https://github.com/${o.repo}.git`, `git@github.com:${o.repo}`, `git@github.com:${o.repo}.git`];
+      if (!okUrls.includes(url)) throw new Error(`refusing to push: origin "${url}" does not match allowlisted repo "${o.repo}"`);
+      const p = await run(["git", "-C", o.repoDir, "push", "--force-with-lease", "origin", o.branch]);
+      if (p.code !== 0) throw new Error(`git push failed (${p.code}): ${p.stderr.trim()}`);
     },
 
     async getPrStatus(repo: string, number: number): Promise<PrStatus> {

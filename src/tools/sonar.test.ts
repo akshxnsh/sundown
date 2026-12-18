@@ -51,18 +51,49 @@ test("token never appears in thrown errors", async () => {
   await assert.rejects(boom.getPullRequestGate(1), (e: Error) => !e.message.includes(TOKEN));
 });
 
+const prList = (sha: string, analysisDate: string | undefined = "2026-01-01") =>
+  json({ pullRequests: [{ key: "1", commit: { sha }, ...(analysisDate ? { analysisDate } : {}) }] });
+
+test("waitForGate ignores a stale sha until it matches", async () => {
+  let n = 0;
+  const { sonar } = sonarWith((url) =>
+    url.includes("project_pull_requests") ? prList(++n < 3 ? "old" : "new") : json({ projectStatus: { status: "OK" } }),
+  );
+  const sleeps: number[] = [];
+  const g = await sonar.waitForGate(1, { headSha: "new", pollSec: 2, sleep: async (ms) => void sleeps.push(ms) });
+  assert.equal(g.status, "OK");
+  assert.deepEqual(sleeps, [2000, 2000]);
+});
+
+test("waitForGate returns UNAVAILABLE on 403 after timeout without throwing", async () => {
+  const { sonar } = sonarWith(() => json({}, 403));
+  const g = await sonar.waitForGate(1, { headSha: "s", timeoutSec: 40, pollSec: 20, sleep: async () => {} });
+  assert.deepEqual(g, { status: "UNAVAILABLE", conditions: [], timedOut: true });
+});
+
+test("getPullRequestIssues pages and asks for new code only", async () => {
+  const mk = (n: number, from: number) => Array.from({ length: n }, (_, i) => ({ key: `K${from + i}`, rule: "r", severity: "MAJOR", message: "m", component: "c" }));
+  const { sonar, calls } = sonarWith((url) => (url.includes("&p=1") ? json({ issues: mk(100, 0), paging: { total: 120 } }) : json({ issues: mk(20, 100), paging: { total: 120 } })));
+  const issues = await sonar.getPullRequestIssues(1);
+  assert.equal(issues.length, 120);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((c) => c.url.includes("inNewCodePeriod=true")));
+});
+
 test("waitForGate polls until OK", async () => {
   let n = 0;
-  const { sonar } = sonarWith(() => (++n < 3 ? json({}, 404) : json({ projectStatus: { status: "OK" } })));
+  const { sonar } = sonarWith((url) =>
+    url.includes("project_pull_requests") ? (++n < 3 ? json({}, 404) : prList("s")) : json({ projectStatus: { status: "OK" } }),
+  );
   const sleeps: number[] = [];
-  const g = await sonar.waitForGate(1, { pollSec: 2, sleep: async (ms) => void sleeps.push(ms) });
+  const g = await sonar.waitForGate(1, { headSha: "s", pollSec: 2, sleep: async (ms) => void sleeps.push(ms) });
   assert.equal(g.status, "OK");
   assert.deepEqual(sleeps, [2000, 2000]);
 });
 
 test("waitForGate times out as PENDING with timedOut", async () => {
   const { sonar } = sonarWith(() => json({}, 404));
-  const g = await sonar.waitForGate(1, { timeoutSec: 60, pollSec: 20, sleep: async () => {} });
+  const g = await sonar.waitForGate(1, { headSha: "s", timeoutSec: 60, pollSec: 20, sleep: async () => {} });
   assert.equal(g.status, "PENDING");
   assert.equal(g.timedOut, true);
 });

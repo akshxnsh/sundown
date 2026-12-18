@@ -1,0 +1,11 @@
+Fix these review findings. Read the files first; keep changes small and tested. Do not add suppression comments.
+
+F2 (src/tools/github.ts): add `pushBranch({repoDir, repo, branch})` with an injectable runner. First read `git remote get-url origin`; refuse unless it matches https://github.com/<repo>(.git) or git@github.com:<repo> for a repo in the allowlist; refuse any branch not starting with `sundown/` (use safeBranch from validate.ts). Push with `git push --force-with-lease origin <branch>`. Never push main. Tests with an injected runner for: allowed, wrong remote (upstream), wrong branch.
+
+F5 (src/tools/github.ts getPrChecks): `gh pr checks --json name,state` exits 0, 1 or 8 for passing, failing or pending checks; accept those exit codes when stdout parses as JSON and throw only otherwise. Test with a runner returning code 8 and JSON.
+
+F4 (src/tools/sonar.ts and src/agents/court.ts): (a) `waitForGate(prNumber, {headSha})` must only accept a gate once `/api/project_pull_requests/list?project=<key>` shows that PR's `commit.sha` equals headSha and an `analysisDate` exists, otherwise keep polling. (b) It must never throw on 401/403/5xx/network errors: return `{status:"UNAVAILABLE", timedOut}` after the timeout. In court.ts `checkSonar` map PENDING/UNAVAILABLE/NONE to a check with `infra: true` (add `infra?: boolean` to the check type in types.ts), and in `decideVerdict` a verdict where every failed check is infra returns `held` with reason "SonarQube result unavailable", not `retry`. Tests for stale sha, timeout and 403.
+
+F11 (src/tools/sonar.ts getPullRequestIssues): page with `p=` until all issues are read and add `inNewCodePeriod=true`. Test with 2 pages.
+
+Run `npm test` (Go at C:\Program Files\Go\bin) until all pass. Reply with the test summary and changed files.

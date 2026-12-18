@@ -8,7 +8,7 @@ function fakeSonar(gate: Gate, issues: any[] = []): Sonar {
 }
 
 test("checkSonar passes only on OK", async () => {
-  const c = await checkSonar({ sonar: fakeSonar({ status: "OK", conditions: [] }), prNumber: 1 });
+  const c = await checkSonar({ sonar: fakeSonar({ status: "OK", conditions: [] }), prNumber: 1, headSha: "s" });
   assert.equal(c.name, "sonar");
   assert.equal(c.passed, true);
 });
@@ -20,6 +20,7 @@ test("checkSonar ERROR lists conditions and issues", async () => {
       [{ key: "K1", message: "null deref" }, { key: "K2", message: "dead code" }],
     ),
     prNumber: 1,
+    headSha: "s",
   });
   assert.equal(c.passed, false);
   assert.deepEqual(c.sonarIssueKeys, ["K1", "K2"]);
@@ -29,9 +30,17 @@ test("checkSonar ERROR lists conditions and issues", async () => {
 });
 
 test("checkSonar PENDING after timeout fails with no gate result", async () => {
-  const c = await checkSonar({ sonar: fakeSonar({ status: "PENDING", conditions: [], timedOut: true }), prNumber: 1, timeoutSec: 1 });
+  const c = await checkSonar({ sonar: fakeSonar({ status: "PENDING", conditions: [], timedOut: true }), prNumber: 1, headSha: "s", timeoutSec: 1 });
   assert.equal(c.passed, false);
+  assert.equal(c.infra, true);
   assert.equal(c.detail, "no gate result");
+});
+
+test("decideVerdict holds when every failure is infra", () => {
+  const infra: Check = { name: "sonar", passed: false, detail: "no gate result", infra: true };
+  const v = decideVerdict({ checks: [{ name: "build", passed: true, detail: "ok" }, infra], attempt: 1 });
+  assert.equal(v.outcome, "held");
+  assert.equal(v.reasonForSurgeon, "SonarQube result unavailable");
 });
 
 test("buildPrBody contains every section", () => {

@@ -251,9 +251,9 @@ export async function runChecks123(o: Checks123Opts): Promise<Check[]> {
 }
 
 /** Check 5: SonarQube gate on the PR. Only an OK gate passes; PENDING after timeout holds the flag. */
-export async function checkSonar(o: { sonar: Sonar; prNumber: number; timeoutSec?: number }): Promise<Check> {
+export async function checkSonar(o: { sonar: Sonar; prNumber: number; headSha: string; timeoutSec?: number }): Promise<Check> {
   const name = "sonar" as const;
-  const gate = await o.sonar.waitForGate(o.prNumber, { timeoutSec: o.timeoutSec });
+  const gate = await o.sonar.waitForGate(o.prNumber, { headSha: o.headSha, timeoutSec: o.timeoutSec });
   if (gate.status === "OK") return { name, passed: true, detail: "quality gate OK" };
   if (gate.status === "ERROR") {
     const failed = gate.conditions.filter((c) => c.status !== "OK");
@@ -265,7 +265,8 @@ export async function checkSonar(o: { sonar: Sonar; prNumber: number; timeoutSec
     ];
     return { name, passed: false, detail: lines.join("\n"), sonarIssueKeys: issues.map((i) => i.key) };
   }
-  return { name, passed: false, detail: gate.status === "PENDING" ? "no gate result" : `gate status ${gate.status}: no gate result` };
+  // PENDING, UNAVAILABLE and NONE are not the surgeon's fault.
+  return { name, passed: false, infra: true, detail: gate.status === "PENDING" ? "no gate result" : `gate status ${gate.status}: no gate result` };
 }
 
 /** Markdown PR description (see docs/PLAN.md "Trust and verification"). */
@@ -319,6 +320,9 @@ export function decideVerdict(o: { checks: Check[]; attempt: number; maxRetries?
   const maxRetries = o.maxRetries ?? 2;
   const failed = o.checks.filter((c) => !c.passed);
   if (failed.length === 0) return { outcome: "ready", attempt: o.attempt, checks: o.checks };
+  if (failed.every((c) => c.infra)) {
+    return { outcome: "held", attempt: o.attempt, checks: o.checks, reasonForSurgeon: "SonarQube result unavailable" };
+  }
   if (o.attempt > maxRetries) return { outcome: "held", attempt: o.attempt, checks: o.checks };
   const reason = failed
     .map((c) => {

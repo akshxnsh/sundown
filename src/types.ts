@@ -27,6 +27,7 @@ export interface CourtVerdict {
     passed: boolean;
     detail: string;
     sonarIssueKeys?: string[];
+    infra?: boolean; // failure is an infrastructure problem, not the surgeon's fault
   }[];
   prUrl?: string;
   reasonForSurgeon?: string;

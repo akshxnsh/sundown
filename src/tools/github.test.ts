@@ -45,6 +45,34 @@ test("openPullRequest surfaces gh failures", async () => {
   await assert.rejects(createGithub(f.run, { allowedRepos: ["me/fork"] }).openPullRequest(pr), /boom/);
 });
 
+test("getPrChecks accepts exit code 8 with JSON, rejects otherwise", async () => {
+  const f = fake([
+    () => ({ code: 8, stdout: '[{"name":"build","state":"PENDING"}]' }),
+    () => ({ code: 1, stdout: "", stderr: "nope" }),
+  ]);
+  const gh = createGithub(f.run, { allowedRepos: [] });
+  assert.deepEqual(await gh.getPrChecks("me/fork", 3), [{ name: "build", state: "PENDING" }]);
+  await assert.rejects(gh.getPrChecks("me/fork", 3), /nope/);
+});
+
+test("pushBranch pushes with force-with-lease when origin matches", async () => {
+  const f = fake([
+    () => ({ code: 0, stdout: "https://github.com/me/fork.git\n" }),
+    () => ({ code: 0, stdout: "" }),
+  ]);
+  await createGithub(f.run, { allowedRepos: ["me/fork"] }).pushBranch({ repoDir: "/r", repo: "me/fork", branch: "sundown/x" });
+  assert.deepEqual(f.calls[1], ["git", "-C", "/r", "push", "--force-with-lease", "origin", "sundown/x"]);
+});
+
+test("pushBranch refuses wrong remote and wrong branch", async () => {
+  const f = fake([() => ({ code: 0, stdout: "git@github.com:upstream/repo\n" })]);
+  const gh = createGithub(f.run, { allowedRepos: ["me/fork"] });
+  await assert.rejects(gh.pushBranch({ repoDir: "/r", repo: "me/fork", branch: "sundown/x" }), /does not match/);
+  assert.equal(f.calls.length, 1);
+  await assert.rejects(gh.pushBranch({ repoDir: "/r", repo: "me/fork", branch: "main" }), /invalid branch/);
+  assert.equal(f.calls.length, 1);
+});
+
 test("getPrChecks and getPrStatus parse gh json", async () => {
   const f = fake([
     () => ({ code: 0, stdout: '[{"name":"build","state":"SUCCESS"}]' }),

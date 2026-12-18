@@ -8,3 +8,4 @@ spike/.run/
 spike/scratch/
 spike/t3-run*.out
 runs/
+.gocache-tmp/
