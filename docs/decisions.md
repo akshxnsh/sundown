@@ -87,3 +87,11 @@ Add to PLAN.md's submission checklist:
 5. The event's SonarQube quality gate cannot be changed or weakened (matches our rule).
 6. Social posts (X and LinkedIn) must say it is for Night Shift and tag Sonar (@SonarSource), Future AGI (@FutureAGI_), WeMakeDevs (@WeMakeDevs).
 Judging weights: Tirion + SonarQube 25 (issues found and fixed), Omega 25 (clear roles and handoffs, no repeat work after restart, readable long log), both tools together 20 (tie-breaker), real-team trust 20, video 10. So "SonarQube issues found and fixed" must be visible in logs, the PRs, the Morning Report and the video.
+
+## T5 targets (2026-12-19, approved by Akshansh)
+- `sundown-gitaly`: https://github.com/akshxnsh/sundown-gitaly, a plain import (not a fork) of GitLab's Gitaly master at af975d20fec43956eddd46dc3926508c5b30e261 as one orphan commit (the shallow clone could not be pushed with history). Local clone: `C:\Coding Shuttle\Sundown-targets\gitaly`, origin points only at sundown-gitaly.
+- GitHub push protection blocked the first push because Gitaly's `internal/backup/sink_test.go` contains a dummy Google service-account JSON. The scanner was not bypassed; the placeholder ids and email were redacted in our copy of that test file.
+- `sundown-mattermost`: https://github.com/akshxnsh/sundown-mattermost, fork of mattermost/mattermost (not cloned yet). All PRs target these repos' own main; `createGithub` has an allowlist that refuses anything else.
+- Gitaly needs Go 1.26.0 (go.mod); we have 1.27.5.
+- Flag for T7: `ref_iterator` (internal/featureflag/ff_ref_iterator.go, on by default since v18.3.0, issue https://gitlab.com/gitlab-org/gitaly/-/issues/6839). One production use: internal/gitaly/service/ref/find_local_branches.go:87; one test registration: find_local_branches_test.go:24.
+- C10 (SonarQube Cloud API for a PR's quality gate): implemented in src/tools/sonar.ts from the documented endpoints `/api/qualitygates/project_status?projectKey=&pullRequest=` and `/api/issues/search?...&pullRequest=`; to be verified live in T9.
