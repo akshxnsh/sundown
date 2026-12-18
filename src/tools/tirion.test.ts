@@ -1,0 +1,60 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runTirion } from "./tirion.ts";
+import { createRunLog } from "../log.ts";
+
+const fake = join(dirname(fileURLToPath(import.meta.url)), "fake-tirion.mjs");
+
+function setup(failFirst: boolean) {
+  const dir = mkdtempSync(join(tmpdir(), "fake-tirion-test-"));
+  process.env.FAKE_CALLS = join(dir, "calls.jsonl");
+  process.env.FAKE_STATE = join(dir, "state");
+  if (failFirst) process.env.FAKE_FAIL_FIRST = "1";
+  else delete process.env.FAKE_FAIL_FIRST;
+  const calls = () =>
+    readFileSync(process.env.FAKE_CALLS!, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]);
+  return { dir, calls };
+}
+
+const base = { bin: process.execPath, binArgs: [fake], cwd: tmpdir() };
+
+test("success path returns ok, session id, and calls onSessionId", async () => {
+  const { calls } = setup(false);
+  const seen: string[] = [];
+  const res = await runTirion({ ...base, prompt: "do it", onSessionId: (id) => seen.push(id) });
+  assert.equal(res.ok, true);
+  assert.equal(res.attempts, 1);
+  assert.equal(res.sessionId, "sess_fake123");
+  assert.equal(res.finalText, "all done");
+  assert.deepEqual(seen, ["sess_fake123"]);
+  assert.equal(calls().length, 1);
+});
+
+test("failure then retry with --resume", async () => {
+  const { calls } = setup(true);
+  const res = await runTirion({ ...base, prompt: "do it" });
+  assert.equal(res.attempts, 2);
+  assert.equal(res.ok, true);
+  assert.equal(res.finalText, "all done");
+  const c = calls();
+  assert.equal(c.length, 2);
+  assert.ok(!c[0].includes("--resume"));
+  const i = c[1].indexOf("--resume");
+  assert.ok(i >= 0);
+  assert.equal(c[1][i + 1], "sess_fake123");
+});
+
+test("prompt, retry and reply events are written to the run log", async () => {
+  const { dir } = setup(true);
+  const log = createRunLog(join(dir, "run.jsonl"), "r1");
+  await runTirion({ ...base, prompt: "hello there", log, agent: "surgeon", flag: "f1" });
+  const events = log.read();
+  assert.deepEqual(events.map((e) => e.event), ["tirion_prompt", "tirion_retry", "tirion_reply"]);
+  assert.equal((events[0].data as any).prompt, "hello there");
+  assert.equal((events[2].data as any).finalText, "all done");
+  assert.equal(events[0].agent, "surgeon");
+});

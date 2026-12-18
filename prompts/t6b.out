@@ -1,0 +1,18 @@
+﻿session_id=sess_334cc3c647a02e90 exit=0 log=C:\Coding Shuttle\Sundown\docs\tirion-log\20261219-005508-T6b-tirion-tool.md
+`npm test` passes: 6 tests, 6 pass, 0 fail. That is the 3 earlier log tests plus 3 new ones.
+
+Files created:
+- `src/tools/tirion.ts` has `runTirion(opts)`. It writes the prompt to a temp file and passes it as `--prompt @file`. It reads the first stdout line for the session id and calls `onSessionId` as soon as it sees it. It retries with `--resume` and the "Continue the task. Reply when done." prompt, up to `maxRetries`, and only if a session id was seen. It logs `tirion_prompt`, `tirion_retry` and `tirion_reply`, and kills the child after `timeoutSec*1000+10s`.
+- `src/tools/fake-tirion.mjs` is the fake Tirion. `FAKE_FAIL_FIRST=1` makes the first non-resume call exit 1 with no final text.
+- `src/tools/tirion.test.ts` has three tests:
+  - The success path returns `ok`, the session id and the final text, and calls `onSessionId`.
+  - A failed first run is retried with `--resume` and the same id, giving `attempts === 2`.
+  - The prompt, retry and reply events are written to a run log.
+
+Assumptions:
+- **Final text extraction:** The docs you gave don't show the jsonl event schema. I take the last event whose `type` matches `assistant|final|message|text` (excluding user, tool and header types) and has a string `text`, `content` or `message`. The fake emits `assistant_message`. You should check this against real Tirion output.
+- **Log agent:** `agent` defaults to `"system"` when not given, because the log's event type requires one.
+- **Missing binary:** If the binary can't be spawned, the attempt gets exit code -1 and no session id, so it isn't retried.
+- **Timeout flag:** `--timeout` is also passed to Tirion itself.
+
+I re-ran `npm test` on its own, with no pipe, and it exited 0. All 6 tests pass: the 3 log tests and the 3 new Tirion tests. The files and assumptions in my earlier answer are unchanged.
