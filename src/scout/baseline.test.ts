@@ -1,0 +1,89 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { GIT_BIN } from "../tools/bins.ts";
+import { goAdapter } from "../targets/go.ts";
+import { typescriptAdapter } from "../targets/typescript.ts";
+import type { Runner, RunResult } from "../agents/court.ts";
+import { recordBaseline } from "./baseline.ts";
+
+function repo(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), "sundown-baseline-"));
+  const git = (...a: string[]) => execFileSync(GIT_BIN, ["-C", dir, ...a], { stdio: "ignore", windowsHide: true });
+  git("init", "-q");
+  for (const [p, t] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, p)), { recursive: true });
+    writeFileSync(join(dir, p), t);
+  }
+  git("add", "-A");
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init");
+  return dir;
+}
+
+const fake = (r: RunResult, seen: string[][] = []): Runner => async (cmd) => {
+  seen.push(cmd);
+  return r;
+};
+
+const goFiles = { "internal/a/a.go": "package a // my_flag\n", "internal/b/b_test.go": "package b // my_flag\n", "README.md": "my_flag\n" };
+
+test("go: passing and failing tests", async () => {
+  const dir = repo(goFiles);
+  try {
+    const seen: string[][] = [];
+    const out = "--- PASS: TestA (0.00s)\n--- FAIL: TestB (0.00s)\nFAIL\n";
+    const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner: fake({ exitCode: 1, output: out }, seen) });
+    assert.deepEqual(b.units.sort(), ["./internal/a", "./internal/b"]);
+    assert.deepEqual(b.passing, ["TestA"]);
+    assert.deepEqual(b.failing, ["TestB"]);
+    assert.equal(b.usable, true);
+    assert.deepEqual(seen[0]!.slice(0, 2), ["go", "test"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("typescript: canned jest output", async () => {
+  const dir = repo({ "src/x.ts": "export const f = 'my_flag';\n", "src/x.test.ts": "// my_flag\n" });
+  try {
+    const out = "  ✓ renders (3 ms)\n  ✕ breaks (1 ms)\n";
+    const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "src/x.ts", adapter: typescriptAdapter, runner: fake({ exitCode: 1, output: out }) });
+    assert.deepEqual(b.passing, ["renders"]);
+    assert.deepEqual(b.failing, ["breaks"]);
+    assert.equal(b.usable, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("no tests ran is not usable", async () => {
+  const dir = repo(goFiles);
+  try {
+    const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner: fake({ exitCode: 0, output: "testing: warning: no tests to run\n" }) });
+    assert.equal(b.usable, false);
+    assert.match(b.detail, /no tests ran/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("all failing and timed out are not usable", async () => {
+  const dir = repo(goFiles);
+  try {
+    const failing = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner: fake({ exitCode: 1, output: "--- FAIL: TestB (0.00s)\n" }) });
+    assert.equal(failing.usable, false);
+    assert.deepEqual(failing.failing, ["TestB"]);
+    const slow = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner: fake({ exitCode: null, output: "--- PASS: TestA\n", timedOut: true }) });
+    assert.equal(slow.usable, false);
+    assert.match(slow.detail, /timed out/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("rejects an unsafe flag name", async () => {
+  await assert.rejects(recordBaseline({ repoDir: ".", flag: "--bad flag", flagFile: "a.go", adapter: goAdapter, runner: fake({ exitCode: 0, output: "" }) }));
+});

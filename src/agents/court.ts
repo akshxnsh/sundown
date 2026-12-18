@@ -29,7 +29,7 @@ export interface RunOpts {
 export type Runner = (cmd: string[], opts: RunOpts) => Promise<RunResult>;
 
 /** Run options for a command that belongs to the adapter's toolchain. */
-function adapterRun(adapter: TargetAdapter, cwd: string, timeoutSec: number): RunOpts {
+export function adapterRun(adapter: TargetAdapter, cwd: string, timeoutSec: number): RunOpts {
   const image = adapter.containerImage;
   return { cwd, timeoutSec, ...(image ? { container: { image, ...adapter.containerOpts } } : {}) };
 }
