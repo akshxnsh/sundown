@@ -1,0 +1,46 @@
+// Timestamped JSON-lines run log.
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { LogEvent } from "./types.ts";
+
+const SECRET_KEY = /token|key|secret|password/i;
+
+/** Deep-copy `value`, replacing values of secret-looking keys with "[redacted]". */
+export function redact(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redact);
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = SECRET_KEY.test(k) ? "[redacted]" : redact(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Read every event from a JSON-lines log; empty array if the file is missing. */
+export function readLog(filePath: string): LogEvent[] {
+  if (!existsSync(filePath)) return [];
+  return readFileSync(filePath, "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as LogEvent);
+}
+
+export type NewLogEvent = Omit<LogEvent, "ts" | "runId"> & Partial<Pick<LogEvent, "ts">>;
+
+export function createRunLog(filePath: string, runId: string) {
+  return {
+    /** Append one event line and return the stored event. */
+    write(event: NewLogEvent): LogEvent {
+      const stored: LogEvent = { ts: new Date().toISOString(), runId, ...event };
+      if (stored.data !== undefined) stored.data = redact(stored.data);
+      mkdirSync(dirname(filePath), { recursive: true });
+      appendFileSync(filePath, JSON.stringify(stored) + "\n");
+      return stored;
+    },
+    read(): LogEvent[] {
+      return readLog(filePath);
+    },
+  };
+}

@@ -1,0 +1,43 @@
+// Data contracts shared across Sundown (see docs/PLAN.md).
+
+export type Repo = "gitaly" | "mattermost";
+
+export interface QueueEntry {
+  repo: Repo;
+  flag: string;
+  decision: "queued" | "held";
+  evidence: string[]; // links: flag file line, issue, version
+  baselineTests: string[]; // tests passing with the flag forced on
+  holdReason?: string;
+}
+
+export interface SurgeryResult {
+  branch: string; // sundown/<flag>
+  tirionSessionId: string;
+  filesChanged: string[];
+  linesRemoved: number;
+  linesAdded: number;
+}
+
+export interface CourtVerdict {
+  outcome: "ready" | "retry" | "held";
+  attempt: number; // 1..3
+  checks: {
+    name: "boundaries" | "build" | "behaviour" | "leftovers" | "sonar";
+    passed: boolean;
+    detail: string;
+    sonarIssueKeys?: string[];
+  }[];
+  prUrl?: string;
+  reasonForSurgeon?: string;
+}
+
+export interface LogEvent {
+  ts: string; // ISO time
+  runId: string;
+  flag?: string;
+  agent: "scout" | "surgeon" | "testMedic" | "court" | "nightEditor" | "system";
+  event: string; // e.g. step_start, step_done, send_back, resume, skip
+  data?: unknown;
+  costUsd?: number;
+}

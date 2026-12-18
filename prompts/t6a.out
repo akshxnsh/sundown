@@ -1,0 +1,22 @@
+﻿session_id=sess_a688d8bc89ac8f0b exit=0 log=C:\Coding Shuttle\Sundown\docs\tirion-log\20261219-005408-T6a-log-types.md
+`npm test` passes: 3 tests, 3 pass, 0 fail, 0 cancelled, 0 skipped.
+
+```
+> node --test "src/**/*.test.ts"
+# tests 3
+# pass 3
+# fail 0
+```
+
+The three tests cover the write/read round trip, deep secret redaction, and a second `createRunLog` appending to the same file.
+
+Files created:
+- `package.json`
+- `tsconfig.json`
+- `src/types.ts`
+- `src/log.ts`
+- `src/log.test.ts`
+
+The test script quotes the glob (`node --test "src/**/*.test.ts"`) so Node expands it itself. That avoids relying on shell expansion, which `cmd` doesn't do on Windows.
+
+Beyond the spec, `src/log.ts` also exports `redact`, `readLog` and a `NewLogEvent` type. I didn't commit anything.
