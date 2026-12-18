@@ -24,6 +24,11 @@ test("parses optional args", () => {
   assert.equal(a.runId, "r1");
 });
 
+test("--test-medic is optional and off by default", () => {
+  assert.equal(parseOneFlagArgs(base).testMedic, false);
+  assert.equal(parseOneFlagArgs([...base, "--test-medic"]).testMedic, true);
+});
+
 test("rejects missing and invalid args", () => {
   assert.throws(() => parseOneFlagArgs(base.slice(2)), /--repo-dir/);
   assert.throws(() => parseOneFlagArgs(base.map((x) => (x === "gitaly" ? "other" : x))), /--repo must be/);

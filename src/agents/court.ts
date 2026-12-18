@@ -4,6 +4,7 @@ import type { CourtVerdict } from "../types.ts";
 import type { Sonar } from "../tools/sonar.ts";
 import { safePackagePath, safeRef } from "../validate.ts";
 import { resolveExecutable } from "../tools/bins.ts";
+import { dockerGoCommand } from "../tools/godocker.ts";
 
 export type Check = CourtVerdict["checks"][number];
 
@@ -31,7 +32,17 @@ export const defaultRunner: Runner = (cmd, { cwd, timeoutSec }) =>
     let output = "";
     let timedOut = false;
     let done = false;
-    const child = spawn(resolveExecutable(cmd[0]!), cmd.slice(1), {
+    let argv = cmd;
+    const image = process.env.SUNDOWN_GO_DOCKER;
+    if (image && cmd[0] === "go") {
+      try {
+        argv = dockerGoCommand(image, cwd, cmd);
+      } catch (e) {
+        resolve({ exitCode: -1, output: `docker mode error: ${(e as Error).message}\n` });
+        return;
+      }
+    }
+    const child = spawn(resolveExecutable(argv[0]!), argv.slice(1), {
       cwd,
       shell: false,
       windowsHide: true,

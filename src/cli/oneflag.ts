@@ -3,7 +3,12 @@ import { parseArgs } from "node:util";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runSurgeon } from "../agents/surgeon.ts";
-import { runChecks123 } from "../agents/court.ts";
+import { checkBoundaries, runChecks123 } from "../agents/court.ts";
+import type { Check } from "../agents/court.ts";
+import { runTestMedic } from "../agents/testMedic.ts";
+import type { TestMedicResult } from "../agents/testMedic.ts";
+import { execFileSync } from "node:child_process";
+import { GIT_BIN } from "../tools/bins.ts";
 import { createRunLog } from "../log.ts";
 import type { Repo } from "../types.ts";
 
@@ -16,6 +21,7 @@ export interface OneFlagArgs {
   baseline: string[];
   retryReason?: string;
   runId?: string;
+  testMedic: boolean;
 }
 
 export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
@@ -30,6 +36,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
       baseline: { type: "string" },
       "retry-reason": { type: "string" },
       "run-id": { type: "string" },
+      "test-medic": { type: "boolean" },
     },
     allowPositionals: false,
     strict: true,
@@ -49,6 +56,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
     baseline: (values.baseline ?? "").split(",").map((s) => s.trim()).filter(Boolean),
     retryReason: values["retry-reason"],
     runId: values["run-id"],
+    testMedic: values["test-medic"] === true,
   };
 }
 
@@ -68,14 +76,40 @@ async function main(): Promise<number> {
     retryReason: a.retryReason,
     log: log as { write: (e: any) => unknown },
   });
-  const checks = await runChecks123({
+  const branch = `sundown/${a.flag}`;
+  const surgeonCommit = execFileSync(GIT_BIN, ["-C", repoDir, "rev-parse", "HEAD"], { encoding: "utf8", windowsHide: true }).trim();
+  let checks: Check[] = await runChecks123({
     repoDir,
     baseRef: "main",
-    branch: `sundown/${a.flag}`,
+    branch,
     role: "surgeon",
     baselineTests: a.baseline,
   });
-  const ok = checks.length === 3 && checks.every((c) => c.passed);
+  let medic: TestMedicResult | undefined;
+  let expected = 3;
+  const behaviour = checks.find((c) => c.name === "behaviour");
+  if (a.testMedic && behaviour && !behaviour.passed) {
+    medic = await runTestMedic({
+      repoDir,
+      flag: a.flag,
+      failureOutput: behaviour.detail,
+      log: log as { write: (e: any) => unknown },
+    });
+    if (!medic.noChanges) {
+      // Surgeon commits: non-test files only. Test Medic commits: test files only.
+      checks = await runChecks123({
+        repoDir,
+        baseRef: "main",
+        branch: surgeonCommit,
+        role: "surgeon",
+        baselineTests: a.baseline,
+      });
+      const medicBoundary = await checkBoundaries({ repoDir, baseRef: surgeonCommit, branch: "HEAD", role: "testMedic" });
+      checks = [...checks, { ...medicBoundary, detail: `testMedic commits: ${medicBoundary.detail}` }];
+      expected = 4;
+    }
+  }
+  const ok = checks.length === expected && checks.every((c) => c.passed);
   console.log(JSON.stringify({
     branch: surgery.branch,
     tirionSessionId: surgery.tirionSessionId,
@@ -83,6 +117,7 @@ async function main(): Promise<number> {
     linesRemoved: surgery.linesRemoved,
     linesAdded: surgery.linesAdded,
     checks: checks.map((c) => ({ ...c })),
+    ...(medic ? { testMedic: { filesChanged: medic.filesChanged, linesRemoved: medic.linesRemoved, linesAdded: medic.linesAdded, tirionSessionId: medic.tirionSessionId, tirionOk: medic.tirionOk, noChanges: medic.noChanges } } : {}),
     ok,
   }));
   return ok ? 0 : 1;
