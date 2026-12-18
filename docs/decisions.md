@@ -35,3 +35,16 @@ Source: https://www.tirioncode.com/docs/automation/
 - Not yet installed: asciinema and agg (Linux tools, needed only for terminal clips; install in WSL later when first clip is recorded, with approval). ffmpeg is already on Windows.
 - Tirion provider sign-in pending (handled by Akshansh in a separate thread). `tirion doctor`: provider not configured.
 - winget needed a `winget source update` before the Node upgrade would download.
+
+## T2 reading: Omega (C3, C4), from the Omega README and cookbook on GitHub (future-agi/omega, main) 2026-12-19
+
+### C3: API names today
+- Node >= 22.18 required (we have 22.24). Packages exist as named in the plan: `@future-agi/omega-core`, `@future-agi/omega-sdk`, `@future-agi/omega-memory`. The README warns: never install `@omega/*` (unrelated third party). Some docs pages still import `@omega/core`; use `@future-agi/omega-core`.
+- Durable runs match the plan: `new DurableRunController({ runtime: app.runtime, store: new FileDurableRunStore(path) })`, `controller.submit(agentDef, { input })` persists a goal without blocking, `new DurableRunWorker({ controller, workerId }).run()` drains queued goals and recovers if a worker restarts mid-run. `app = createOmega({ providers: [createProviderFromModel("openai:...")] })`.
+- Crew: `defineCrew({...})`, `crew.kickoff({ ...inputs })`, task `context` links tasks (exact field names to check when coding T13).
+- OS: Omega runs on macOS and Linux; Windows support is partial (CI runs only subagent tests there). DECISION NEEDED: run Omega and the build in WSL Ubuntu, as the plan says, not natively on Windows. Ubuntu 26.04 also restricts unprivileged user namespaces, which Omega's chat shell sandbox may need.
+
+### C4: Recipe 52 (Supervise CLI subagents)
+- Recipe 52 is about wrapping any stdin-to-stdout CLI as a worker: `createShellSubagentProfile({ id, command, args, env, timeoutMs })` (task goes to stdin), `SubagentSupervisor` + `FileSubagentSessionStore` (start, wait, cancel, replay), `LocalSandbox({ mode: "local", root, inheritEnv: false })` keeps keys away from the CLI. Crash recovery is by `omega agent-mailbox` + `omega workers recovery-plan` / `apply-recovery`.
+- Note: `tirion --prompt` takes the task as an argument or piped stdin, so it fits this profile. `inheritEnv: false` hides provider keys from Tirion, so the profile's `env` must pass whatever Tirion needs (or Tirion uses its own saved sign-in).
+- Recipe 39 (checkpointed workflow) shows a SIGKILL then resume with no repeated side effects: the model for T3.
