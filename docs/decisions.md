@@ -30,9 +30,8 @@ Source: https://www.tirioncode.com/docs/automation/
 - Project folder is `C:\Coding Shuttle\Sundown` (Akshansh's instruction), not `~/nightshift` as in the plan.
 
 ## T1 result (2026-12-19)
-- Installed on Windows (approved by Akshansh): Tirion 0.5.0.983 (terminal app, official installer), Go 1.27.5, Node 22.24.0 (upgrade from 22.15), staticcheck 2026.2.2 (go install). Docker Desktop started; docker ps works.
-- Done check: 
-ode -v v22.24.0, go version go1.27.5, 	irion --version 0.5.0.983, docker ps OK. Run from Windows PowerShell, not WSL (project lives in C:\Coding Shuttle\Sundown).
+- Installed on Windows (approved by Akshansh): Tirion 0.5.0.983 (terminal app, official installer), Go 1.27.5, Node 22.24.0 (upgrade from 22.15), staticcheck 2026.2.2 (go install). Docker Desktop started; `docker ps` works.
+- Done check: `node -v` v22.24.0, `go version` go1.27.5, `tirion --version` 0.5.0.983, `docker ps` OK. Run from Windows PowerShell, not WSL (project lives in C:\Coding Shuttle\Sundown).
 - Not yet installed: asciinema and agg (Linux tools, needed only for terminal clips; install in WSL later when first clip is recorded, with approval). ffmpeg is already on Windows.
-- Tirion provider sign-in pending (handled by Akshansh in a separate thread). 	irion doctor: provider not configured.
-- winget needed a winget source update before the Node upgrade would download.
+- Tirion provider sign-in pending (handled by Akshansh in a separate thread). `tirion doctor`: provider not configured.
+- winget needed a `winget source update` before the Node upgrade would download.
