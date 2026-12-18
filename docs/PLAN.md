@@ -62,14 +62,15 @@ A flag is an on/off switch around new code. Once a flag has been on for everyone
 
 | Repo | Role | Language | Flags (Dec 18) | Notes |
 | --- | --- | --- | --- | --- |
-| Gitaly (fork) | First target, demo and judge kit | Go | 22 flags, 3 on by default | About 417,000 lines of Go. Fills about 2–3 hours. |
-| Mattermost server (fork) | Fills the rest of the night | Go server, TypeScript web app | 52 flags, 28 on by default, 18 with a removal note | Server Go only. Flags the web app reads are held for a person. Server tests need a database. |
+| Grafana (fork `sundown-grafana`) | First target, demo and judge kit (replaces Gitaly, Dec 19) | Go backend, TypeScript frontend | 42 flags on by default, 30 of them GA, 24 of those older than 12 months | Two adapters (Go and TypeScript) on one repo. Flags are in `pkg/services/featuremgmt/registry.go`; generated files are rewritten by `make gen-feature-toggles` (about 8 s warm). See `docs/targets/grafana.md`. |
+| Mattermost server (fork `sundown-mattermost`) | Second target | Go server, TypeScript web app | 28 on by default; many carry a `FEATURE_FLAG_REMOVAL` note | Server Go only. Flags the web app reads are held for a person. Server tests need Postgres only (Docker, measured). See `docs/targets/mattermost.md`. |
 
 **Rules for the targets:**
 
 - Sundown never sends anything upstream. Every pull request’s base is the fork’s own main.
 - Sundown never adds fake flags.
-- The Gitaly fork lives on GitHub (import it, not a GitHub fork), so pull requests can’t default to the upstream repo and SonarQube setup matches Mattermost’s.
+- Each target fork lives on GitHub under `akshxnsh`, so pull requests default to the fork and not to upstream. Gitaly is dropped; its SonarQube project `akshxnsh_sundown-gitaly` stays unused.
+- Sundown core is stack-agnostic: core plus per-target adapter config in `sundown.targets.yml`. Shipped adapters: Go and TypeScript. Grafana exercises both, Mattermost exercises Go.
 - If Mattermost’s tests can’t run on WSL2 by the Dec 20 trial, swap in another real open-source Go repo with on-by-default flags and a lighter test setup. Pick it on Dec 19 as a standby.
 
 ## Agents and handoffs
@@ -336,10 +337,10 @@ Check these against the real docs and code before writing anything. They decide 
 | C5 | Can a single crew run as a durable run, with steps saved per task? | Omega docs; a test kill | One durable run per flag, with crew tasks as steps |
 | C6 | How do schedules and Omega Memory work in the TypeScript API? | Omega docs | Start by cron; skip Memory (lowest priority) |
 | C7 | Is “Vortex” a real Tirion mode, and how is it turned on? | Tirion docs | Drop it from the pitch |
-| C8 | Where are Gitaly’s flags defined, and how do tests run with a flag forced on? | Gitaly repo: the feature flag package and its test helpers | Scout reads flag files directly |
-| C9 | Same for Mattermost’s server flags, and what its server tests need to run | Mattermost repo: feature flags file, test setup | Use the standby Go repo |
+| C8 | Where are Grafana’s flags defined, and how do tests run with a flag forced on? (Answered in `docs/targets/grafana.md`.) | Grafana repo | Scout reads flag files directly |
+| C9 | Same for Mattermost’s server flags, and what its server tests need to run (Answered in `docs/targets/mattermost.md`: Postgres only.) | Mattermost repo | Use the standby Go repo |
 | C10 | What SonarQube Cloud API returns a pull request’s quality gate status? | SonarQube Cloud API docs | Read the GitHub check result instead |
-| C11 | Does SonarQube Cloud analyse pull requests in Gitaly and Mattermost forks on the free plan with automatic analysis, or does it need a CI scan? | SonarQube Cloud docs; one test PR | Add a GitHub Actions scan job |
+| C11 | Does SonarQube Cloud analyse pull requests in Grafana and Mattermost forks on the free plan with automatic analysis, or does it need a CI scan? | SonarQube Cloud docs; one test PR | Add a GitHub Actions scan job |
 | C12 | Organisers: is Sundown’s repo the one that must start during the hackathon, with older forks as targets? | WeMakeDevs Discord | Ask for their guidance and follow it |
 
 ## Environment setup
@@ -431,19 +432,19 @@ There are 22 tasks in five milestones, built in order. Each one ends with a done
 **M2: One flag, end to end (Dec 19)**
 
 - [ ] T4 Repo scaffold, SonarQube connected, gate green on main. Done: SonarQube project shows a passing gate.
-- [ ] T5 Setup steps 6–7 and checks C8, C10, C11. Done: a hand-made test pull request in `sundown-gitaly` shows a SonarQube gate result, and the merge button is blocked while it’s pending.
+- [ ] T5 Setup steps 6–7 and checks C8, C10, C11. Done: a hand-made test pull request in `sundown-grafana` shows a SonarQube gate result, and the merge button is blocked while it’s pending.
 - [ ] T6 `log.ts`, `types.ts`, `tools/tirion.ts` (logs every prompt). Done: a unit test writes and reads back a log event.
-- [ ] T7 Surgeon for one Gitaly flag (chosen by hand). Done: branch `sundown/<flag>` builds with `go build ./...`.
+- [ ] T7 Surgeon for one Grafana Go flag (hand-chosen: `rememberUserOrgForSso`, trial removal verified by hand). Done: branch `sundown/<flag>` passes `go build ./pkg/services/authn/...` and `go test ./pkg/services/authn/authnimpl/sync/`, and `make gen-feature-toggles` leaves no diff. Then repeat with the TypeScript adapter on `otelLogsFormatting` or the easier `inlineLogDetailsNoScrolls`.
 - [ ] T8 Court checks 1–3 (boundaries, build, behaviour). Done: Court passes the T7 branch and fails a deliberately broken copy.
-- [ ] T9 Court opens the pull request and reads the SonarQube gate (check 5). Done: one real gated pull request in `sundown-gitaly`.
+- [ ] T9 Court opens the pull request and reads the SonarQube gate (check 5). Done: one real gated pull request in `sundown-grafana`.
 
 **M3: Full crew on Omega (Dec 20)**
 
-- [ ] T10 Scout for Gitaly, including the baseline test list. Done: the queue lists Gitaly’s on-by-default flags with evidence.
+- [ ] T10 Scout for Grafana, including the baseline test list. Done: the queue lists Grafana’s on-by-default GA flags older than 12 months with read sites, and marks flags with no read site in the repo (plugin-read flags) as held.
 - [ ] T11 Test Medic (a second Tirion session, tests only). Done: a flag whose tests switched the flag passes Court.
 - [ ] T12 Court check 4 (leftovers via staticcheck) and the send-back loop, with a maximum of 2 retries. Done: an orphaned helper gets sent back and fixed in the log.
 - [ ] T13 `crew.ts` and `run.ts`: crew, durable store and worker, budget, per-step time limits. Done: a kill at any step resumes correctly 3 times in a row.
-- [ ] T14 Mattermost target (check C9): database in Docker, flag parsing, held rule for web-app flags. Done: one Mattermost flag reaches a gated pull request.
+- [ ] T14 Mattermost target (check C9): Postgres-only Docker, `go work init && go work use . ./public`, flag parsing from `SetDefaults`, held rule for web-app flags. Done: one Mattermost flag (start with `WebSocketFrameLimits` or `EnableMFIPluginSignaturePublicKey`) reaches a gated pull request.
 - [ ] T15 Omega Memory lessons (skip if behind). Done: a lesson from flag 1 appears in flag 2’s prompt.
 - [ ] T16 2-hour trial night from 11 PM, with one manual kill. Done: a log with real work and a clean resume.
 
