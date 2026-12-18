@@ -1,0 +1,151 @@
+ISSUE AaKLC-4Kwoe_KzNQeWjN tssecurity:S8707 src/targets/config.ts 211
+    src/targets/config.ts 211 - Sink: this invocation is not safe; a malicious value can be used as argument
+    src/targets/config.ts 211 - A malicious value was previously assigned to field ‘path’
+    src/targets/config.ts 210 - A malicious value can be assigned to field ‘path’
+    src/cli/oneflag.ts 63 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/cli/oneflag.ts 63 - A malicious value was previously assigned to field ‘targets-file’
+    src/cli/oneflag.ts 37 - Source: an llm can pass malicious data through command-line arguments
+ISSUE AaKLC-5-woe_KzNQeWjS tssecurity:S8707 src/agents/court.ts 60
+    src/agents/court.ts 60 - Sink: this invocation is not safe; a malicious value can be used as argument
+    src/agents/court.ts 61 - A malicious value can be assigned to field ‘cwd’
+    src/agents/court.ts 61 - A malicious value was previously assigned to field ‘cwd’
+    src/agents/court.ts 46 - A malicious value can be assigned to field ‘cwd’
+    src/agents/court.ts 46 - A malicious value was previously assigned to field ‘cwd’
+    src/agents/surgeon.ts 166 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/agents/surgeon.ts 167 - A malicious value can be assigned to field ‘cwd’
+    src/agents/surgeon.ts 167 - A malicious value was previously assigned to field ‘repoDir’
+    src/agents/surgeon.ts 101 - A malicious value can be assigned to field ‘repoDir’
+    src/agents/surgeon.ts 101 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 107 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/cli/oneflag.ts 108 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 108 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value was previously assigned to field ‘repo-dir’
+    src/cli/oneflag.ts 37 - Source: an llm can pass malicious data through command-line arguments
+ISSUE AaKLC-6Dwoe_KzNQeWjT tssecurity:S8707 src/agents/surgeon.ts 76
+    src/agents/surgeon.ts 76 - Sink: this invocation is not safe; a malicious value can be used as argument
+    src/agents/surgeon.ts 76 - A malicious value was previously assigned to field ‘repoDir’
+    src/agents/surgeon.ts 66 - A malicious value can be assigned to field ‘repoDir’
+    src/agents/surgeon.ts 151 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/agents/surgeon.ts 151 - A malicious value was previously assigned to field ‘repoDir’
+    src/agents/surgeon.ts 101 - A malicious value can be assigned to field ‘repoDir’
+    src/agents/surgeon.ts 101 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 107 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/cli/oneflag.ts 108 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 108 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value was previously assigned to field ‘repo-dir’
+    src/cli/oneflag.ts 37 - Source: an llm can pass malicious data through command-line arguments
+ISSUE AaKLC-5ywoe_KzNQeWjQ tssecurity:S8707 src/tools/godocker.ts 14
+    src/tools/godocker.ts 14 - Sink: this invocation is not safe; a malicious value can be used as argument
+    src/tools/godocker.ts 14 - A malicious value was previously assigned to field ‘p’
+    src/tools/godocker.ts 12 - A malicious value can be assigned to field ‘p’
+    src/tools/godocker.ts 31 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/tools/godocker.ts 31 - A malicious value was previously assigned to field ‘cwd’
+    src/tools/godocker.ts 29 - A malicious value can be assigned to field ‘cwd’
+    src/agents/court.ts 54 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/agents/court.ts 54 - A malicious value was previously assigned to field ‘cwd’
+    src/agents/court.ts 46 - A malicious value can be assigned to field ‘cwd’
+    src/agents/court.ts 46 - A malicious value was previously assigned to field ‘cwd’
+    src/agents/surgeon.ts 166 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/agents/surgeon.ts 167 - A malicious value can be assigned to field ‘cwd’
+    src/agents/surgeon.ts 167 - A malicious value was previously assigned to field ‘repoDir’
+    src/agents/surgeon.ts 101 - A malicious value can be assigned to field ‘repoDir’
+    src/agents/surgeon.ts 101 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 107 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/cli/oneflag.ts 108 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 108 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value was previously assigned to field ‘repo-dir’
+    src/cli/oneflag.ts 37 - Source: an llm can pass malicious data through command-line arguments
+ISSUE AaKLC-52woe_KzNQeWjR tssecurity:S8705 src/agents/testMedic.ts 42
+    src/agents/testMedic.ts 42 - Sink: this invocation is not safe; a malicious value can be used as argument
+    src/agents/testMedic.ts 42 - A malicious value was previously assigned to field ‘repoDir’
+    src/agents/testMedic.ts 41 - A malicious value can be assigned to field ‘repoDir’
+    src/agents/testMedic.ts 92 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/agents/testMedic.ts 92 - A malicious value was previously assigned to field ‘repoDir’
+    src/agents/testMedic.ts 77 - A malicious value can be assigned to field ‘repoDir’
+    src/agents/testMedic.ts 77 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 135 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/cli/oneflag.ts 136 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 136 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value was previously assigned to field ‘repo-dir’
+    src/cli/oneflag.ts 37 - Source: an llm can pass malicious data through command-line arguments
+ISSUE AaKLC-6Jwoe_KzNQeWjU tssecurity:S8705 src/cli/oneflag.ts 122
+    src/cli/oneflag.ts 122 - Sink: this invocation is not safe; a malicious value can be used as argument
+    src/cli/oneflag.ts 122 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value was previously assigned to field ‘repo-dir’
+    src/cli/oneflag.ts 37 - Source: an llm can pass malicious data through command-line arguments
+ISSUE AaKK2hZUCHlC6LN3LkoF tssecurity:S8705 src/agents/surgeon.ts 43
+    src/agents/surgeon.ts 43 - Sink: this invocation is not safe; a malicious value can be used as argument
+    src/agents/surgeon.ts 43 - A malicious value was previously assigned to field ‘repoDir’
+    src/agents/surgeon.ts 42 - A malicious value can be assigned to field ‘repoDir’
+    src/agents/surgeon.ts 115 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/agents/surgeon.ts 115 - A malicious value was previously assigned to field ‘repoDir’
+    src/agents/surgeon.ts 101 - A malicious value can be assigned to field ‘repoDir’
+    src/agents/surgeon.ts 101 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 107 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/cli/oneflag.ts 108 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 108 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value was previously assigned to field ‘repo-dir’
+    src/cli/oneflag.ts 37 - Source: an llm can pass malicious data through command-line arguments
+ISSUE AaKK2hX2CHlC6LN3LkoC tssecurity:S8707 src/tools/tirion.ts 93
+    src/tools/tirion.ts 93 - Sink: this invocation is not safe; a malicious value can be used as argument
+    src/tools/tirion.ts 93 - A malicious value can be assigned to field ‘cwd’
+    src/tools/tirion.ts 93 - A malicious value was previously assigned to field ‘cwd’
+    src/tools/tirion.ts 51 - A malicious value can be assigned to field ‘cwd’
+    src/tools/tirion.ts 42 - A malicious value was previously assigned to field ‘dir’
+    src/tools/tirion.ts 40 - A malicious value can be assigned to field ‘dir’
+    src/tools/tirion.ts 51 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/tools/tirion.ts 51 - A malicious value was previously assigned to field ‘cwd’
+    src/tools/tirion.ts 135 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/agents/surgeon.ts 132 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/agents/surgeon.ts 134 - A malicious value can be assigned to field ‘cwd’
+    src/agents/surgeon.ts 134 - A malicious value was previously assigned to field ‘repoDir’
+    src/agents/surgeon.ts 101 - A malicious value can be assigned to field ‘repoDir’
+    src/agents/surgeon.ts 101 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 107 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/cli/oneflag.ts 108 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 108 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value was previously assigned to field ‘repo-dir’
+    src/cli/oneflag.ts 37 - Source: an llm can pass malicious data through command-line arguments
+ISSUE AaKK2hX2CHlC6LN3LkoD tssecurity:S8705 src/tools/tirion.ts 93
+    src/tools/tirion.ts 93 - Sink: this invocation is not safe; a malicious value can be used as argument
+    src/tools/tirion.ts 58 - A malicious value was previously assigned to field ‘cwd’
+    src/tools/tirion.ts 51 - A malicious value can be assigned to field ‘cwd’
+    src/tools/tirion.ts 42 - A malicious value was previously assigned to field ‘dir’
+    src/tools/tirion.ts 40 - A malicious value can be assigned to field ‘dir’
+    src/tools/tirion.ts 51 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/tools/tirion.ts 51 - A malicious value was previously assigned to field ‘cwd’
+    src/tools/tirion.ts 135 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/agents/surgeon.ts 132 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/agents/surgeon.ts 134 - A malicious value can be assigned to field ‘cwd’
+    src/agents/surgeon.ts 134 - A malicious value was previously assigned to field ‘repoDir’
+    src/agents/surgeon.ts 101 - A malicious value can be assigned to field ‘repoDir’
+    src/agents/surgeon.ts 101 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 107 - Function call: Control is passed to this function, which is on the path to a security sink
+    src/cli/oneflag.ts 108 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 108 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 104 - A malicious value was previously assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value can be assigned to field ‘repoDir’
+    src/cli/oneflag.ts 84 - A malicious value was previously assigned to field ‘repo-dir’
+    src/cli/oneflag.ts 37 - Source: an llm can pass malicious data through command-line arguments
