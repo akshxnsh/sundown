@@ -77,3 +77,13 @@ Findings:
 
 ## Decision (Akshansh, 2026-12-19): Tirion stays on the Claude Pro plan, no API key
 Do not rely on an API-key provider. Design around the `claude_code` provider's stream drops: keep every Tirion step short and single-purpose, retry a failed or empty-output run once or twice with `tirion --resume <session_id>` (small "continue" prompt), and verify results by diff and tests, never by Tirion's exit code or final text. Per-step time limits still apply; a step that keeps failing becomes "held". Watch the plan's usage limit during the 6-hour night (cost per flag shows in the report). Revisit only if the Dec 20 trial night shows too many drops.
+
+## Submission checklist additions (from the official hackathon page, relayed 2026-12-19)
+Add to PLAN.md's submission checklist:
+1. The repo needs an open-source LICENSE file (add one at T4 scaffold; Apache-2.0 unless Akshansh prefers MIT).
+2. The 6-hour run log lives in a `runs/` folder in the repo, timestamped (already `runs/<date>/log.jsonl`).
+3. Install Omega only from npm and only the `@future-agi/*` scope; never the `@omega/*` scope (done).
+4. README must also cover setup steps and `.env.example` must ship (names only, no values).
+5. The event's SonarQube quality gate cannot be changed or weakened (matches our rule).
+6. Social posts (X and LinkedIn) must say it is for Night Shift and tag Sonar (@SonarSource), Future AGI (@FutureAGI_), WeMakeDevs (@WeMakeDevs).
+Judging weights: Tirion + SonarQube 25 (issues found and fixed), Omega 25 (clear roles and handoffs, no repeat work after restart, readable long log), both tools together 20 (tie-breaker), real-team trust 20, video 10. So "SonarQube issues found and fixed" must be visible in logs, the PRs, the Morning Report and the video.
