@@ -62,3 +62,6 @@ Saved in docs/decisions-C8-C9.md. Key points: Gitaly has only 4 on-by-default fl
 
 ### WSL toolchain installed (approved 2026-12-19, no sudo, user-space)
 Node 22.24.0 (nvm), Go 1.27.5 (~/.local/go), gh 2.108.0, staticcheck 2026.2.2, asciinema 3.2.1, agg 1.9.0, Tirion 0.5.0.983. WSL Tirion has no provider sign-in yet.
+
+### C12 ANSWERED (from the official hackathon page FAQ, no Discord ask needed)
+Source: https://www.wemakedevs.org/hackathons/nightshift. FAQ: "A personal repo, a fork of an open-source project or a sample project is fine." The submission must be "A public GitHub repo with your project, started during the hackathon." Rule 2: code, agents and SonarQube project must be created during the hackathon. So: a new Sundown repo plus pre-existing Gitaly/Mattermost forks (or imports) as targets is allowed. Never send anything upstream.
