@@ -20,6 +20,13 @@ export interface SurgeonOpts {
   sessionFile?: string;
 }
 
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
+
+/** Returns the id only if it is a well-formed session id; otherwise undefined. */
+function validSessionId(id: unknown): string | undefined {
+  return typeof id === "string" && SESSION_ID_RE.test(id) ? id : undefined;
+}
+
 function git(repoDir: string, args: string[]): string {
   return execFileSync("git", ["-C", repoDir, ...args], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
 }
@@ -68,7 +75,7 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
   if (existsSync(sessionFile) && commitsAhead === 0) {
     try {
       const saved = JSON.parse(readFileSync(sessionFile, "utf8"));
-      if (typeof saved?.sessionId === "string") resumeSessionId = saved.sessionId;
+      resumeSessionId = validSessionId(saved?.sessionId);
     } catch { /* corrupt file: start fresh */ }
   }
   if (resumeSessionId) log.write({ ...base, event: "resume", data: { sessionId: resumeSessionId } });
@@ -87,7 +94,7 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
       writeFileSync(sessionFile, JSON.stringify({ sessionId: id }));
     },
   });
-  const tirionSessionId = result.sessionId ?? resumeSessionId ?? "unknown";
+  const tirionSessionId = validSessionId(result.sessionId) ?? resumeSessionId ?? "unknown";
 
   // 4. Verify with git, not Tirion's word.
   const dirty = git(repoDir, ["status", "--porcelain"]).trim() !== "";
@@ -116,6 +123,7 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
   }
 
   const out: SurgeryResult = { branch, tirionSessionId, filesChanged: names, linesRemoved, linesAdded };
+  // Log only explicitly chosen fields.
   log.write({ ...base, event: "step_done", data: { ...out, tirionOk: result.ok } });
   return out;
 }

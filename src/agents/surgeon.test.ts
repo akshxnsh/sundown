@@ -88,6 +88,17 @@ test("resumes saved session when file exists and no commit yet", async () => {
   assert.ok(existsSync(sessionFile));
 });
 
+test("invalid session id in the session file is ignored", async () => {
+  const dir = makeRepo();
+  const sessionFile = join(dir, ".git", "sundown", "ref_iterator.session.json");
+  mkdirSync(join(dir, ".git", "sundown"), { recursive: true });
+  writeFileSync(sessionFile, JSON.stringify({ sessionId: "bad id\n; rm -rf /" }));
+  const f = fakeTirion((cwd) => writeFileSync(join(cwd, "internal", "flag.go"), "package internal\n"));
+  const r = await runSurgeon(base(dir, f));
+  assert.equal(f.calls[0]!.resumeSessionId, undefined);
+  assert.equal(r.tirionSessionId, "sess_new");
+});
+
 test("session id is saved to the session file via onSessionId", async () => {
   const dir = makeRepo();
   await runSurgeon(base(dir, fakeTirion()));

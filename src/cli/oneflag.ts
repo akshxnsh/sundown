@@ -76,7 +76,15 @@ async function main(): Promise<number> {
     baselineTests: a.baseline,
   });
   const ok = checks.length === 3 && checks.every((c) => c.passed);
-  console.log(JSON.stringify({ ...surgery, checks, ok }));
+  console.log(JSON.stringify({
+    branch: surgery.branch,
+    tirionSessionId: surgery.tirionSessionId,
+    filesChanged: surgery.filesChanged,
+    linesRemoved: surgery.linesRemoved,
+    linesAdded: surgery.linesAdded,
+    checks: checks.map((c) => ({ ...c })),
+    ok,
+  }));
   return ok ? 0 : 1;
 }
 
