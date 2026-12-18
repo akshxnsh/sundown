@@ -1,0 +1,121 @@
+// Surgeon: removes ONE stale flag via Tirion on branch sundown/<flag>, then verifies with git.
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { SurgeryResult } from "../types.ts";
+import { runTirion as defaultRunTirion } from "../tools/tirion.ts";
+import type { TirionOpts, TirionResult } from "../tools/tirion.ts";
+
+export interface SurgeonOpts {
+  repoDir: string;
+  baseBranch: string;
+  flag: string;
+  flagFile: string;
+  evidence: string[];
+  lessons?: string[];
+  retryReason?: string;
+  timeoutSec?: number;
+  log: { write: (e: any) => unknown };
+  runTirion?: (o: TirionOpts) => Promise<TirionResult>;
+  sessionFile?: string;
+}
+
+function git(repoDir: string, args: string[]): string {
+  return execFileSync("git", ["-C", repoDir, ...args], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+}
+
+function gitOk(repoDir: string, args: string[]): boolean {
+  try {
+    git(repoDir, args);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function buildSurgeonPrompt(o: Pick<SurgeonOpts, "flag" | "flagFile" | "evidence" | "lessons" | "retryReason">): string {
+  const parts = [
+    `Remove the stale feature flag \`${o.flag}\` (defined in ${o.flagFile}) from this Go codebase.`,
+    "The flag has been ON for everyone, so KEEP the code path that runs when the flag is on and DELETE the code path that runs when it is off, delete the flag definition and its registration, and delete every helper, constant, import or fixture that only the removed path used.",
+    "Do NOT edit any `_test.go` file or testdata (a separate agent handles tests).",
+    "Run `go build ./...` and fix compile errors in non-test files. Do not commit.",
+    `Evidence it is safe: ${o.evidence.join("; ")}.`,
+  ];
+  if (o.lessons?.length) parts.push(`Lessons from earlier flags: ${o.lessons.join("; ")}.`);
+  if (o.retryReason) parts.push(`A reviewer sent this back; fix exactly this: ${o.retryReason}`);
+  return parts.join(" ");
+}
+
+export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
+  const { repoDir, baseBranch, flag, log } = opts;
+  const branch = `sundown/${flag}`;
+  const runTirion = opts.runTirion ?? defaultRunTirion;
+  const sessionFile = opts.sessionFile ?? join(repoDir, ".git", "sundown", `${flag}.session.json`);
+  const base = { agent: "surgeon" as const, flag };
+
+  log.write({ ...base, event: "step_start", data: { branch, baseBranch } });
+
+  // 1. Branch: create from base or reuse.
+  if (gitOk(repoDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])) {
+    git(repoDir, ["switch", branch]);
+  } else {
+    git(repoDir, ["switch", "-c", branch, baseBranch]);
+  }
+
+  // Restart rule: resume only if a session was saved and the branch has no commit for this flag yet.
+  const commitsAhead = Number(git(repoDir, ["rev-list", "--count", `${baseBranch}..${branch}`]).trim());
+  let resumeSessionId: string | undefined;
+  if (existsSync(sessionFile) && commitsAhead === 0) {
+    try {
+      const saved = JSON.parse(readFileSync(sessionFile, "utf8"));
+      if (typeof saved?.sessionId === "string") resumeSessionId = saved.sessionId;
+    } catch { /* corrupt file: start fresh */ }
+  }
+  if (resumeSessionId) log.write({ ...base, event: "resume", data: { sessionId: resumeSessionId } });
+
+  const prompt = buildSurgeonPrompt(opts);
+  const result = await runTirion({
+    prompt,
+    cwd: repoDir,
+    timeoutSec: opts.timeoutSec,
+    resumeSessionId,
+    log,
+    agent: "surgeon",
+    flag,
+    onSessionId: (id) => {
+      mkdirSync(dirname(sessionFile), { recursive: true });
+      writeFileSync(sessionFile, JSON.stringify({ sessionId: id }));
+    },
+  });
+  const tirionSessionId = result.sessionId ?? resumeSessionId ?? "unknown";
+
+  // 4. Verify with git, not Tirion's word.
+  const dirty = git(repoDir, ["status", "--porcelain"]).trim() !== "";
+  if (dirty) {
+    git(repoDir, ["add", "-A"]);
+    git(repoDir, [
+      "-c", "user.name=Sundown",
+      "-c", "user.email=sundown@users.noreply.github.com",
+      "commit", "-m", `Remove stale feature flag ${flag}`, "-m", `Tirion session: ${tirionSessionId}`,
+    ]);
+  }
+  const names = git(repoDir, ["diff", "--name-only", `${baseBranch}...${branch}`]).split(/\r?\n/).filter(Boolean);
+  if (!dirty && names.length === 0) {
+    log.write({ ...base, event: "step_failed", data: { reason: "no changes", tirionOk: result.ok } });
+    throw new Error("Surgeon made no changes");
+  }
+
+  let linesRemoved = 0;
+  let linesAdded = 0;
+  for (const line of git(repoDir, ["diff", "--numstat", `${baseBranch}...${branch}`]).split(/\r?\n/)) {
+    const m = /^(\d+)\t(\d+)\t/.exec(line); // binary files show "-"
+    if (m) {
+      linesAdded += Number(m[1]);
+      linesRemoved += Number(m[2]);
+    }
+  }
+
+  const out: SurgeryResult = { branch, tirionSessionId, filesChanged: names, linesRemoved, linesAdded };
+  log.write({ ...base, event: "step_done", data: { ...out, tirionOk: result.ok } });
+  return out;
+}

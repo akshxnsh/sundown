@@ -1,0 +1,12 @@
+﻿session_id=sess_c5dd76ea946977d1 exit=0 log=C:\Coding Shuttle\Sundown\docs\tirion-log\20261219-011238-T7-surgeon.md
+`npm test` passes: 42 tests, 0 failures, 0 skipped. That includes the 7 new Surgeon tests in `src/agents/surgeon.test.ts`, which cover each case in the spec.
+
+`runSurgeon` is in `src/agents/surgeon.ts`. The tests inject a fake `runTirion` function, so I didn't extend `fake-tirion.mjs` or spawn a process. No test runs the real Tirion binary or Go.
+
+Assumptions I made where the spec was open:
+- **Session file format:** the session file holds `{"sessionId": "..."}`.
+- **Fresh session on a rerun:** a rerun on a branch that already has a commit starts a fresh Tirion session, because the restart rule only resumes when the branch has no commit yet.
+- **Missing session id:** if Tirion never reports one, `tirionSessionId` falls back to `"unknown"`.
+- **Binary files:** they count as 0 lines in `linesRemoved` and `linesAdded`.
+
+I re-ran `npm test` on its own with Go on PATH. It exited 0 with 42 tests: 42 pass, 0 fail, 0 skipped. This run includes the 7 new Surgeon tests.
