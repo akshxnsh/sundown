@@ -1,0 +1,100 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runScout } from "./scout.ts";
+import type { Targets } from "../targets/config.ts";
+import type { Candidate } from "./discover.ts";
+
+const targets: Targets = {
+  t1: {
+    repo: "o/n",
+    adapter: "go",
+    localDir: "repo",
+    container: "",
+    flagDiscovery: { globs: ["x.go"], onByDefault: "SetDefaults", ageSource: "none" },
+    regenerate: [],
+    generatedPaths: [],
+  },
+};
+
+const cands: Candidate[] = [
+  { name: "newer", file: "x.go", line: 5, ageDays: 300 },
+  { name: "oldest", file: "x.go", line: 9, ageDays: 900 },
+  { name: "heldOne", file: "x.go", line: 7, ageDays: 500 },
+  { name: "middle", file: "x.go", line: 2, ageDays: 400 },
+];
+
+function setup(extra: Record<string, unknown> = {}) {
+  const events: any[] = [];
+  const runsDir = mkdtempSync(join(tmpdir(), "scout-q-"));
+  const now = new Date("2026-12-19T10:00:00Z");
+  const opts = {
+    targetName: "t1",
+    targets,
+    log: { write: (e: any) => events.push(e) },
+    runsDir,
+    now,
+    discover: () => cands,
+    baseline: async (o: { flag: string }) => ({ units: ["u"], passing: [`Test_${o.flag}`], failing: [], usable: true, detail: "ok" }),
+    decide: async (o: { candidate: Candidate }) =>
+      o.candidate.name === "heldOne"
+        ? ({ decision: "hold", reason: "still needed", source: "rule" } as const)
+        : ({ decision: "remove", reason: "fine", source: "rule" } as const),
+    ...extra,
+  };
+  return { events, runsDir, opts };
+}
+
+test("oldest flags go first; held entries carry holdReason; queue file written", async () => {
+  const { events, runsDir, opts } = setup();
+  const q = await runScout(opts as any);
+  assert.deepEqual(q.map((e) => e.flag), ["oldest", "heldOne", "middle", "newer"]);
+  assert.deepEqual(q.map((e) => e.decision), ["queued", "held", "queued", "queued"]);
+  assert.equal(q[1]!.holdReason, "still needed");
+  assert.equal(q[0]!.holdReason, undefined);
+  assert.equal(q[0]!.repo, "t1");
+  assert.deepEqual(q[0]!.evidence, ["x.go:9", "age 900 days"]);
+  assert.deepEqual(q[0]!.baselineTests, ["Test_oldest"]);
+  const saved = JSON.parse(readFileSync(join(runsDir, "2026-12-19", "queue.json"), "utf8"));
+  assert.deepEqual(saved, JSON.parse(JSON.stringify(q)));
+  assert.equal(events.filter((e) => e.event === "queue_entry").length, 4);
+});
+
+test("limit stops after N queued entries; held ones do not count", async () => {
+  const { opts } = setup({ limit: 2 });
+  const q = await runScout(opts as any);
+  assert.deepEqual(q.map((e) => e.flag), ["oldest", "heldOne", "middle"]);
+  assert.equal(q.filter((e) => e.decision === "queued").length, 2);
+});
+
+test("issue link is added to evidence and issue text reaches decide", async () => {
+  let seen: string | undefined;
+  const { opts } = setup({
+    discover: () => [cands[1]!],
+    readIssue: () => "see https://github.com/o/n/issues/42 for details",
+    decide: async (o: { issueText?: string }) => {
+      seen = o.issueText;
+      return { decision: "remove", reason: "ok", source: "model" };
+    },
+  });
+  const q = await runScout(opts as any);
+  assert.deepEqual(q[0]!.evidence, ["x.go:9", "https://github.com/o/n/issues/42", "age 900 days"]);
+  assert.match(seen ?? "", /issues\/42/);
+});
+
+test("unknown target and failing baseline", async () => {
+  const { opts } = setup();
+  await assert.rejects(runScout({ ...opts, targetName: "nope" } as any), /unknown target/);
+  const r = setup({
+    discover: () => [cands[1]!],
+    baseline: async () => {
+      throw new Error("boom");
+    },
+    decide: async (o: { baseline: { usable: boolean; detail: string } }) => ({ decision: "hold", reason: o.baseline.detail, source: "rule" }),
+  });
+  const q = await runScout(r.opts as any);
+  assert.equal(q[0]!.decision, "held");
+  assert.match(q[0]!.holdReason!, /boom/);
+});

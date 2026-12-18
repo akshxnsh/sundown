@@ -1,6 +1,7 @@
 // Data contracts shared across Sundown (see docs/PLAN.md).
 
-export type Repo = "gitaly" | "mattermost";
+/** A target name from sundown.targets.yml. */
+export type Repo = string;
 
 export interface QueueEntry {
   repo: Repo;

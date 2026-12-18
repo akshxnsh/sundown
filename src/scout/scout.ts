@@ -1,0 +1,89 @@
+// Scout part 4: walk a target's candidate flags, record baselines, decide, and write the queue.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { adapterFor } from "../targets/config.ts";
+import type { Targets } from "../targets/config.ts";
+import type { QueueEntry } from "../types.ts";
+import { resolveInside } from "../validate.ts";
+import { recordBaseline } from "./baseline.ts";
+import { decideFlag } from "./decide.ts";
+import { discoverFlags } from "./discover.ts";
+import type { Candidate } from "./discover.ts";
+
+type ScoutLog = { write: (e: any) => unknown };
+
+export interface ScoutOptions {
+  targetName: string;
+  targets: Targets;
+  limit?: number;
+  log: ScoutLog;
+  discover?: typeof discoverFlags;
+  baseline?: typeof recordBaseline;
+  decide?: typeof decideFlag;
+  /** Issue text for a flag, or undefined when none is known. */
+  readIssue?: (c: Candidate) => string | undefined | Promise<string | undefined>;
+  /** Base directory for the local checkout; localDir is resolved against it. Default: the current directory. */
+  baseDir?: string;
+  runsDir?: string;
+  now?: Date;
+}
+
+const ISSUE_LINK_RE = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+/;
+
+export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
+  if (!Object.hasOwn(o.targets, o.targetName)) {
+    throw new Error(`unknown target ${JSON.stringify(o.targetName)}; known: ${Object.keys(o.targets).join(", ")}`);
+  }
+  const target = o.targets[o.targetName]!;
+  const discover = o.discover ?? discoverFlags;
+  const baseline = o.baseline ?? recordBaseline;
+  const decide = o.decide ?? decideFlag;
+  const readIssue = o.readIssue ?? (() => undefined);
+  const now = o.now ?? new Date();
+  const limit = o.limit ?? Infinity;
+  const repoDir = resolve(o.baseDir ?? ".", target.localDir);
+  const adapter = adapterFor(target);
+
+  // Oldest first; flags of unknown age go last.
+  const candidates = discover({ repoDir, target, now })
+    .map((c, i) => ({ c, i }))
+    .sort((a, b) => (b.c.ageDays ?? -1) - (a.c.ageDays ?? -1) || a.i - b.i)
+    .map((x) => x.c);
+
+  const entries: QueueEntry[] = [];
+  let queued = 0;
+  for (const c of candidates) {
+    if (queued >= limit) break;
+    let base: Awaited<ReturnType<typeof recordBaseline>>;
+    try {
+      base = await baseline({ repoDir, flag: c.name, flagFile: c.file, adapter });
+    } catch (e) {
+      base = { units: [], passing: [], failing: [], usable: false, detail: `baseline failed: ${e instanceof Error ? e.message : String(e)}` };
+    }
+    const issueText = await readIssue(c);
+    const d = await decide({ candidate: c, baseline: base, ...(issueText !== undefined ? { issueText } : {}), log: o.log });
+
+    const evidence = [`${c.file}:${c.line}`];
+    const link = issueText !== undefined ? ISSUE_LINK_RE.exec(issueText)?.[0] : undefined;
+    if (link) evidence.push(link);
+    if (c.ageDays !== undefined) evidence.push(`age ${c.ageDays} days`);
+
+    const entry: QueueEntry = {
+      repo: o.targetName,
+      flag: c.name,
+      decision: d.decision === "remove" ? "queued" : "held",
+      evidence,
+      baselineTests: base.passing,
+      ...(d.decision === "hold" ? { holdReason: d.reason } : {}),
+    };
+    if (entry.decision === "queued") queued++;
+    entries.push(entry);
+    o.log.write({ agent: "scout", event: "queue_entry", flag: c.name, data: { decision: entry.decision, holdReason: entry.holdReason, evidence } });
+  }
+
+  const runsDir = resolve(o.runsDir ?? "runs");
+  const file = resolveInside(runsDir, `${now.toISOString().slice(0, 10)}/queue.json`);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(entries, null, 2) + "\n");
+  return entries;
+}
