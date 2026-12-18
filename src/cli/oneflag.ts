@@ -1,0 +1,91 @@
+// One-flag CLI: Surgeon, then Court checks 1 to 3. Never pushes, never opens a PR.
+import { parseArgs } from "node:util";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { runSurgeon } from "../agents/surgeon.ts";
+import { runChecks123 } from "../agents/court.ts";
+import { createRunLog } from "../log.ts";
+import type { Repo } from "../types.ts";
+
+export interface OneFlagArgs {
+  repoDir: string;
+  repo: Repo;
+  flag: string;
+  flagFile: string;
+  evidence: string[];
+  baseline: string[];
+  retryReason?: string;
+  runId?: string;
+}
+
+export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "repo-dir": { type: "string" },
+      repo: { type: "string" },
+      flag: { type: "string" },
+      "flag-file": { type: "string" },
+      evidence: { type: "string" },
+      baseline: { type: "string" },
+      "retry-reason": { type: "string" },
+      "run-id": { type: "string" },
+    },
+    allowPositionals: false,
+    strict: true,
+  });
+  for (const k of ["repo-dir", "repo", "flag", "flag-file", "evidence"] as const) {
+    if (!values[k]) throw new Error(`missing required --${k}`);
+  }
+  if (values.repo !== "gitaly" && values.repo !== "mattermost") {
+    throw new Error(`--repo must be gitaly or mattermost, got ${values.repo}`);
+  }
+  return {
+    repoDir: values["repo-dir"]!,
+    repo: values.repo,
+    flag: values.flag!,
+    flagFile: values["flag-file"]!,
+    evidence: [values.evidence!],
+    baseline: (values.baseline ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+    retryReason: values["retry-reason"],
+    runId: values["run-id"],
+  };
+}
+
+async function main(): Promise<number> {
+  const a = parseOneFlagArgs(process.argv.slice(2));
+  const runId = a.runId ?? `oneflag-${a.flag}-${Date.now()}`;
+  const day = new Date().toISOString().slice(0, 10);
+  const log = createRunLog(resolve("runs", day, `${runId}.jsonl`), runId);
+  const repoDir = resolve(a.repoDir);
+
+  const surgery = await runSurgeon({
+    repoDir,
+    baseBranch: "main",
+    flag: a.flag,
+    flagFile: a.flagFile,
+    evidence: a.evidence,
+    retryReason: a.retryReason,
+    log: log as { write: (e: any) => unknown },
+  });
+  const checks = await runChecks123({
+    repoDir,
+    baseRef: "main",
+    branch: `sundown/${a.flag}`,
+    role: "surgeon",
+    baselineTests: a.baseline,
+  });
+  const ok = checks.length === 3 && checks.every((c) => c.passed);
+  console.log(JSON.stringify({ ...surgery, checks, ok }));
+  return ok ? 0 : 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().then(
+    (code) => process.exit(code),
+    (e) => {
+      console.log(JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+      process.exit(1);
+    },
+  );
+}

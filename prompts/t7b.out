@@ -1,0 +1,7 @@
+﻿session_id=sess_5d4e1f405657e6a8 exit=1 log=C:\Coding Shuttle\Sundown\docs\tirion-log\20261219-011415-T7b-oneflag-cli.md
+`npm test` passes: 45 tests, 45 pass, 0 fail. That count includes the new `src/cli/oneflag.test.ts`. I added `src/cli/oneflag.ts` too, but I did not run the CLI itself. The tests only cover the exported `parseOneFlagArgs`.
+
+Assumptions:
+- `--repo` accepts only `gitaly` or `mattermost`, matching the `Repo` type.
+- When `--run-id` is not given, the run id is `oneflag-<flag>-<timestamp>`.
+- If the surgeon step throws, the CLI prints `{"ok":false,"error":...}` and exits 1.

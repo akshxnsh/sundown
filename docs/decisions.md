@@ -95,3 +95,7 @@ Judging weights: Tirion + SonarQube 25 (issues found and fixed), Omega 25 (clear
 - Gitaly needs Go 1.26.0 (go.mod); we have 1.27.5.
 - Flag for T7: `ref_iterator` (internal/featureflag/ff_ref_iterator.go, on by default since v18.3.0, issue https://gitlab.com/gitlab-org/gitaly/-/issues/6839). One production use: internal/gitaly/service/ref/find_local_branches.go:87; one test registration: find_local_branches_test.go:24.
 - C10 (SonarQube Cloud API for a PR's quality gate): implemented in src/tools/sonar.ts from the documented endpoints `/api/qualitygates/project_status?projectKey=&pullRequest=` and `/api/issues/search?...&pullRequest=`; to be verified live in T9.
+
+## T4 SonarQube Cloud (2026-12-19, set up by Akshansh)
+- Organization key: `akshxnsh` (GitHub-bound, Free plan). Projects (all public): `akshxnsh_sundown`, `akshxnsh_sundown-gitaly`, `akshxnsh_sundown-mattermost`. A second manual org named "sundown" exists and is unused.
+- Public projects answer `api/qualitygates/project_status` and `api/components/show` without a token, so Court can read PR gates unauthenticated; a SONAR_TOKEN is only needed for private data. Never loosen the default gate.
