@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { resolveInside, safeBranch, safeFlagName, safeRef, safeSessionId } from "../validate.ts";
 import type { SurgeryResult } from "../types.ts";
 import { runTirion as defaultRunTirion } from "../tools/tirion.ts";
 import type { TirionOpts, TirionResult } from "../tools/tirion.ts";
@@ -20,11 +21,13 @@ export interface SurgeonOpts {
   sessionFile?: string;
 }
 
-const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
-
 /** Returns the id only if it is a well-formed session id; otherwise undefined. */
 function validSessionId(id: unknown): string | undefined {
-  return typeof id === "string" && SESSION_ID_RE.test(id) ? id : undefined;
+  try {
+    return typeof id === "string" ? safeSessionId(id) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function git(repoDir: string, args: string[]): string {
@@ -54,23 +57,26 @@ export function buildSurgeonPrompt(o: Pick<SurgeonOpts, "flag" | "flagFile" | "e
 }
 
 export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
-  const { repoDir, baseBranch, flag, log } = opts;
-  const branch = `sundown/${flag}`;
+  const { repoDir, log } = opts;
+  const flag = safeFlagName(opts.flag);
+  const baseBranch = safeRef(opts.baseBranch);
+  const branch = safeBranch(`sundown/${flag}`);
   const runTirion = opts.runTirion ?? defaultRunTirion;
-  const sessionFile = opts.sessionFile ?? join(repoDir, ".git", "sundown", `${flag}.session.json`);
+  const sessionDir = join(repoDir, ".git", "sundown");
+  const sessionFile = resolveInside(sessionDir, opts.sessionFile ?? join(sessionDir, `${flag}.session.json`));
   const base = { agent: "surgeon" as const, flag };
 
   log.write({ ...base, event: "step_start", data: { branch, baseBranch } });
 
   // 1. Branch: create from base or reuse.
   if (gitOk(repoDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])) {
-    git(repoDir, ["switch", branch]);
+    git(repoDir, ["switch", "--end-of-options", branch]);
   } else {
     git(repoDir, ["switch", "-c", branch, baseBranch]);
   }
 
   // Restart rule: resume only if a session was saved and the branch has no commit for this flag yet.
-  const commitsAhead = Number(git(repoDir, ["rev-list", "--count", `${baseBranch}..${branch}`]).trim());
+  const commitsAhead = Number(git(repoDir, ["rev-list", "--count", `${baseBranch}..${branch}`, "--"]).trim());
   let resumeSessionId: string | undefined;
   if (existsSync(sessionFile) && commitsAhead === 0) {
     try {
@@ -106,7 +112,7 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
       "commit", "-m", `Remove stale feature flag ${flag}`, "-m", `Tirion session: ${tirionSessionId}`,
     ]);
   }
-  const names = git(repoDir, ["diff", "--name-only", `${baseBranch}...${branch}`]).split(/\r?\n/).filter(Boolean);
+  const names = git(repoDir, ["diff", "--name-only", `${baseBranch}...${branch}`, "--"]).split(/\r?\n/).filter(Boolean);
   if (!dirty && names.length === 0) {
     log.write({ ...base, event: "step_failed", data: { reason: "no changes", tirionOk: result.ok } });
     throw new Error("Surgeon made no changes");
@@ -114,7 +120,7 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
 
   let linesRemoved = 0;
   let linesAdded = 0;
-  for (const line of git(repoDir, ["diff", "--numstat", `${baseBranch}...${branch}`]).split(/\r?\n/)) {
+  for (const line of git(repoDir, ["diff", "--numstat", `${baseBranch}...${branch}`, "--"]).split(/\r?\n/)) {
     const m = /^(\d+)\t(\d+)\t/.exec(line); // binary files show "-"
     if (m) {
       linesAdded += Number(m[1]);

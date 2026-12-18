@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRunLog } from "./log.ts";
+import { createRunLog as createRunLogIn } from "./log.ts";
 
+const root = mkdtempSync(join(tmpdir(), "sundown-log-"));
+let n = 0;
 function tmpFile(): string {
-  return join(mkdtempSync(join(tmpdir(), "sundown-log-")), "nested", "log.jsonl");
+  return join(root, `case${n++}`, "nested", "log.jsonl");
 }
+const createRunLog = (f: string, id: string) => createRunLogIn(f, id, root);
 
 test("writes two events and reads them back equal", () => {
   const log = createRunLog(tmpFile(), "run1");
@@ -31,6 +34,10 @@ test("redacts secrets deeply", () => {
     nested: { password: "[redacted]", list: [{ GITHUB_TOKEN: "[redacted]" }] },
   });
   assert.ok(!JSON.stringify(log.read()).includes("abc"));
+});
+
+test("rejects a log path outside the runs directory", () => {
+  assert.throws(() => createRunLog(join(root, "..", "evil.jsonl"), "r"));
 });
 
 test("a second createRunLog appends rather than overwrites", () => {

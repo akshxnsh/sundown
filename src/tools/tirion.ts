@@ -2,8 +2,9 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { LogEvent } from "../types.ts";
+import { safeSessionId } from "../validate.ts";
 
 export interface TirionOpts {
   prompt: string;
@@ -35,21 +36,28 @@ interface Attempt {
   outcomeStatus?: string;
 }
 
+/** Reject empty, option-like or NUL-containing working directories. */
+function safeCwd(dir: string): string {
+  if (typeof dir !== "string" || dir === "" || dir.startsWith("-") || dir.includes("\0")) throw new Error("invalid working directory");
+  return resolve(dir);
+}
+
 /** Spawn one Tirion invocation and parse its jsonl stdout. */
 function runOnce(o: TirionOpts, prompt: string, resumeId: string | undefined, timeoutSec: number): Promise<Attempt> {
   const dir = mkdtempSync(join(tmpdir(), "tirion-prompt-"));
   const promptFile = join(dir, "prompt.txt");
   writeFileSync(promptFile, prompt); // @file avoids Windows quoting problems
   const bin = o.bin ?? process.env.TIRION_BIN ?? "tirion";
+  const cwd = safeCwd(o.cwd);
   const args = [
     ...(o.binArgs ?? []),
     "--prompt", `@${promptFile}`,
     "--prompt-permission-mode", "fail-on-ask",
     "--format", "jsonl",
     "--timeout", String(timeoutSec),
-    "--cd", o.cwd,
+    "--cd", cwd,
   ];
-  if (resumeId) args.push("--resume", resumeId);
+  if (resumeId) args.push("--resume", safeSessionId(resumeId));
 
   return new Promise((resolve) => {
     const out: Attempt = { exitCode: null, sessionId: resumeId, finalText: "" };
@@ -82,7 +90,7 @@ function runOnce(o: TirionOpts, prompt: string, resumeId: string | undefined, ti
       }
     };
 
-    const child = spawn(bin, args, { cwd: o.cwd, shell: false, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(bin, args, { cwd, shell: false, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const killer = setTimeout(() => child.kill("SIGKILL"), timeoutSec * 1000 + 10_000);
     let done = false;
     const finish = (code: number | null) => {

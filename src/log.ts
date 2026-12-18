@@ -1,7 +1,8 @@
 // Timestamped JSON-lines run log.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { LogEvent } from "./types.ts";
+import { resolveInside } from "./validate.ts";
 
 const SECRET_KEY = /token|key|secret|password/i;
 
@@ -29,7 +30,8 @@ export function readLog(filePath: string): LogEvent[] {
 
 export type NewLogEvent = Omit<LogEvent, "ts" | "runId"> & Partial<Pick<LogEvent, "ts">>;
 
-export function createRunLog(filePath: string, runId: string) {
+export function createRunLog(rawPath: string, runId: string, runsDir: string = resolve("runs")) {
+  const filePath = resolveInside(runsDir, rawPath);
   return {
     /** Append one event line and return the stored event. */
     write(event: NewLogEvent): LogEvent {

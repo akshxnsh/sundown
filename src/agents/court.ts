@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import type { CourtVerdict } from "../types.ts";
 import type { Sonar } from "../tools/sonar.ts";
+import { safePackagePath, safeRef } from "../validate.ts";
 
 export type Check = CourtVerdict["checks"][number];
 
@@ -80,7 +81,13 @@ async function gitLines(repoDir: string, args: string[]): Promise<{ ok: boolean;
 }
 
 export async function changedFiles(repoDir: string, baseRef: string, branch: string): Promise<{ ok: boolean; files: string[]; error?: string }> {
-  const r = await gitLines(repoDir, ["diff", "--name-only", `${baseRef}...${branch}`]);
+  let range: string;
+  try {
+    range = `${safeRef(baseRef)}...${safeRef(branch)}`;
+  } catch (e) {
+    return { ok: false, files: [], error: (e as Error).message };
+  }
+  const r = await gitLines(repoDir, ["diff", "--name-only", range, "--"]);
   return r.ok ? { ok: true, files: r.lines } : { ok: false, files: [], error: lastLines(r.output) };
 }
 
@@ -153,6 +160,11 @@ export async function checkBehaviour(o: {
     (byPkg.get(p.pkg) ?? byPkg.set(p.pkg, new Set()).get(p.pkg)!).add(p.test);
   }
   if (bad.length) return { name, passed: false, detail: `malformed baseline test entries: ${bad.join(", ")}` };
+  const badPkgs: string[] = [];
+  for (const pkg of [...byPkg.keys(), ...o.touchedPackages]) {
+    try { safePackagePath(pkg); } catch { badPkgs.push(pkg); }
+  }
+  if (badPkgs.length) return { name, passed: false, detail: `invalid package paths: ${[...new Set(badPkgs)].join(", ")}` };
 
   const runs: { label: string; cmd: string[] }[] = [];
   for (const [pkg, tests] of byPkg) {

@@ -73,7 +73,7 @@ test("run_outcome failed with exit 0 triggers a retry", async () => {
 
 test("prompt, retry and reply events are written to the run log", async () => {
   const { dir } = setup(true);
-  const log = createRunLog(join(dir, "run.jsonl"), "r1");
+  const log = createRunLog(join(dir, "run.jsonl"), "r1", dir);
   await runTirion({ ...base, prompt: "hello there", log, agent: "surgeon", flag: "f1" });
   const events = log.read();
   assert.deepEqual(events.map((e) => e.event), ["tirion_prompt", "tirion_retry", "tirion_reply"]);
