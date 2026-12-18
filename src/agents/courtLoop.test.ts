@@ -1,0 +1,96 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { runCourtLoop } from "./courtLoop.ts";
+import type { CourtLoopOpts } from "./courtLoop.ts";
+import { fallbackReason } from "./reason.ts";
+import type { Check } from "./court.ts";
+
+const ok = (name: Check["name"]): Check => ({ name, passed: true, detail: "ok" });
+const pr = { number: 7, url: "https://example.test/pr/7", headSha: "abc123" };
+
+function setup(over: Partial<CourtLoopOpts> = {}) {
+  const events: any[] = [];
+  const reasons: (string | undefined)[] = [];
+  let medic = 0;
+  const opts: CourtLoopOpts = {
+    flag: "new_checkout",
+    surgeon: async (r) => { reasons.push(r); },
+    testMedic: async () => { medic++; },
+    checks123: async () => [ok("boundaries"), ok("build"), ok("behaviour")],
+    leftovers: async () => ok("leftovers"),
+    openPr: async () => pr,
+    sonar: async () => ok("sonar"),
+    reason: async (checks) => fallbackReason(checks),
+    log: { write: (e) => { events.push(e); } },
+    ...over,
+  };
+  return { opts, events, reasons, medicCount: () => medic };
+}
+
+test("orphaned helper on attempt 1, fixed on attempt 2: ready with one send_back", async () => {
+  let n = 0;
+  const s = setup({
+    leftovers: async () => (++n === 1 ? { name: "leftovers", passed: false, detail: "a.go:3 unused helper oldHelper" } : ok("leftovers")),
+  });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.outcome, "ready");
+  assert.equal(v.attempt, 2);
+  assert.equal(v.prUrl, pr.url);
+  const sendBacks = s.events.filter((e) => e.event === "send_back");
+  assert.equal(sendBacks.length, 1);
+  assert.deepEqual(sendBacks[0].data.failedChecks, ["leftovers"]);
+  assert.equal(s.reasons[0], undefined);
+  assert.match(s.reasons[1]!, /oldHelper/);
+});
+
+test("three failures give held", async () => {
+  const s = setup({ leftovers: async () => ({ name: "leftovers", passed: false, detail: "dead code" }) });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.outcome, "held");
+  assert.equal(v.attempt, 3);
+  assert.equal(s.reasons.length, 3);
+  assert.equal(s.events.filter((e) => e.event === "send_back").length, 2);
+});
+
+test("infra failure gives held without retry", async () => {
+  const s = setup({ sonar: async () => ({ name: "sonar", passed: false, infra: true, detail: "no gate result" }) });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.outcome, "held");
+  assert.equal(v.attempt, 1);
+  assert.equal(v.reasonForSurgeon, "no gate result");
+  assert.equal(s.reasons.length, 1);
+  assert.equal(s.events.filter((e) => e.event === "send_back").length, 0);
+});
+
+test("sonar red on attempt 1 sends back with issue keys", async () => {
+  let n = 0;
+  const s = setup({
+    sonar: async () => (++n === 1
+      ? { name: "sonar", passed: false, detail: "quality gate ERROR", sonarIssueKeys: ["AX-1", "AX-2"] }
+      : ok("sonar")),
+    reason: async () => "fix the smells",
+  });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.outcome, "ready");
+  assert.equal(v.attempt, 2);
+  assert.match(s.reasons[1]!, /AX-1/);
+  assert.match(s.reasons[1]!, /AX-2/);
+  assert.deepEqual(s.events.find((e) => e.event === "send_back").data.sonarIssueKeys, ["AX-1", "AX-2"]);
+});
+
+test("test medic runs once per flag and boundary breach by surgeon sends back", async () => {
+  let calls = 0;
+  const s = setup({
+    checks123: async (role) => {
+      calls++;
+      if (calls === 1) return [ok("boundaries"), ok("build"), { name: "behaviour", passed: false, detail: "FAIL TestA" }];
+      if (calls === 2) return [{ name: "boundaries", passed: false, detail: "surgeon may not touch test files: a_test.go" }];
+      return [ok("boundaries"), ok("build"), ok("behaviour")];
+    },
+  });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(s.medicCount(), 1);
+  assert.equal(v.outcome, "ready");
+  assert.equal(v.attempt, 2);
+  assert.match(s.reasons[1]!, /test files/);
+});
