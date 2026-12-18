@@ -4,7 +4,8 @@ param(
   [Parameter(Mandatory=$true)][string]$Task,
   [Parameter(Mandatory=$true)][string]$PromptFile,
   [string]$Resume = "",
-  [int]$Timeout = 900
+  [int]$Timeout = 900,
+  [switch]$Live   # show Tirion progress (stderr) on the console, for terminal clips
 )
 $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
@@ -16,7 +17,7 @@ $prompt = Get-Content -Raw $PromptFile
 $tirionArgs = @("--prompt", ("@" + (Resolve-Path $PromptFile).Path), "--prompt-permission-mode", "fail-on-ask", "--format", "result-json", "--timeout", "$Timeout", "--cd", $root)
 if ($Resume) { $tirionArgs += @("--resume", $Resume) }
 $started = Get-Date
-$json = & tirion @tirionArgs 2>$null
+if ($Live) { $json = & tirion @tirionArgs } else { $json = & tirion @tirionArgs 2>$null }
 $code = $LASTEXITCODE
 $res = $null
 try { $res = $json | ConvertFrom-Json } catch {}
