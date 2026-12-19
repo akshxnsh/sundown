@@ -128,3 +128,6 @@ Config only: added the openfeature `.gen.ts`/`.gen.d.ts` files and the feature-t
 
 ## Trial nights 3-10 (2026-12-19), what the real runs found (all fixed through Tirion)
 Scout registry parser; odd flag names; Go verbose baseline; baseline `unit:name`; Court step limit and Sonar wait; read-site rule honours generatedPaths; push/PR reuse on re-runs; Surgeon stale-branch reset (fresh start only); Sonar project key per target; send-back retry resets to the Surgeon commit and re-runs Test Medic. Trial night 10: first `ready` verdict, PR https://github.com/akshxnsh/sundown-grafana/pull/4 (renderAuthJWT), gate OK, no send-backs, 2 Tirion calls.
+
+## Cost of a real flag (trial night 12, Grafana Go target, 2026-12-19)
+3 flags in 1h 44m wall time (15:05 to 16:49 UTC, Scout included) and 8 Tirion calls in total: 1 flag ready (onlyStoreActionSets, about 34 min, 2 Tirion calls, no send-backs), 1 held (inlineLogDetailsNoScrolls, Court hit an infra failure while the PC was offline), 1 held (useSessionStorageForRedirection, Go+TS, behaviour check still failing after 2 send-backs). Roughly 4 Tirion calls and 35 minutes per easy flag including retries; no usage-limit pause occurred.
