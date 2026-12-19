@@ -11,7 +11,7 @@ import { runSurgeon } from "../agents/surgeon.ts";
 import { runTestMedic } from "../agents/testMedic.ts";
 import { runCourtLoop } from "../agents/courtLoop.ts";
 import type { CourtState } from "../agents/courtLoop.ts";
-import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, runChecks123 } from "../agents/court.ts";
+import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, checkTestIntegrity, runChecks123 } from "../agents/court.ts";
 import { writeReason } from "../agents/reason.ts";
 import { defineSundownCrew, handoffLog } from "../crew/crew.ts";
 import { Pacer, realSleep } from "../crew/pacing.ts";
@@ -356,7 +356,12 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
           const bb = await checkBranchBoundaries({ repoDir, baseRef: baseBranch, branch, adapter, generatedPaths: o.generatedPaths });
           if (!bb.check.passed) return [bb.check];
           const rest = await runChecks123({ ...base, branch: bb.surgeonRef, role: "surgeon" });
-          return [bb.check, ...rest.slice(1)];
+          const out = [bb.check, ...rest.slice(1)];
+          // Test Medic commits exist: they must not weaken tests.
+          if (bb.surgeonRef !== branch && out.every((c) => c.passed)) {
+            out.push(await checkTestIntegrity({ repoDir, baseRef: bb.surgeonRef, branch, adapter }));
+          }
+          return out;
         },
         leftovers: () => checkLeftovers({ repoDir, baseRef: baseBranch, branch, adapter }),
         flagGone: () => checkFlagGone({ repoDir, baseRef: baseBranch, branch, flag, generatedPaths: o.generatedPaths, adapter }),

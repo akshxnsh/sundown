@@ -86,6 +86,8 @@ export function createGoAdapter(o: GoAdapterOpts = {}): TargetAdapter {
       return out;
     },
     noTestsRan: (output) => /no tests to run/.test(output),
+    assertionPattern: /\b(t\.(Error|Errorf|Fatal|Fatalf|Fail)|assert\.|require\.)/,
+    testDeclPattern: /^func Test\w*\(/,
     validateUnit: safePackagePath,
     unitsFor(changed) {
       const set = new Set<string>();

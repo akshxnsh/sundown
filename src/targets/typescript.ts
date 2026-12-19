@@ -79,6 +79,8 @@ export function createTypeScriptAdapter(o: TypeScriptAdapterOpts = {}): TargetAd
       return out;
     },
     noTestsRan: (output) => /No tests found/i.test(output),
+    assertionPattern: /\b(expect\(|assert\.|toBe|toEqual)/,
+    testDeclPattern: /^\s*(it|test)(\.\w+)?\(/,
     validateUnit(unit) {
       if (typeof unit !== "string" || !UNIT_RE.test(unit) || unit.startsWith("-") || unit.split("/").includes("..")) {
         throw new Error("invalid test unit");

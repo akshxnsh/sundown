@@ -462,6 +462,72 @@ export async function checkFlagGone(o: {
   return { name, passed: false, detail: `still references ${flag}: ${hits.slice(0, 10).join(", ")}${more}` };
 }
 
+/** Check 4c: Test Medic may fix tests but not weaken them (assertions and test declarations removed vs added). */
+export async function checkTestIntegrity(o: {
+  repoDir: string;
+  baseRef: string;
+  branch: string;
+  adapter?: TargetAdapter;
+  runner?: Runner;
+  /** Max net assertions removed (default 3). */
+  maxNetRemoved?: number;
+  /** Max test declarations removed (default 1). */
+  maxTestsRemoved?: number;
+}): Promise<Check> {
+  const name = "testIntegrity" as const;
+  const adapter = o.adapter ?? goAdapter;
+  const maxNet = o.maxNetRemoved ?? 3;
+  const maxTests = o.maxTestsRemoved ?? 1;
+  let range: string;
+  try {
+    range = `${safeRef(o.baseRef)}...${safeRef(o.branch)}`;
+  } catch (e) {
+    return { name, passed: false, infra: true, detail: `test integrity check did not run: ${(e as Error).message}` };
+  }
+  const names = await gitLines(o.repoDir, ["diff", "--name-only", range, "--"], o.runner);
+  if (!names.ok) return { name, passed: false, infra: true, detail: `git diff failed: ${lastLines(names.output, 5)}` };
+  const tests = names.lines.filter((f) => adapter.isTestFile(f));
+  if (!tests.length) return { name, passed: true, detail: "no test files changed" };
+  const r = await (o.runner ?? defaultRunner)(["git", "-C", o.repoDir, "diff", "--unified=0", range, "--", ...tests], { cwd: o.repoDir, timeoutSec: 60 });
+  if (r.exitCode !== 0) return { name, passed: false, infra: true, detail: `git diff failed: ${lastLines(r.output, 5)}` };
+  const assertRe = adapter.assertionPattern;
+  const declRe = adapter.testDeclPattern;
+  let removed = 0, added = 0, declRemoved = 0, declAdded = 0;
+  const weakened = new Set<string>();
+  const perFile = new Map<string, number>();
+  let file = "";
+  let inHeader = false;
+  for (const line of r.output.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) { inHeader = true; continue; }
+    if (line.startsWith("@@")) { inHeader = false; continue; }
+    if (inHeader) {
+      if (line.startsWith("+++ b/")) file = line.slice(6);
+      continue;
+    }
+    const sign = line.charAt(0);
+    if (sign !== "-" && sign !== "+") continue;
+    const body = line.slice(1);
+    const delta = sign === "-" ? 1 : -1;
+    if (assertRe?.test(body)) {
+      if (sign === "-") removed++; else added++;
+      perFile.set(file, (perFile.get(file) ?? 0) + delta);
+    }
+    if (declRe?.test(body)) {
+      if (sign === "-") declRemoved++; else declAdded++;
+    }
+  }
+  for (const [f, n] of perFile) if (n > 0) weakened.add(f);
+  const netDecl = Math.max(0, declRemoved - declAdded);
+  const counts = `${removed} removed, ${added} added; ${declRemoved} tests removed, ${declAdded} added`;
+  if (removed - added <= maxNet && declRemoved <= maxTests && netDecl <= maxTests) return { name, passed: true, detail: counts };
+  const where = weakened.size ? weakened : new Set(tests);
+  return {
+    name,
+    passed: false,
+    detail: `test change weakens coverage: ${removed} assertions removed, ${added} added; ${declRemoved} tests removed (${counts}) in ${[...where].join(", ")}`,
+  };
+}
+
 /** Default SonarQube wait when no timeout is given (per-target sonarWaitSec overrides). */
 export const DEFAULT_SONAR_WAIT_SEC = 600;
 
