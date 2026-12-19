@@ -19,7 +19,7 @@ test("loads the shipped sundown.targets.yml", () => {
   assert.deepEqual(Object.keys(t), ["grafana-go", "grafana-ts", "mattermost"]);
   const g = t["grafana-go"]!;
   assert.equal(g.repo, "akshxnsh/sundown-grafana");
-  assert.equal(g.container, "golang:1.27");
+  assert.equal(g.container, "sundown-go-target:1.27");
   assert.deepEqual(g.regenerate, ["make", "gen-feature-toggles"]);
   assert.equal(g.flagDiscovery.onByDefault, 'Expression: "true" and Stage GeneralAvailability');
   assert.equal(g.generatedPaths.length, 5);
