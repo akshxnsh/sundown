@@ -1,4 +1,5 @@
 FROM golang:1.27
-RUN go install honnef.co/go/tools/cmd/staticcheck@2025.1.1 && cp /go/bin/staticcheck /usr/local/bin/staticcheck
+COPY docker/staticcheck-tools /tmp/staticcheck-tools
+RUN cd /tmp/staticcheck-tools && go build -mod=readonly -o /usr/local/bin/staticcheck honnef.co/go/tools/cmd/staticcheck
 RUN useradd --create-home --shell /bin/bash sundown
 USER sundown
