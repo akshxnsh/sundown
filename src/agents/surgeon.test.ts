@@ -246,7 +246,7 @@ test("prompt has flag, keep-on-path, no-tests and retry reason", async () => {
   assert.match(p, /internal\/flag\.go/);
   assert.match(p, /KEEP the code path that runs when the flag is on/);
   assert.match(p, /Do NOT edit any `_test\.go` file or testdata/);
-  assert.match(p, /fix exactly this: Sonar S1481 unused var/);
+  assert.match(p, /\n\nREVIEWER FEEDBACK \(exact\):\nSonar S1481 unused var\n\n/);
   assert.match(p, /helpers orphan/);
   assert.equal(f.calls[0]!.cwd, dir);
 });

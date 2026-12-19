@@ -1,0 +1,7 @@
+S3. Send-back reasons lose the failure. src/agents/reason.ts fallbackReason cuts each check to 300 characters (DETAIL_MAX) and checkBuild keeps only the last 40 lines, so the Surgeon often fixes one compile error and is sent back again (about 15 minutes per extra round).
+Change, text only:
+1) reason.ts: raise DETAIL_MAX to 2500 and add a total cap of 6000 characters across checks. Keep every sonar issue key verbatim as today. When a detail is longer than its cap keep the first 60% and last 40% with a `[... cut ...]` marker, not only the head.
+2) court.ts checkBuild: keep the first 25 and last 25 lines of output (compile errors start at the top; the summary is at the bottom) instead of the last 40, with the same cut marker. checkBehaviour keeps failing test names first, then the first failure message of each.
+3) For a `flagGone` or `leftovers` failure the reason must list every file:line, up to 30.
+4) surgeon.ts buildSurgeonPrompt: put the reason in its own paragraph headed "REVIEWER FEEDBACK (exact):" and keep the rest unchanged.
+Tests: long outputs keep both ends and all issue keys; caps hold; short outputs are unchanged. No change to decideVerdict.
