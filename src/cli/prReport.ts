@@ -1,0 +1,100 @@
+// Writes the real Court result onto a pull request: body, "Court verdict" comment and labels. Never merges or closes.
+import { execFileSync } from "node:child_process";
+import { buildPrBody } from "../agents/court.ts";
+import { GIT_BIN } from "../tools/bins.ts";
+import type { createGithub } from "../tools/github.ts";
+import type { CourtVerdict, QueueEntry, SurgeryResult } from "../types.ts";
+import { safeRef } from "../validate.ts";
+
+export interface NumstatRow { path: string; added: number; removed: number }
+
+export interface PrReportDeps {
+  github: Pick<ReturnType<typeof createGithub>, "updatePullRequestBody" | "commentOnPullRequest" | "addLabels">;
+  repo: string;
+  repoDir: string;
+  baseBranch: string;
+  adapter: { isTestFile(path: string): boolean };
+  /** Run log events so far (used for the send-back section). */
+  events: () => { event: string; flag?: string; data?: unknown }[];
+  /** Overridable in tests; default reads `git diff --numstat base...branch`. */
+  numstat?: (repoDir: string, base: string, branch: string) => NumstatRow[];
+}
+
+export function gitNumstat(repoDir: string, base: string, branch: string): NumstatRow[] {
+  const out = execFileSync(GIT_BIN, ["diff", "--numstat", `${safeRef(base)}...${safeRef(branch)}`, "--"], { cwd: repoDir, encoding: "utf8", windowsHide: true });
+  const rows: NumstatRow[] = [];
+  for (const line of out.split(/\r?\n/)) {
+    const m = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line);
+    if (m) rows.push({ path: m[3]!, added: m[1] === "-" ? 0 : Number(m[1]), removed: m[2] === "-" ? 0 : Number(m[2]) });
+  }
+  return rows;
+}
+
+const oneLine = (s: string, max = 200) => {
+  const t = s.replace(/\s+/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+};
+const cell = (s: string) => oneLine(s).replace(/\|/g, "\\|");
+
+/** One line per send_back for this flag, with the SonarQube issue keys. */
+export function sendBackLines(events: { event: string; flag?: string; data?: unknown }[], flag: string): string[] {
+  const mine = events.filter((e) => e.flag === flag);
+  const reasons = mine.filter((e) => e.event === "send_back_reason").map((e) => (e.data as { reason?: unknown } | undefined)?.reason);
+  return mine
+    .filter((e) => e.event === "send_back")
+    .map((e, i) => {
+      const d = (e.data ?? {}) as { attempt?: number; failedChecks?: string[]; sonarIssueKeys?: string[] };
+      const keys = d.sonarIssueKeys?.length ? ` (SonarQube: ${d.sonarIssueKeys.join(", ")})` : "";
+      const checks = d.failedChecks?.length ? d.failedChecks.join(", ") : "checks failed";
+      const r = reasons[i];
+      const why = typeof r === "string" && r.trim() ? `: ${oneLine(r)}` : "";
+      return `- Attempt ${d.attempt ?? i + 1}, failed ${checks}${keys}${why}`;
+    });
+}
+
+export async function reportToPullRequest(
+  d: PrReportDeps,
+  c: { entry: QueueEntry; surgery: SurgeryResult; verdict: CourtVerdict },
+): Promise<{ updated: boolean }> {
+  const { verdict, entry, surgery } = c;
+  const prNumber = verdict.prUrl ? Number(/\/pull\/(\d+)/.exec(verdict.prUrl)?.[1]) : NaN;
+  if (!Number.isInteger(prNumber) || prNumber < 1) return { updated: false };
+  const base = { repo: d.repo, number: prNumber };
+
+  const rows = (d.numstat ?? gitNumstat)(d.repoDir, d.baseBranch, surgery.branch);
+  const sonar = verdict.checks.find((k) => k.name === "sonar");
+  const sendBacks = sendBackLines(d.events(), entry.flag);
+  let body = buildPrBody({
+    flag: entry.flag,
+    evidence: entry.evidence,
+    filesChanged: rows.map((r) => `${r.path} (+${r.added} -${r.removed})`),
+    linesRemoved: rows.reduce((n, r) => n + r.removed, 0),
+    linesAdded: rows.reduce((n, r) => n + r.added, 0),
+    testsKept: entry.baselineTests,
+    testsChanged: rows.map((r) => r.path).filter((p) => d.adapter.isTestFile(p)),
+    gate: sonar ? sonar.detail : "no SonarQube result",
+    retries: Math.max(0, verdict.attempt - 1),
+    tirionSessionId: surgery.tirionSessionId,
+  });
+  body += `\n## What Court sent back\n${sendBacks.length ? sendBacks.join("\n") : "- nothing"}\n`;
+  if (entry.owner) body += `\nSuggested reviewer: ${entry.owner}\n`;
+  await d.github.updatePullRequestBody({ ...base, body });
+
+  const table = [
+    "## Court verdict",
+    "",
+    `Outcome: ${verdict.outcome} (attempt ${verdict.attempt})`,
+    "",
+    "| Check | Passed | Detail |",
+    "| --- | --- | --- |",
+    ...verdict.checks.map((k) => `| ${k.name} | ${k.passed ? "yes" : "no"} | ${cell(k.detail)} |`),
+  ];
+  await d.github.commentOnPullRequest({ ...base, body: table.join("\n") });
+  await d.github.addLabels({ ...base, labels: ["sundown", "needs-human-review"] });
+
+  if (verdict.outcome === "held") {
+    await d.github.commentOnPullRequest({ ...base, body: `Held: ${verdict.reasonForSurgeon ?? "Court held this flag."}` });
+    await d.github.addLabels({ ...base, labels: ["sundown-held"] });
+  }
+  return { updated: true };
+}

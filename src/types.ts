@@ -10,6 +10,7 @@ export interface QueueEntry {
   evidence: string[]; // links: flag file line, issue, version
   baselineTests: string[]; // tests passing with the flag forced on
   holdReason?: string;
+  owner?: string; // suggested reviewer, from Scout (optional)
 }
 
 export interface SurgeryResult {

@@ -24,6 +24,7 @@ import { adapterFor, loadTargets, sonarProjectKeyFor } from "../targets/config.t
 import { fakeAdapter } from "../targets/fake.ts";
 import { runTirion } from "../tools/tirion.ts";
 import { createGithub } from "../tools/github.ts";
+import { reportToPullRequest } from "./prReport.ts";
 import { createSonar } from "../tools/sonar.ts";
 import { GIT_BIN } from "../tools/bins.ts";
 import type { CourtVerdict, QueueEntry } from "../types.ts";
@@ -303,7 +304,11 @@ export function resetToSurgeonCommit(repoDir: string, flag: string, surgeonCommi
 
 export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; log: StepLog }): StepDeps {
   const { repoDir, baseBranch, adapter } = o;
-  const github = createGithub(undefined, { allowedRepos: [o.repo], baseBranch });
+  const github = createGithub(undefined, {
+    allowedRepos: [o.repo],
+    baseBranch,
+    warn: (message) => o.log.write({ agent: "nightEditor", event: "label_warning", data: { message } }),
+  });
   const sonarProject = o.sonarProjectKey;
   const surgeonRun: StepDeps["runSurgeon"] = (a) =>
     runSurgeon({ repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence, adapter, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag) });
@@ -374,6 +379,10 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
       });
     },
     report: async (c) => {
+      await reportToPullRequest(
+        { github, repo: o.repo, repoDir, baseBranch, adapter, events: () => (o.log as Partial<RunLogger>).read?.() ?? [] },
+        { entry: c.entry, surgery: c.surgery, verdict: c.verdict },
+      );
       c.log.write({ agent: "nightEditor", event: "report", flag: c.entry.flag, data: { outcome: c.verdict.outcome, prUrl: c.verdict.prUrl ?? null } });
       return { flag: c.entry.flag, outcome: c.verdict.outcome, prUrl: c.verdict.prUrl ?? null };
     },

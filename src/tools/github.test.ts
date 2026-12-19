@@ -106,3 +106,33 @@ test("getPrChecks and getPrStatus parse gh json", async () => {
   assert.deepEqual(await gh.getPrStatus("me/fork", 3), { mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" });
   assert.deepEqual(f.calls[0], ["gh", "pr", "checks", "3", "--repo", "me/fork", "--json", "name,state"]);
 });
+
+test("updatePullRequestBody and commentOnPullRequest use --body-file; refuse other repos", async () => {
+  const f = fake([() => ({ code: 0, stdout: "" }), () => ({ code: 0, stdout: "" })]);
+  const gh = createGithub(f.run, { allowedRepos: ["me/fork"] });
+  await gh.updatePullRequestBody({ repo: "me/fork", number: 7, body: "b" });
+  await gh.commentOnPullRequest({ repo: "me/fork", number: 7, body: "c" });
+  assert.deepEqual(f.calls[0]!.slice(0, 5), ["gh", "pr", "edit", "7", "--repo"]);
+  assert.ok(f.calls[0]!.includes("--body-file"));
+  assert.deepEqual(f.calls[1]!.slice(0, 4), ["gh", "pr", "comment", "7"]);
+  assert.ok(f.calls[1]!.includes("--body-file"));
+  await assert.rejects(gh.updatePullRequestBody({ repo: "x/y", number: 7, body: "b" }), /allowlist/);
+  await assert.rejects(gh.commentOnPullRequest({ repo: "x/y", number: 7, body: "b" }), /allowlist/);
+  await assert.rejects(gh.addLabels({ repo: "x/y", number: 7, labels: ["a"] }), /allowlist/);
+  assert.equal(f.calls.length, 2);
+});
+
+test("addLabels adds each label, warns on a missing label and fails on other errors", async () => {
+  const warnings: string[] = [];
+  const f = fake([
+    () => ({ code: 0, stdout: "" }),
+    () => ({ code: 1, stdout: "", stderr: "'sundown-held' not found" }),
+    () => ({ code: 1, stdout: "", stderr: "boom" }),
+  ]);
+  const gh = createGithub(f.run, { allowedRepos: ["me/fork"], warn: (m) => warnings.push(m) });
+  await gh.addLabels({ repo: "me/fork", number: 3, labels: ["sundown", "sundown-held"] });
+  assert.equal(f.calls[0]![f.calls[0]!.indexOf("--add-label") + 1], "sundown");
+  assert.equal(warnings.length, 1);
+  await assert.rejects(gh.addLabels({ repo: "me/fork", number: 3, labels: ["x"] }), /boom/);
+  assert.ok(!f.calls.some((c) => c.includes("create")));
+});

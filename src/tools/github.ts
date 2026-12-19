@@ -26,7 +26,7 @@ export interface PullRequestRef { number: number; url: string; created: boolean 
 export interface PrCheck { name: string; state: string }
 export interface PrStatus { mergeable: string; mergeStateStatus: string }
 
-export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: { allowedRepos: string[]; baseBranch?: string }) {
+export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: { allowedRepos: string[]; baseBranch?: string; warn?: (message: string) => void }) {
   const baseBranch = opts?.baseBranch ?? "main";
   const allowed = new Set(opts?.allowedRepos ?? []);
 
@@ -36,7 +36,57 @@ export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: {
     return r.stdout;
   }
 
+  function requireAllowed(repo: string, what: string): void {
+    if (!allowed.has(repo)) throw new Error(`refusing to ${what}: repo "${repo}" is not in the allowlist`);
+  }
+
+  function requireNumber(n: number): void {
+    if (!Number.isInteger(n) || n < 1) throw new Error(`invalid PR number ${String(n)}`);
+  }
+
+  /** Runs `gh <args-before> --body-file <tmp>` with the body written to a temp file. */
+  async function withBodyFile(body: string, build: (bodyFile: string) => string[]): Promise<void> {
+    const dir = mkdtempSync(join(tmpdir(), "sundown-pr-"));
+    try {
+      const bodyFile = join(dir, "body.md");
+      writeFileSync(bodyFile, body);
+      await gh(build(bodyFile));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
   return {
+    /** Replaces the body of an existing PR on an allowlisted repo. */
+    async updatePullRequestBody(o: { repo: string; number: number; body: string }): Promise<void> {
+      requireAllowed(o.repo, "edit PR");
+      requireNumber(o.number);
+      await withBodyFile(o.body, (f) => ["pr", "edit", String(o.number), "--repo", o.repo, "--body-file", f]);
+    },
+
+    /** Adds a comment to a PR on an allowlisted repo. */
+    async commentOnPullRequest(o: { repo: string; number: number; body: string }): Promise<void> {
+      requireAllowed(o.repo, "comment on PR");
+      requireNumber(o.number);
+      await withBodyFile(o.body, (f) => ["pr", "comment", String(o.number), "--repo", o.repo, "--body-file", f]);
+    },
+
+    /** Adds existing labels; a label that does not exist is skipped with a warning (labels are never created). */
+    async addLabels(o: { repo: string; number: number; labels: string[] }): Promise<void> {
+      requireAllowed(o.repo, "label PR");
+      requireNumber(o.number);
+      for (const label of o.labels) {
+        if (!/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,49}$/.test(label)) throw new Error(`invalid label ${JSON.stringify(label)}`);
+        const r = await run(["gh", "pr", "edit", String(o.number), "--repo", o.repo, "--add-label", label]);
+        if (r.code === 0) continue;
+        if (/not found|could not add label/i.test(r.stderr)) {
+          opts?.warn?.(`label "${label}" does not exist on ${o.repo}; skipped`);
+          continue;
+        }
+        throw new Error(`gh pr edit failed (${r.code}): ${r.stderr.trim()}`);
+      }
+    },
+
     /** Idempotent: reuse an open PR for `head`, else create one. Never targets anything but main on an allowlisted repo. */
     async openPullRequest(o: { repo: string; base: string; head: string; title: string; body: string }): Promise<PullRequestRef> {
       if (o.base !== baseBranch) throw new Error(`refusing to open PR: base must be "${baseBranch}", got "${o.base}"`);
