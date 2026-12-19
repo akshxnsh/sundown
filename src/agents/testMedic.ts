@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import { resolveInside, safeBranch, safeFlagName, safeSessionId } from "../validate.ts";
 import { GIT_BIN } from "../tools/bins.ts";
-import { runTirion as defaultRunTirion } from "../tools/tirion.ts";
+import { limitErrorFrom, runTirion as defaultRunTirion } from "../tools/tirion.ts";
 import type { TirionOpts, TirionResult } from "../tools/tirion.ts";
 import type { TargetAdapter } from "../targets/adapter.ts";
 import { goAdapter } from "../targets/go.ts";
@@ -113,6 +113,7 @@ export async function runTestMedic(opts: TestMedicOpts): Promise<TestMedicResult
       writeFileSync(sessionFile, JSON.stringify({ sessionId: id }));
     },
   });
+  if (result.limited) throw limitErrorFrom(result); // before any git add/commit
   const tirionSessionId = validSessionId(result.sessionId) ?? resumeSessionId ?? "unknown";
 
   // Verify with git: revert anything that is not a test file.

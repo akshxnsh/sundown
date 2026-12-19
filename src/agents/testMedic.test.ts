@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { LimitError } from "../crew/pacing.ts";
 import { runTestMedic } from "./testMedic.ts";
 import type { TirionOpts, TirionResult } from "../tools/tirion.ts";
 
@@ -32,7 +33,7 @@ function fakeTirion(edit: ((cwd: string) => void) | null) {
       const sid = o.resumeSessionId ?? "sess_new";
       o.onSessionId?.(sid);
       edit?.(o.cwd);
-      return { sessionId: sid, exitCode: 0, finalText: "done", attempts: 1, outcomeStatus: "completed", ok: true };
+      return { sessionId: sid, exitCode: 0, finalText: "done", attempts: 1, outcomeStatus: "completed", limited: false, stderrTail: "", ok: true };
     },
   };
 }
@@ -62,6 +63,14 @@ test("commits test changes as Sundown and reports stats", async () => {
   assert.equal(git(dir, "log", "-1", "--format=%an"), "Sundown");
   assert.match(f.calls[0]!.prompt, /undefined: FlagOn/);
   assert.match(f.calls[0]!.prompt, /Edit ONLY test files/);
+});
+
+test("a limited Tirion run throws LimitError and commits nothing", async () => {
+  const dir = makeRepo();
+  const f = fakeTirion(fixTest);
+  const limited = async (o: TirionOpts): Promise<TirionResult> => ({ ...(await f.run(o)), ok: false, limited: true });
+  await assert.rejects(runTestMedic({ ...opts(dir, f), runTirion: limited }), LimitError);
+  assert.equal(git(dir, "rev-list", "--count", "main..sundown/ref_iterator"), "0");
 });
 
 test("no changes returns noChanges without committing", async () => {

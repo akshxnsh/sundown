@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Candidate } from "./discover.ts";
-import { runTirion } from "../tools/tirion.ts";
+import { limitErrorFrom, runTirion } from "../tools/tirion.ts";
 import type { TirionOpts } from "../tools/tirion.ts";
 import { safeFlagName } from "../validate.ts";
 
@@ -105,6 +105,7 @@ export function tirionAskModel(opts: {
         ...(opts.log ? { log: opts.log } : {}),
         ...(opts.flag ? { flag: opts.flag } : {}),
       });
+      if (res.limited) throw limitErrorFrom(res);
       return res.finalText;
     } finally {
       if (own) rmSync(cwd, { recursive: true, force: true });

@@ -1,6 +1,7 @@
 // Fake Tirion for tests, emitting the real jsonl event sequence. Env: FAKE_CALLS (file; one args JSON per line),
 // FAKE_FAIL_FIRST=1 + FAKE_STATE (file; first non-resume call exits 1 mid-stream),
 // FAKE_OUTCOME_FAIL_FIRST=1 + FAKE_STATE (first non-resume call exits 0 with run_outcome failed),
+// FAKE_LIMIT=1 (+ optional FAKE_LIMIT_MSG: stderr text; prints a usage-limit message and exits 1 before any edit),
 // FAKE_SPLIT=1 (text, tool event, then more text: only the last run is the final text).
 // FAKE_DELAY_MS=n (stay busy n ms after `started`, so a test can kill the process), FAKE_EDIT_FILE=name (file in cwd rewritten on completion).
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
@@ -23,6 +24,11 @@ const firstCall = !resumeId && process.env.FAKE_STATE && !existsSync(process.env
 if (process.env.FAKE_FAIL_FIRST === "1" && firstCall) {
   writeFileSync(process.env.FAKE_STATE, "failed once");
   process.exit(1); // stream dropped: no run_outcome
+}
+
+if (process.env.FAKE_LIMIT === "1") {
+  console.error(process.env.FAKE_LIMIT_MSG ?? "You've hit your limit · resets 3pm");
+  process.exit(1);
 }
 
 if (process.env.FAKE_DELAY_MS) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_DELAY_MS)));
