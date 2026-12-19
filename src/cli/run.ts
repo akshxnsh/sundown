@@ -3,14 +3,15 @@
 //   node src/cli/run.ts resume --run-id id
 // Never prompts. Prints one JSON line (counts only). Exit code 0 when the run finished (held flags are not failures).
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { runSurgeon } from "../agents/surgeon.ts";
 import { runTestMedic } from "../agents/testMedic.ts";
 import { runCourtLoop } from "../agents/courtLoop.ts";
-import { buildPrBody, checkBoundaries, checkLeftovers, checkSonar, runChecks123 } from "../agents/court.ts";
+import type { CourtState } from "../agents/courtLoop.ts";
+import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkLeftovers, checkSonar, runChecks123 } from "../agents/court.ts";
 import { writeReason } from "../agents/reason.ts";
 import { defineSundownCrew, handoffLog } from "../crew/crew.ts";
 import { Pacer, realSleep } from "../crew/pacing.ts";
@@ -236,6 +237,57 @@ function head(repoDir: string): string {
   return execFileSync(GIT_BIN, ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8", windowsHide: true }).trim();
 }
 
+/** Newest commit on base..branch whose subject is not a Test Medic commit (same rule as checkBranchBoundaries); HEAD when there is none. */
+export function deriveSurgeonCommit(repoDir: string, baseBranch: string, branch: string): string {
+  const out = execFileSync(GIT_BIN, ["log", "--format=%H%x09%s", `${safeRef(baseBranch)}..${safeRef(branch)}`, "--"], { cwd: repoDir, encoding: "utf8", windowsHide: true });
+  for (const line of out.split(/\r?\n/)) {
+    if (!line) continue;
+    const tab = line.indexOf("\t");
+    if (!line.slice(tab + 1).startsWith(TEST_MEDIC_COMMIT_PREFIX)) return line.slice(0, tab);
+  }
+  return head(repoDir);
+}
+
+const SHA_RE = /^[0-9a-f]{40,64}$/;
+
+/** Court loop state in .git/sundown/<flag>.court.json, written atomically. */
+export function courtStateStore(repoDir: string, flag: string, branch: string): { load(): CourtState | undefined; save(s: CourtState): void; clear(): void } {
+  const git = (args: string[]) => execFileSync(GIT_BIN, args, { cwd: repoDir, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const file = () => join(resolve(repoDir, git(["rev-parse", "--git-common-dir"])), "sundown", `${safeFlagName(flag)}.court.json`);
+  return {
+    load() {
+      try {
+        const p = file();
+        if (!existsSync(p)) return undefined;
+        const raw = JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>;
+        const { attempt, retryReason, medicRan, surgeonCommit } = raw;
+        if (typeof attempt !== "number" || !Number.isInteger(attempt) || attempt < 1 || attempt > 100) return undefined;
+        if (typeof medicRan !== "boolean") return undefined;
+        if (retryReason !== undefined && (typeof retryReason !== "string" || retryReason.length > 100_000)) return undefined;
+        if (typeof surgeonCommit !== "string" || !SHA_RE.test(surgeonCommit)) return undefined;
+        try {
+          git(["merge-base", "--is-ancestor", surgeonCommit, safeRef(branch)]);
+        } catch {
+          return undefined;
+        }
+        return { attempt, medicRan, surgeonCommit, ...(retryReason !== undefined ? { retryReason } : {}) };
+      } catch {
+        return undefined;
+      }
+    },
+    save(s) {
+      const p = file();
+      mkdirSync(join(p, ".."), { recursive: true });
+      const tmp = `${p}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(s));
+      renameSync(tmp, p);
+    },
+    clear() {
+      rmSync(file(), { force: true });
+    },
+  };
+}
+
 /** Drops the Test Medic commit before a Surgeon retry. Refuses unless on `sundown/<flag>` with surgeonCommit an ancestor of HEAD. Untracked files (e.g. .gocache-tmp) are kept. */
 export function resetToSurgeonCommit(repoDir: string, flag: string, surgeonCommit: string): void {
   const run = (args: string[]) => execFileSync(GIT_BIN, args, { cwd: repoDir, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -260,11 +312,22 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
     runCourtLoop: async (ctx: CourtContext): Promise<CourtVerdict> => {
       const flag = safeFlagName(ctx.entry.flag);
       const branch = ctx.surgery.branch;
-      let surgeonCommit = head(repoDir);
+      let surgeonCommit = deriveSurgeonCommit(repoDir, baseBranch, branch);
+      const store = courtStateStore(repoDir, flag, branch);
       const countCall = (agent: "surgeon" | "testMedic") => ctx.log.write({ agent, event: "tirion_call", flag });
       return runCourtLoop({
         flag,
         log: ctx.log,
+        state: {
+          load: () => {
+            const s = store.load();
+            if (s) surgeonCommit = deriveSurgeonCommit(repoDir, baseBranch, branch);
+            return s;
+          },
+          save: (s) => store.save(s),
+          clear: () => store.clear(),
+        },
+        surgeonCommit: () => surgeonCommit,
         ...(ctx.onPr ? { onPr: ctx.onPr } : {}),
         // Attempt 1 is the Surgeon step that already ran; later attempts carry the send-back reason.
         surgeon: async (retryReason) => {
@@ -282,12 +345,13 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
           countCall("testMedic");
           return runTestMedic({ repoDir, flag, failureOutput, adapter, log: ctx.log });
         },
-        checks123: async (role) => {
+        checks123: async () => {
           const base = { repoDir, baseRef: baseBranch, baselineTests: ctx.entry.baselineTests, adapter, generatedPaths: o.generatedPaths };
-          if (role === "surgeon") return runChecks123({ ...base, branch, role: "surgeon" });
-          const checks = await runChecks123({ ...base, branch: surgeonCommit, role: "surgeon" });
-          const medic = await checkBoundaries({ repoDir, baseRef: surgeonCommit, branch: "HEAD", role: "testMedic", adapter });
-          return [...checks, { ...medic, detail: `testMedic commits: ${medic.detail}` }];
+          // Boundaries are checked per commit range (Surgeon vs Test Medic commits), then build and behaviour.
+          const bb = await checkBranchBoundaries({ repoDir, baseRef: baseBranch, branch, adapter, generatedPaths: o.generatedPaths });
+          if (!bb.check.passed) return [bb.check];
+          const rest = await runChecks123({ ...base, branch: bb.surgeonRef, role: "surgeon" });
+          return [bb.check, ...rest.slice(1)];
         },
         leftovers: () => checkLeftovers({ repoDir, baseRef: baseBranch, branch, adapter }),
         openPr: async () => {

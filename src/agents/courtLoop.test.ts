@@ -27,6 +27,47 @@ function setup(over: Partial<CourtLoopOpts> = {}) {
   return { opts, events, reasons, medicCount: () => medic };
 }
 
+test("resume with medicRan true skips surgeon and does not call testMedic again", async () => {
+  const saved: any[] = [];
+  const roles: string[] = [];
+  const s = setup({
+    checks123: async (role) => { roles.push(role); return [ok("boundaries"), ok("build"), ok("behaviour")]; },
+    state: { load: () => ({ attempt: 1, medicRan: true, surgeonCommit: "a".repeat(40) }), save: (x) => { saved.push(x); } },
+  });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.outcome, "ready");
+  assert.equal(s.medicCount(), 0);
+  assert.equal(s.reasons.length, 0);
+  assert.deepEqual(roles, ["testMedic"]);
+  assert.ok(s.events.some((e) => e.event === "court_resume" && e.data.attempt === 1));
+});
+
+test("resume at attempt 2 with saved reason calls surgeon with it and respects maxRetries", async () => {
+  let cleared = false;
+  const failing: Check = { name: "leftovers", passed: false, detail: "still bad" };
+  const s = setup({
+    leftovers: async () => failing,
+    state: { load: () => ({ attempt: 2, retryReason: "fix helper", medicRan: false, surgeonCommit: "a".repeat(40) }), save: () => {}, clear: () => { cleared = true; } },
+  });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(s.reasons[0], "fix helper");
+  assert.equal(v.attempt, 3);
+  assert.notEqual(v.outcome, "ready");
+  assert.equal(s.reasons.length, 2, "attempts 2 and 3 only");
+  assert.equal(cleared, true);
+});
+
+test("fresh run saves state and clears it on verdict", async () => {
+  const saved: any[] = [];
+  let cleared = false;
+  const s = setup({ state: { load: () => undefined, save: (x) => { saved.push(x); }, clear: () => { cleared = true; } } });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.outcome, "ready");
+  assert.equal(saved[0].attempt, 1);
+  assert.equal(cleared, true);
+  assert.ok(!s.events.some((e) => e.event === "court_resume"));
+});
+
 test("orphaned helper on attempt 1, fixed on attempt 2: ready with one send_back", async () => {
   let n = 0;
   const s = setup({
