@@ -84,6 +84,26 @@ test("issue link is added to evidence and issue text reaches decide", async () =
   assert.match(seen ?? "", /issues\/42/);
 });
 
+test("dotted name is held, throwing decide is held, the rest still queue", async () => {
+  const list: Candidate[] = [
+    { name: "grafana.newPanelQueryErrorsUI", file: "x.go", line: 1, ageDays: 900 },
+    { name: "boomFlag", file: "x.go", line: 2, ageDays: 800 },
+    { name: "fine", file: "x.go", line: 3, ageDays: 700 },
+  ];
+  const { events, opts } = setup({
+    discover: () => list,
+    decide: async (o: { candidate: Candidate }) => {
+      if (o.candidate.name === "boomFlag") throw new Error("decide exploded");
+      return { decision: "remove", reason: "fine", source: "rule" };
+    },
+  });
+  const q = await runScout(opts as any);
+  assert.deepEqual(q.map((e) => e.decision), ["held", "held", "queued"]);
+  assert.equal(q[0]!.holdReason, "flag name not supported (namespaced or unusual)");
+  assert.equal(q[1]!.holdReason, "decide exploded");
+  assert.ok(events.some((e) => e.event === "candidate_error" && e.flag === "boomFlag"));
+});
+
 test("unknown target and failing baseline", async () => {
   const { opts } = setup();
   await assert.rejects(runScout({ ...opts, targetName: "nope" } as any), /unknown target/);

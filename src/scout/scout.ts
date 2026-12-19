@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { adapterFor } from "../targets/config.ts";
 import type { Targets } from "../targets/config.ts";
 import type { QueueEntry } from "../types.ts";
-import { resolveInside } from "../validate.ts";
+import { resolveInside, safeFlagName } from "../validate.ts";
 import { recordBaseline } from "./baseline.ts";
 import { decideFlag } from "./decide.ts";
 import { discoverFlags } from "./discover.ts";
@@ -54,28 +54,45 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
   let queued = 0;
   for (const c of candidates) {
     if (queued >= limit) break;
-    let base: Awaited<ReturnType<typeof recordBaseline>>;
-    try {
-      base = await baseline({ repoDir, flag: c.name, flagFile: c.file, adapter });
-    } catch (e) {
-      base = { units: [], passing: [], failing: [], usable: false, detail: `baseline failed: ${e instanceof Error ? e.message : String(e)}` };
-    }
-    const issueText = await readIssue(c);
-    const d = await decide({ candidate: c, baseline: base, ...(issueText !== undefined ? { issueText } : {}), log: o.log });
-
     const evidence = [`${c.file}:${c.line}`];
-    const link = issueText !== undefined ? ISSUE_LINK_RE.exec(issueText)?.[0] : undefined;
-    if (link) evidence.push(link);
     if (c.ageDays !== undefined) evidence.push(`age ${c.ageDays} days`);
+    let entry: QueueEntry;
+    try {
+      try {
+        safeFlagName(c.name);
+      } catch {
+        entry = { repo: o.targetName, flag: c.name, decision: "held", evidence, baselineTests: [], holdReason: "flag name not supported (namespaced or unusual)" };
+        throw entry;
+      }
+      let base: Awaited<ReturnType<typeof recordBaseline>>;
+      try {
+        base = await baseline({ repoDir, flag: c.name, flagFile: c.file, adapter });
+      } catch (e) {
+        base = { units: [], passing: [], failing: [], usable: false, detail: `baseline failed: ${e instanceof Error ? e.message : String(e)}` };
+      }
+      const issueText = await readIssue(c);
+      const d = await decide({ candidate: c, baseline: base, ...(issueText !== undefined ? { issueText } : {}), log: o.log });
 
-    const entry: QueueEntry = {
-      repo: o.targetName,
-      flag: c.name,
-      decision: d.decision === "remove" ? "queued" : "held",
-      evidence,
-      baselineTests: base.passing,
-      ...(d.decision === "hold" ? { holdReason: d.reason } : {}),
-    };
+      const link = issueText !== undefined ? ISSUE_LINK_RE.exec(issueText)?.[0] : undefined;
+      if (link) evidence.splice(1, 0, link);
+
+      entry = {
+        repo: o.targetName,
+        flag: c.name,
+        decision: d.decision === "remove" ? "queued" : "held",
+        evidence,
+        baselineTests: base.passing,
+        ...(d.decision === "hold" ? { holdReason: d.reason } : {}),
+      };
+    } catch (e) {
+      if (e && typeof e === "object" && "holdReason" in e && "decision" in e) {
+        entry = e as QueueEntry;
+      } else {
+        const msg = e instanceof Error ? e.message : String(e);
+        o.log.write({ agent: "scout", event: "candidate_error", flag: c.name, data: { error: msg } });
+        entry = { repo: o.targetName, flag: c.name, decision: "held", evidence, baselineTests: [], holdReason: msg };
+      }
+    }
     if (entry.decision === "queued") queued++;
     entries.push(entry);
     o.log.write({ agent: "scout", event: "queue_entry", flag: c.name, data: { decision: entry.decision, holdReason: entry.holdReason, evidence } });
