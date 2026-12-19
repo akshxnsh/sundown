@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { TargetConfig } from "../targets/config.ts";
 import { discoverFlags } from "./discover.ts";
@@ -64,6 +65,50 @@ test("registryGo keeps GA entries with Expression true", () => {
   assert.equal(got[0]!.stage, "GeneralAvailability");
   assert.equal(got[0]!.line, 4);
   assert.equal(got[0]!.ageDays, undefined);
+});
+
+test("registryGo handles gofmt alignment, comments and nested braces (fixture)", () => {
+  const text = readFileSync(resolve("fixtures/grafana-registry-sample.go.txt"), "utf8");
+  const got = discoverFlags({
+    repoDir,
+    target: target('Expression: "true"', ["r.go"]),
+    readFile: files({ "r.go": text }),
+  });
+  assert.deepEqual(got.map((c) => c.name), ["rememberUserOrgForSso"]);
+  assert.equal(text.split("\n")[got[0]!.line - 1]!.includes('"rememberUserOrgForSso"'), true);
+});
+
+test("registryGo: any field order, nested braces and trailing comments", () => {
+  const src = `var f = []FeatureFlag{
+\t{\n\t\tGenerate:     Generate{LegacyGo: true},
+\t\tExpression:   "true", // on {by} default
+\t\tStage:        FeatureStageGeneralAvailability,
+\t\tName:         "zed",
+\t},
+}`;
+  const got = discoverFlags({ repoDir, target: target('Expression: "true"', ["r.go"]), readFile: files({ "r.go": src }) });
+  assert.deepEqual(got.map((c) => [c.name, c.line]), [["zed", 6]]);
+});
+
+test("registryGo finds >= 40 candidates on the real Grafana registry (skipped if absent)", (t) => {
+  const real = resolve("../Sundown-targets/grafana/pkg/services/featuremgmt/registry.go");
+  if (!existsSync(real)) return t.skip("real registry.go not present");
+  const got = discoverFlags({
+    repoDir: resolve("../Sundown-targets/grafana"),
+    target: target('Expression: "true"', ["pkg/services/featuremgmt/registry.go"]),
+  });
+  assert.ok(got.length >= 40, `found ${got.length}`);
+});
+
+test("csv ageSource accepts Grafana toggles-gitlog.csv header (#name, created)", () => {
+  const csv = "#name,created,deleted,hash,author\nalpha,2026-01-01T00:00:00Z,,abc,x\n";
+  const got = discoverFlags({
+    repoDir,
+    target: target('Expression: "true"', ["pkg/registry.go"], "ages.csv"),
+    readFile: files({ "pkg/registry.go": REGISTRY, "ages.csv": csv }),
+    now: new Date("2026-01-11T00:00:00Z"),
+  });
+  assert.equal(got[0]!.ageDays, 10);
 });
 
 const MM = `package model

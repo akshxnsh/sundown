@@ -22,19 +22,42 @@ const lineOf = (text: string, index: number) => text.slice(0, index).split("\n")
 
 /** Grafana-style registry.go: `{ Name: "x", Stage: FeatureStageGeneralAvailability, Expression: "true" }`. */
 const registryGo: Detector = (text, file) => {
+  // Blank comments (same length, newlines kept) so offsets and line numbers stay valid.
+  const blank = (s: string) => s.replace(/[^\n]/g, " ");
+  const clean = text.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|`[^`]*`/g, (s) => (s[0] === "/" ? blank(s) : s));
+  type Frame = { start: number; kids: Array<[number, number]> };
+  const stack: Frame[] = [];
   const out: Candidate[] = [];
-  const blockRe = /\{([^{}]*)\}/g;
-  for (let m = blockRe.exec(text); m; m = blockRe.exec(text)) {
-    const body = m[1]!;
-    const name = /\bName:\s*"([^"]+)"/.exec(body);
-    const stage = /\bStage:\s*(?:\w+\.)?FeatureStage(\w+)/.exec(body);
-    const expr = /\bExpression:\s*"([^"]*)"/.exec(body);
-    if (!name || !stage || !expr) continue;
-    if (expr[1] !== "true" || stage[1] !== "GeneralAvailability") continue;
-    const at = m.index + 1 + name.index;
-    out.push({ name: name[1]!, file, line: lineOf(text, at), stage: stage[1]! });
+  // Strings may contain braces; skip over them while scanning.
+  const tokRe = /"(?:\\.|[^"\\\n])*"|`[^`]*`|[{}]/g;
+  for (let t = tokRe.exec(clean); t; t = tokRe.exec(clean)) {
+    const tok = t[0];
+    if (tok === "{") {
+      stack.push({ start: t.index, kids: [] });
+    } else if (tok === "}") {
+      const f = stack.pop();
+      if (!f) continue;
+      stack[stack.length - 1]?.kids.push([f.start, t.index + 1]);
+      // Entry body with nested brace groups (e.g. Generate{...}) blanked out.
+      let body = "";
+      let pos = f.start + 1;
+      for (const [a, b] of f.kids) {
+        body += clean.slice(pos, a) + " ";
+        pos = b;
+      }
+      body += clean.slice(pos, t.index);
+      const name = /\bName:\s*"([^"]+)"/.exec(body);
+      const stage = /\bStage:\s*(?:\w+\.)?FeatureStage(\w+)/.exec(body);
+      const expr = /\bExpression:\s*"([^"]*)"/.exec(body);
+      if (!name || !stage || !expr) continue;
+      if (expr[1] !== "true" || stage[1] !== "GeneralAvailability") continue;
+      // Offset in body differs from text once kids are collapsed; locate the name in the original span.
+      const span = clean.slice(f.start, t.index);
+      const at = f.start + (new RegExp(`\\bName:\\s*"${name[1]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`).exec(span)?.index ?? 0);
+      out.push({ name: name[1]!, file, line: lineOf(text, at), stage: stage[1]! });
+    }
   }
-  return out;
+  return out.sort((a, b) => a.line - b.line);
 };
 
 /** Mattermost-style feature_flags.go: struct fields set to true in SetDefaults. */
@@ -99,6 +122,10 @@ function splitCsv(line: string): string[] {
   return line.split(",").map((c) => c.trim().replace(/^"(.*)"$/, "$1"));
 }
 
+function headerName(h: string): string {
+  return h.replace(/^#\s*/, "").toLowerCase();
+}
+
 /** Map flag name -> first-commit date from a CSV with a header row. Empty when unusable. */
 function readAges(path: string, read: (p: string) => string): Map<string, Date> {
   const ages = new Map<string, Date>();
@@ -110,14 +137,15 @@ function readAges(path: string, read: (p: string) => string): Map<string, Date> 
   }
   const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim() !== "");
   if (lines.length < 2) return ages;
-  const header = splitCsv(lines[0]!).map((h) => h.toLowerCase());
+  const header = splitCsv(lines[0]!).map(headerName);
   const nameCol = header.findIndex((h) => h === "name" || h === "flag" || h === "flag_name" || h === "flagname");
-  const dateCol = header.findIndex((h) => /first[_\s-]?commit/.test(h));
+  const dateCol = header.findIndex((h) => /first[_\s-]?commit/.test(h) || h === "created");
   if (nameCol < 0 || dateCol < 0) return ages;
   for (const l of lines.slice(1)) {
     const cols = splitCsv(l);
     const d = new Date(cols[dateCol] ?? "");
-    if (cols[nameCol] && !Number.isNaN(d.getTime())) ages.set(cols[nameCol]!, d);
+    const prev = ages.get(cols[nameCol] ?? "");
+    if (cols[nameCol] && !Number.isNaN(d.getTime()) && (!prev || d < prev)) ages.set(cols[nameCol]!, d);
   }
   return ages;
 }
