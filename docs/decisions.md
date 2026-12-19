@@ -131,3 +131,10 @@ Scout registry parser; odd flag names; Go verbose baseline; baseline `unit:name`
 
 ## Cost of a real flag (trial night 12, Grafana Go target, 2026-12-19)
 3 flags in 1h 44m wall time (15:05 to 16:49 UTC, Scout included) and 8 Tirion calls in total: 1 flag ready (onlyStoreActionSets, about 34 min, 2 Tirion calls, no send-backs), 1 held (inlineLogDetailsNoScrolls, Court hit an infra failure while the PC was offline), 1 held (useSessionStorageForRedirection, Go+TS, behaviour check still failing after 2 send-backs). Roughly 4 Tirion calls and 35 minutes per easy flag including retries; no usage-limit pause occurred.
+
+## Court runs local checks while waiting for Sonar (2026-12-19, approved by Akshansh)
+- **Why:** Court used to push only after every local check passed, so the 3 to 4 minute Sonar wait was stacked on top of the checks. Now Court pushes right after Surgeon/Test Medic and polls Sonar for that head sha while build, tests, leftovers and flag-gone run.
+- **Rules:** wait for both, then send back once with both failures (a retry costs about 15 minutes, much more than the wait). Exception: a real build failure sends back immediately, since tests cannot run. Sonar result must match the PR's current head sha; Test Medic's re-push starts a new wait. Sonar timeout or error is held with the reason and sha logged. Docker/network errors keep retry-then-hold. New log events: `court_timing`, `sonar_timeout`, `sonar_skipped`.
+- **Trade-off:** a PR is now opened (and force-pushed on retries) even for flags that end up held. Flags where Test Medic has to run overlap less, because its re-push invalidates the early Sonar run.
+- **Measured from real runs (runs/ logs):** Sonar waits were 186 to 253 s when it reported. Flags without Test Medic (trial-mm-02, trial-night-13) would have saved about 209 s and 228 s. With Test Medic, only the leftovers/flag-gone part after Medic overlaps.
+

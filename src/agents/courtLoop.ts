@@ -38,6 +38,8 @@ export interface CourtLoopOpts {
   state?: { load(): CourtState | undefined; save(s: CourtState): void; clear?(): void };
   /** Current Surgeon commit, stored with every saved state. */
   surgeonCommit?: () => string;
+  /** Injectable clock for court_timing (default Date.now). */
+  now?: () => number;
 }
 
 export interface CourtState {
@@ -60,6 +62,19 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
   const maxInfraRetries = 2;
   const infraWaitMs = o.infraWaitMs ?? 60_000;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = o.now ?? Date.now;
+  /** One Sonar wait for one head sha; the promise never rejects. */
+  interface SonarRun { pr: CourtPr; startedAt: number; doneAt?: number; promise: Promise<Check> }
+  const startSonar = (pr: CourtPr): SonarRun => {
+    const run: SonarRun = { pr, startedAt: now(), promise: Promise.resolve({ name: "sonar", passed: false, detail: "" }) };
+    run.promise = (async (): Promise<Check> => {
+      try { return await o.sonar(pr); } catch (e) {
+        // Error name only: the message may carry URLs or tokens.
+        return { name: "sonar", passed: false, infra: true, detail: `SonarQube check failed (${e instanceof Error ? e.name : "error"})` };
+      }
+    })().then((c) => { run.doneAt = now(); return c; });
+    return run;
+  };
   let retryReason: string | undefined;
   let startAttempt = 1;
   let resumedMedic = false;
@@ -82,55 +97,102 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
       persist(attempt, false, retryReason);
     }
 
-    let checks: Check[] = [];
+    const ev = (event: string, data: Record<string, unknown>) => o.log.write({ agent: "court", event, flag: o.flag, data } as NewLogEvent);
+    const wallStart = now();
     let prUrl: string | undefined;
+    // Push + open/reuse the PR (idempotent), log it, and start the Sonar wait without awaiting it.
+    const push = async (): Promise<CourtPr> => {
+      const pr = await o.openPr();
+      prUrl = pr.url;
+      o.onPr?.(pr);
+      ev("push", { attempt });
+      ev("pr_opened", { prNumber: pr.number, prUrl: pr.url });
+      ev("sonar_wait", { headSha: pr.headSha });
+      return pr;
+    };
+    let sonarRun = startSonar(await push());
+    // After Test Medic's commits: re-push; a new head sha gets its own Sonar wait, the old one is dropped (it never rejects, so no unhandled rejection).
+    const repush = async () => {
+      const pr = await push();
+      if (pr.headSha !== sonarRun.pr.headSha) sonarRun = startSonar(pr);
+    };
+
+    let checks: Check[] = [];
+    let localMs = 0;
+    let waitedMs = 0;
+    let sonarSkipped = false;
     for (let infraTry = 0; ; infraTry++) {
-    prUrl = undefined;
-    checks = await o.checks123(skipSurgeon || infraTry > 0 || medicRan ? "testMedic" : "surgeon");
-    const behaviour = () => checks.find((c) => c.name === "behaviour" && !c.passed && !c.infra);
+    const localStart = now();
+    let local = await o.checks123(skipSurgeon || infraTry > 0 || medicRan ? "testMedic" : "surgeon");
+    const behaviour = () => local.find((c) => c.name === "behaviour" && !c.passed && !c.infra);
     if (!medicRan && behaviour()) {
       medicRan = true;
       const failing = behaviour()!;
       await o.testMedic(failing.detail);
       persist(attempt, true, retryReason);
-      checks = await o.checks123("testMedic");
+      await repush();
+      local = await o.checks123("testMedic");
     }
 
-    if (checks.every((c) => c.passed)) {
-      checks = [...checks, await o.leftovers()];
-      if (checks.every((c) => c.passed)) checks = [...checks, await o.flagGone()];
-      if (checks.every((c) => c.passed)) {
-        const pr = await o.openPr();
-        prUrl = pr.url;
-        o.onPr?.(pr);
-        const ev = (event: string, data: Record<string, unknown>) => o.log.write({ agent: "court", event, flag: o.flag, data } as NewLogEvent);
-        ev("push", { attempt });
-        ev("pr_opened", { prNumber: pr.number, prUrl: pr.url });
-        ev("sonar_wait", { headSha: pr.headSha });
-        const sonar = await o.sonar(pr);
-        ev("sonar_result", { status: sonar.sonarStatus ?? (sonar.passed ? "OK" : "ERROR"), issueKeys: sonar.sonarIssueKeys ?? [], timedOut: sonar.timedOut ?? false });
-        checks = [...checks, sonar];
-      }
+    if (local.every((c) => c.passed)) {
+      local = [...local, await o.leftovers()];
+      if (local.every((c) => c.passed)) local = [...local, await o.flagGone()];
     }
+    localMs += now() - localStart;
+
+    // A real build failure sends back at once: tests cannot run, so waiting for Sonar only costs time.
+    // The abandoned Sonar promise never rejects and its result is never used.
+    sonarSkipped = local.some((c) => c.name === "build" && !c.passed && !c.infra);
+    if (sonarSkipped) {
+      ev("sonar_skipped", { attempt, headSha: sonarRun.pr.headSha, reason: "build failed" });
+      checks = local;
+      break;
+    }
+    // Otherwise wait for the Sonar result for the latest head sha, even when a local check failed.
+    const waitStart = now();
+    const sonar = await sonarRun.promise;
+    waitedMs += now() - waitStart;
+    ev("sonar_result", { status: sonar.sonarStatus ?? (sonar.passed ? "OK" : "ERROR"), issueKeys: sonar.sonarIssueKeys ?? [], timedOut: sonar.timedOut ?? false });
+    checks = [...local, sonar];
 
     const retryable = checks.filter((c) => !c.passed && c.infra && !c.timedOut);
     if (retryable.length && infraTry < maxInfraRetries) {
       for (const c of retryable) o.log.write({ agent: "court", event: "infra_retry", flag: o.flag, data: { check: c.name, attempt, retry: infraTry + 1 } } as NewLogEvent);
       await sleep(infraWaitMs);
+      // Only a retryable Sonar failure restarts the wait (same sha); otherwise reuse it.
+      if (retryable.some((c) => c.name === "sonar")) sonarRun = startSonar(sonarRun.pr);
       continue;
     }
     break;
     }
 
+    // Timing evidence: what the parallel order saved against the old sequential one.
+    const sonarMs = sonarSkipped ? 0 : (sonarRun.doneAt ?? now()) - sonarRun.startedAt;
+    const wallMs = now() - wallStart;
+    const sequentialMs = localMs + sonarMs;
+    ev("court_timing", { attempt, localMs, sonarMs, waitedMs, wallMs, sequentialMs, savedMs: Math.max(0, sequentialMs - wallMs) });
+
     const infra = checks.filter((c) => !c.passed && c.infra);
     if (infra.length) {
+      const sha = sonarRun.pr.headSha;
+      const lines = infra.map((c) => {
+        if (c.name !== "sonar") return c.detail;
+        const secs = Math.round(sonarMs / 1000);
+        if (c.timedOut) {
+          ev("sonar_timeout", { attempt, headSha: sha, detail: c.detail });
+          return `SonarQube timed out or was unavailable for head ${sha} after ${secs}s: ${c.detail}`;
+        }
+        return `SonarQube result unavailable for head ${sha}: ${c.detail}`;
+      });
+      // Real failures stay visible next to the infra one.
+      const real = checks.filter((c) => !c.passed && !c.infra).map((c) => `Check "${c.name}" failed: ${c.detail}`);
       o.state?.clear?.();
       return {
         outcome: "held",
         attempt,
         checks,
         ...(prUrl ? { prUrl } : {}),
-        reasonForSurgeon: infra.map((c) => (c.name === "sonar" ? "SonarQube result unavailable" : c.detail)).join("\n"),
+        reasonForSurgeon: [...lines, ...real].join("\n"),
       };
     }
 
