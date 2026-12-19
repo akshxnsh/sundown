@@ -1,0 +1,4 @@
+{"ts":"2026-01-01T01:00:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"scout","event":"queue_entry","data":{"decision":"queued"}}
+{"ts":"2026-01-01T01:05:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"surgeon","event":"step_done","data":{"tirionSessionId":"demo-session","filesChanged":["src/demo.ts"],"linesRemoved":10,"linesAdded":2},"costUsd":0.25}
+{"ts":"2026-01-01T01:12:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"court","event":"court_verdict","data":{"outcome":"ready","attempt":1}}
+{"ts":"2026-01-01T01:13:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"court","event":"pr_opened","data":{"prUrl":"https://example.invalid/demo/pull/1"}}

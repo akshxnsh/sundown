@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Morning Report 2026-01-01</title><style>body{font:15px/1.5 system-ui,sans-serif;margin:0 auto;max-width:960px;padding:1rem;color:#1b1f23}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.6rem}
+.tile{border:1px solid #d0d7de;border-radius:6px;padding:.5rem .8rem}.tile b{display:block;font-size:1.5rem}
+.timeline{display:flex;gap:3px;overflow-x:auto;padding:.4rem 0}
+.seg,.gap{min-width:90px;padding:.4rem .5rem;border-radius:4px;color:#111;text-decoration:none;font-size:.85rem;overflow:hidden}
+.seg.ready{background:#b7e4c7;border:2px solid #2d6a4f}.seg.held{background:#ffe8a3;border:2px dashed #9a6700}.seg.failed{background:#f5b7b1;border:2px double #a40e26}
+.gap{flex:0 0 auto;border:2px dotted #555;background:repeating-linear-gradient(45deg,#eee,#eee 6px,#fff 6px,#fff 12px);text-decoration:none}
+.muted{color:#57606a}code{background:#f0f2f4;padding:0 .2em}blockquote{margin:.2rem 0 .2rem 1rem;color:#444}
+.log{font:12px/1.4 ui-monospace,monospace;max-height:24rem;overflow:auto;background:#f6f8fa;padding:.5rem}.ll{white-space:pre-wrap;word-break:break-all}.ll:target{background:#fff3b0}.n{display:inline-block;min-width:3.5em;color:#57606a}</style></head><body>
+<h1>Morning Report 2026-01-01</h1>
+<section class="tiles"><div class="tile"><b>1</b>PRs ready</div><div class="tile"><b>10</b>dead lines removed</div><div class="tile"><b>0</b>held</div><div class="tile"><b>0</b>failed</div><div class="tile"><b>$0.25</b>cost</div><div class="tile"><b>13m 0s</b>run time</div></section>
+<h2>Night timeline</h2>
+<div class="timeline"><a class="seg ready" data-seg="demo-flag" data-outcome="ready" title="✔ ready: demo-flag (8m 0s)" style="flex-grow:480" href="#L3">✔ ready: demo-flag</a></div>
+<section class="report">
+<h2>Morning Report</h2>
+<p>Overnight: 1 pull request ready, 10 dead lines removed, 0 held, 0 failed. $0.25, 13m 0s. <a class="ref" href="#L3">[log L3]</a></p>
+<h3>Sunset notices</h3>
+<ul>
+<li><code>demo-flag</code>: 10 lines removed across 1 file. Gate green on the first try. PR <a href="https://example.invalid/demo/pull/1" rel="noopener noreferrer">https://example.invalid/demo/pull/1</a> <a class="ref" href="#L3">[log L3]</a></li>
+</ul>
+<h3>Held</h3>
+<ul>
+<li>Nothing held. [log n/a]</li>
+</ul>
+<h3>What went wrong</h3>
+<ul>
+<li>No failures tonight. What was risky:</li>
+<li>Largest change: <code>demo-flag</code> removed 10 lines across 1 file; a person must review it. <a class="ref" href="#L3">[log L3]</a></li>
+</ul>
+<h3>Tonight&#39;s queue</h3>
+<ul>
+<li>Queue is empty. [log n/a]</li>
+</ul>
+</section>
+<details id="logview"><summary>Raw log (4 lines)</summary>
+<div class="log"><div class="ll" id="L1"><span class="n">1</span>2026-01-01T01:00:00.000Z scout queue_entry [demo-flag] {&quot;decision&quot;:&quot;queued&quot;}</div>
+<div class="ll" id="L2"><span class="n">2</span>2026-01-01T01:05:00.000Z surgeon step_done [demo-flag] {&quot;tirionSessionId&quot;:&quot;demo-session&quot;,&quot;filesChanged&quot;:[&quot;src/demo.ts&quot;],&quot;linesRemoved&quot;:10,&quot;linesAdded&quot;:2}</div>
+<div class="ll" id="L3"><span class="n">3</span>2026-01-01T01:12:00.000Z court court_verdict [demo-flag] {&quot;outcome&quot;:&quot;ready&quot;,&quot;attempt&quot;:1}</div>
+<div class="ll" id="L4"><span class="n">4</span>2026-01-01T01:13:00.000Z court pr_opened [demo-flag] {&quot;prUrl&quot;:&quot;https://example.invalid/demo/pull/1&quot;}</div></div></details>
+<script>function o(){if(location.hash.indexOf('#L')===0)document.getElementById('logview').open=true}addEventListener('hashchange',o);o();</script>
+</body></html>
