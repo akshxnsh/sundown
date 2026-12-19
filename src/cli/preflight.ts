@@ -1,0 +1,177 @@
+// Preflight: verify sonar token, docker, local clone and tirion sign-in before a run. No model calls; the token is never printed.
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+import { DOCKER_BIN, GIT_BIN } from "../tools/bins.ts";
+import { loadTargets, type TargetConfig, type Targets } from "../targets/config.ts";
+
+export interface ExecResult { code: number; stdout: string; stderr: string }
+export interface FetchLike {
+  (url: string, init: { headers: Record<string, string> }): Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+}
+export interface PreflightDeps {
+  /** Run a program without a shell; resolves with the exit code, rejects when it cannot start. */
+  exec(file: string, args: string[], opts?: { cwd?: string }): Promise<ExecResult>;
+  fetch: FetchLike;
+  env: Record<string, string | undefined>;
+  /** Target config by name; undefined when unknown. */
+  target(name: string): Pick<TargetConfig, "repo" | "localDir" | "container" | "baseBranch"> | undefined;
+  exists(path: string): boolean;
+}
+export interface CheckResult { name: string; ok: boolean; detail: string }
+
+const ok = (detail = ""): { ok: boolean; detail: string } => ({ ok: true, detail });
+const fail = (detail: string): { ok: boolean; detail: string } => ({ ok: false, detail });
+const TIMEOUT = Symbol("timeout");
+/** Checks run concurrently, so no check may outlive this overall deadline. */
+export const OVERALL_DEADLINE_MS = 30000;
+
+/** owner/name from an https or ssh GitHub remote URL, else null. */
+export function repoFromRemote(url: string): string | null {
+  const u = url.trim();
+  const m = /^(?:https:\/\/(?:[^/@]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com(?::\d+)?\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(u);
+  return m ? m[1]! : null;
+}
+
+async function checkSonar(d: PreflightDeps): Promise<{ ok: boolean; detail: string }> {
+  const token = d.env.SONAR_TOKEN;
+  if (!token) return fail("SONAR_TOKEN is not set");
+  let res;
+  try {
+    res = await d.fetch("https://sonarcloud.io/api/authentication/validate", { headers: { Authorization: `Bearer ${token}` } });
+  } catch {
+    return fail("network error");
+  }
+  if (!res.ok) return fail(`HTTP ${res.status}`);
+  let body: unknown;
+  try { body = await res.json(); } catch { return fail("unreadable response"); }
+  return (body as { valid?: unknown } | null)?.valid === true ? ok("token valid") : fail("token rejected");
+}
+
+async function tryExec(d: PreflightDeps, file: string, args: string[], cwd?: string): Promise<ExecResult | null> {
+  try { return await d.exec(file, args, cwd ? { cwd } : undefined); } catch { return null; }
+}
+
+async function checkDocker(d: PreflightDeps, container: string): Promise<{ ok: boolean; detail: string }> {
+  const info = await tryExec(d, DOCKER_BIN, ["info"]);
+  if (!info || info.code !== 0) return fail("docker is not running (docker info failed)");
+  if (!container) return ok("docker running");
+  const img = await tryExec(d, DOCKER_BIN, ["image", "inspect", container]);
+  if (!img || img.code !== 0) return fail(`image ${container} not found`);
+  return ok(`docker running, image ${container} present`);
+}
+
+async function checkClone(d: PreflightDeps, t: { repo: string; localDir: string }): Promise<{ ok: boolean; detail: string }> {
+  const dir = t.localDir;
+  if (!d.exists(dir)) return fail(`${dir} does not exist`);
+  const wt = await tryExec(d, GIT_BIN, ["rev-parse", "--is-inside-work-tree"], dir);
+  if (!wt || wt.code !== 0 || wt.stdout.trim() !== "true") return fail(`${dir} is not a git work tree`);
+  const origin = await tryExec(d, GIT_BIN, ["remote", "get-url", "origin"], dir);
+  if (!origin || origin.code !== 0) return fail("no origin remote");
+  const repo = repoFromRemote(origin.stdout);
+  if (repo !== t.repo) return fail(`origin is not ${t.repo}`);
+  const st = await tryExec(d, GIT_BIN, ["status", "--porcelain"], dir);
+  if (!st || st.code !== 0) return fail("git status failed");
+  if (st.stdout.trim() !== "") return fail("working tree is dirty");
+  return ok(`clean clone of ${t.repo}`);
+}
+
+async function checkTirion(d: PreflightDeps): Promise<{ ok: boolean; detail: string }> {
+  const bad = fail("run: tirion auth login");
+  const v = await tryExec(d, "tirion", ["--version"]);
+  if (!v || v.code !== 0) return bad;
+  const a = await tryExec(d, "tirion", ["auth", "status"]);
+  if (!a || a.code !== 0) return bad;
+  const signedIn = a.stdout.split(/\r?\n/).some((l) => /\b(claude_code|claude-plan)\b/.test(l) && /(^|\s)\+ ok/.test(l.slice(l.search(/\b(claude_code|claude-plan)\b/))));
+  return signedIn ? ok("signed in") : bad;
+}
+
+async function withTimeout(name: string, ms: number, run: () => Promise<{ ok: boolean; detail: string }>): Promise<CheckResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<typeof TIMEOUT>((r) => { timer = setTimeout(() => r(TIMEOUT), ms); });
+  try {
+    const r = await Promise.race([run(), timeout]);
+    return r === TIMEOUT ? { name, ok: false, detail: "timeout" } : { name, ...r };
+  } catch {
+    return { name, ok: false, detail: "check failed" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function runPreflight(deps: PreflightDeps, opts: { target: string; timeoutMs?: number }): Promise<CheckResult[]> {
+  const t = deps.target(opts.target);
+  if (!t) throw new Error(`unknown target ${JSON.stringify(opts.target)}`);
+  const ms = opts.timeoutMs ?? 20000;
+  const each = Math.min(ms, OVERALL_DEADLINE_MS);
+  const results = await Promise.all([
+    withTimeout("sonar", each, () => checkSonar(deps)),
+    withTimeout("docker", each, () => checkDocker(deps, t.container)),
+    withTimeout("clone", each, () => checkClone(deps, t)),
+    withTimeout("tirion", each, () => checkTirion(deps)),
+  ]);
+  const token = deps.env.SONAR_TOKEN;
+  return token ? results.map((r) => ({ ...r, detail: r.detail.split(token).join("***") })) : results;
+}
+
+function realExec(file: string, args: string[], opts?: { cwd?: string }): Promise<ExecResult> {
+  return new Promise((res, rej) => {
+    execFile(file, args, { cwd: opts?.cwd, windowsHide: true, timeout: 30000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8" }, (err, stdout, stderr) => {
+      if (err && typeof (err as NodeJS.ErrnoException).code !== "number") return rej(new Error("exec failed"));
+      res({ code: err ? ((err as NodeJS.ErrnoException).code as unknown as number) : 0, stdout, stderr });
+    });
+  });
+}
+
+export function formatText(results: CheckResult[]): string {
+  const lines = results.map((r) => (r.ok ? `ok ${r.name}` : `FAIL ${r.name}: ${r.detail}`));
+  const bad = results.filter((r) => !r.ok).length;
+  lines.push(bad === 0 ? "preflight: all checks ok" : `preflight: ${bad} of ${results.length} checks failed`);
+  return lines.join("\n");
+}
+
+/** Real-world deps (child processes, global fetch, process.env) for the given targets. */
+export function realPreflightDeps(targets: Targets): PreflightDeps {
+  return {
+    exec: realExec,
+    fetch: (url, init) => fetch(url, init),
+    env: process.env,
+    target: (n) => (Object.hasOwn(targets, n) ? targets[n] : undefined),
+    exists: (p) => existsSync(resolve(p)),
+  };
+}
+
+export async function main(argv: string[]): Promise<number> {
+  let values;
+  try {
+    ({ values } = parseArgs({ args: argv, options: { target: { type: "string" }, "targets-file": { type: "string" }, json: { type: "boolean" } }, strict: true }));
+  } catch {
+    console.error("usage: node src/cli/preflight.ts --target <name> [--targets-file f] [--json]");
+    return 2;
+  }
+  if (!values.target) {
+    console.error("usage: node src/cli/preflight.ts --target <name> [--targets-file f] [--json]");
+    return 2;
+  }
+  let targets;
+  try {
+    targets = loadTargets(values["targets-file"] ?? "sundown.targets.yml");
+  } catch (e) {
+    console.error(`cannot load targets: ${e instanceof Error ? e.message : "error"}`);
+    return 2;
+  }
+  if (!Object.hasOwn(targets, values.target)) {
+    console.error(`unknown target ${JSON.stringify(values.target)}; known: ${Object.keys(targets).join(", ")}`);
+    return 2;
+  }
+  const checks = await runPreflight(realPreflightDeps(targets), { target: values.target });
+  const allOk = checks.every((c) => c.ok);
+  console.log(values.json ? JSON.stringify({ ok: allOk, checks }) : formatText(checks));
+  return allOk ? 0 : 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  process.exitCode = await main(process.argv.slice(2));
+}
