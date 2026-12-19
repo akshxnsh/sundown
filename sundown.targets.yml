@@ -3,7 +3,7 @@ grafana-go:
   repo: akshxnsh/sundown-grafana
   adapter: go
   localDir: ../sundown-grafana
-  container: golang:1.27
+  container: sundown-go-target:1.27
   flagDiscovery:
     globs:
       - "pkg/services/featuremgmt/registry.go"
