@@ -7,7 +7,7 @@ import type { CourtVerdict } from "../types.ts";
 import type { Sonar } from "../tools/sonar.ts";
 import { safeFlagName, safeRef } from "../validate.ts";
 import { isDocsLike } from "../scout/baseline.ts";
-import { parseFileLineCol, trimEndChars } from "../text.ts";
+import { cutMiddle, headTailLines, parseFileLineCol, trimEndChars } from "../text.ts";
 import { resolveExecutable, TASKKILL_BIN } from "../tools/bins.ts";
 import { dockerCommand } from "../tools/godocker.ts";
 import type { ContainerOpts } from "../tools/godocker.ts";
@@ -238,7 +238,7 @@ export async function checkBuild(o: {
   const r = await (o.runner ?? defaultRunner)(cmd, adapterRun(adapter, o.repoDir, o.timeoutSec ?? adapter.buildTimeoutSec ?? 300));
   if (r.exitCode === 0) return { name, passed: true, detail: `${cmd.join(" ")} ok` };
   const prefix = r.timedOut ? "timed out\n" : "";
-  return { name, passed: false, detail: prefix + lastLines(r.output, 40) };
+  return { name, passed: false, detail: prefix + headTailLines(r.output, 25) };
 }
 
 /** "./internal/foo:TestBar" -> { pkg: "./internal/foo", test: "TestBar" } */
@@ -247,6 +247,22 @@ function parseBaseline(s: string): { pkg: string; test: string } | undefined {
   if (i <= 0 || i === s.length - 1) return undefined;
   const test = s.slice(i + 1).split("/")[0]!; // subtests run with their parent
   return { pkg: s.slice(0, i), test };
+}
+
+/** First failure message of each failing test: lines after a "--- FAIL"/"FAIL"/"✗"/"not ok" header up to the next header. */
+function firstFailureMessages(output: string): string {
+  const lines = output.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  const isHeader = (l: string) => /^\s*(--- FAIL|FAIL\b|not ok\b|✖|×|✗)/.test(l);
+  for (let i = 0; i < lines.length; i++) {
+    if (!isHeader(lines[i]!)) continue;
+    const block = [lines[i]!.trim()];
+    for (let j = i + 1; j < lines.length && !isHeader(lines[j]!) && block.length < 4; j++) {
+      if (lines[j]!.trim()) block.push(lines[j]!.trim());
+    }
+    out.push(block.join(" | "));
+  }
+  return out.join("\n");
 }
 
 export async function checkBehaviour(o: {
@@ -296,6 +312,7 @@ export async function checkBehaviour(o: {
   const failures: string[] = [];
   const extra: string[] = [];
   let timedOut = false;
+  const messages: string[] = [];
   for (const run of runs) {
     const r = await runner(run.cmd, adapterRun(adapter, o.repoDir, timeoutSec));
     if (r.exitCode === 0) {
@@ -310,12 +327,16 @@ export async function checkBehaviour(o: {
     }
     const fails = adapter.parseTestFailures(r.output);
     if (r.timedOut) { timedOut = true; extra.push(`${run.label}: timed out`); }
-    else if (fails.length) failures.push(...fails.map((t) => `${t} (${run.label})`));
-    else extra.push(`${run.label}: failed\n${lastLines(r.output, 40)}`);
+    else if (fails.length) {
+      failures.push(...fails.map((t) => `${t} (${run.label})`));
+      messages.push(`${run.label}: ${cutMiddle(firstFailureMessages(r.output), 1500)}`);
+    }
+    else extra.push(`${run.label}: failed\n${headTailLines(r.output, 25)}`);
   }
   if (!failures.length && !extra.length) return { name, passed: true, detail: `${runs.length} test run(s) passed` };
   const parts: string[] = [];
   if (failures.length) parts.push(`failing tests: ${[...new Set(failures)].join(", ")}`);
+  if (failures.length) parts.push(...messages.filter((m) => m.trim().length > 0));
   parts.push(...extra);
   // A timeout under contention says nothing about the code: infra, never a pass and never the Surgeon's fault.
   const contention = o.contended === true && timedOut && !failures.length;
@@ -462,8 +483,8 @@ export async function checkLeftovers(o: {
   }
   const fresh = mine.filter((f) => !base.has(`${f.file}\u0000${f.message}`));
   if (!fresh.length) return { name, passed: true, detail: "no new leftovers" };
-  const lines = fresh.slice(0, 10).map((f) => `${f.file}:${f.line} ${f.message}`);
-  const more = fresh.length > 10 ? `\n(+${fresh.length - 10} more)` : "";
+  const lines = fresh.slice(0, 30).map((f) => `${f.file}:${f.line} ${f.message}`);
+  const more = fresh.length > 30 ? `\n(+${fresh.length - 30} more)` : "";
   return { name, passed: false, detail: lines.join("\n") + more };
 }
 
@@ -508,8 +529,8 @@ export async function checkFlagGone(o: {
     hits.push(`${file}:${m[2]}`);
   }
   if (!hits.length) return { name, passed: true, detail: `no references to ${flag}` };
-  const more = hits.length > 10 ? `, (+${hits.length - 10} more)` : "";
-  return { name, passed: false, detail: `still references ${flag}: ${hits.slice(0, 10).join(", ")}${more}` };
+  const more = hits.length > 30 ? `, (+${hits.length - 30} more)` : "";
+  return { name, passed: false, detail: `still references ${flag}: ${hits.slice(0, 30).join(", ")}${more}` };
 }
 
 /** Check 4c: Test Medic may fix tests but not weaken them (assertions and test declarations removed vs added). */

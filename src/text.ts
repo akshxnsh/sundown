@@ -1,6 +1,24 @@
 /** Linear-time string helpers used instead of backtracking-prone regexes. */
 
 /** Remove every trailing character that is in `chars`. */
+export const CUT_MARKER = "[... cut ...]";
+
+/** Keeps the first 60% and last 40% of text longer than max, joined by the cut marker. */
+export function cutMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const room = Math.max(0, max - CUT_MARKER.length - 2);
+  const head = Math.ceil(room * 0.6);
+  const tail = room - head;
+  return `${text.slice(0, head)}\n${CUT_MARKER}\n${tail > 0 ? text.slice(-tail) : ""}`;
+}
+
+/** Keeps the first and last n lines of output with the cut marker between; short output is unchanged. */
+export function headTailLines(text: string, n: number): string {
+  const lines = text.replace(/\r\n/g, "\n").trimEnd().split("\n");
+  if (lines.length <= n * 2) return lines.join("\n");
+  return [...lines.slice(0, n), CUT_MARKER, ...lines.slice(-n)].join("\n");
+}
+
 export function trimEndChars(s: string, chars: string): string {
   let end = s.length;
   while (end > 0 && chars.includes(s[end - 1]!)) end--;

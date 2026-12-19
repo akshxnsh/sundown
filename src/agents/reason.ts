@@ -1,20 +1,37 @@
 // Specific send-back reason for the surgeon (see docs/PLAN.md).
 import type { Check } from "./court.ts";
 import type { NewLogEvent } from "../log.ts";
+import { cutMiddle } from "../text.ts";
 
-const DETAIL_MAX = 300;
+const DETAIL_MAX = 2500;
+const TOTAL_MAX = 6000;
 const REASON_MAX = 1200;
 
 const failedChecks = (checks: Check[]): Check[] => checks.filter((c) => !c.passed && !c.skipped);
 
 /** Deterministic reason: one line per failed check, every sonar issue key verbatim. */
 export function fallbackReason(checks: Check[]): string {
-  return failedChecks(checks)
+  const failed = failedChecks(checks);
+  const share = Math.min(DETAIL_MAX, Math.floor(TOTAL_MAX / Math.max(1, failed.length)));
+  return failed
     .map((c) => {
       const keys = c.sonarIssueKeys?.length ? ` [sonar issue keys: ${c.sonarIssueKeys.join(", ")}]` : "";
-      return `${c.name}: ${c.detail.slice(0, DETAIL_MAX)}${keys}`;
+      return `${c.name}: ${capDetail(c, share)}${keys}`;
     })
     .join("\n");
+}
+
+/** Cuts a detail to max; flagGone/leftovers first shrink to bare file:line entries so every location survives. */
+function capDetail(c: Check, max: number): string {
+  if (c.detail.length <= max) return c.detail;
+  if (c.name === "leftovers" || c.name === "flagGone") {
+    const locs = c.detail.match(/[^\s,:]+:\d+(?=[\s,]|$)/g) ?? [];
+    if (locs.length) {
+      const compact = `${c.name === "flagGone" ? "still references: " : ""}${locs.slice(0, 30).join(", ")}`;
+      if (compact.length <= max) return compact;
+    }
+  }
+  return cutMiddle(c.detail, max);
 }
 
 function buildPrompt(flag: string, failed: Check[], diffStat?: string): string {

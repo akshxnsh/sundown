@@ -12,6 +12,8 @@ import {
   touchedPackages,
   type Runner,
 } from "./court.ts";
+import { fakeAdapter } from "../targets/fake.ts";
+import type { TargetAdapter } from "../targets/adapter.ts";
 
 function git(dir: string, ...args: string[]): string {
   return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", dir, ...args], { encoding: "utf8" });
@@ -100,15 +102,19 @@ test("build passes on good branch, fails on non-compiling branch", async () => {
   checkout("main");
 });
 
-test("build detail keeps only the last 40 lines", async () => {
+test("build detail keeps the first 25 and last 25 lines", async () => {
   const runner: Runner = async () => ({
     exitCode: 1,
     output: Array.from({ length: 100 }, (_, i) => `line${i}`).join("\n"),
   });
   const c = await checkBuild({ repoDir: dir, runner });
   const lines = c.detail.split("\n");
-  assert.equal(lines.length, 40);
-  assert.equal(lines[39], "line99");
+  assert.equal(lines.length, 51);
+  assert.equal(lines[0], "line0");
+  assert.equal(lines[24], "line24");
+  assert.equal(lines[25], "[... cut ...]");
+  assert.equal(lines[26], "line75");
+  assert.equal(lines[50], "line99");
 });
 
 test("behaviour passes on good branch, fails naming the test on broken branch", async () => {
@@ -168,6 +174,37 @@ test("behaviour fails when no tests ran", async () => {
   assert.equal(c.passed, false);
   assert.match(c.detail, /no tests to run/);
   assert.match(c.detail, /baseline test TestA did not run/);
+});
+
+test("behaviour failure lists test names first, then the first message of each (go style)", async () => {
+  const runner: Runner = async () => ({
+    exitCode: 1,
+    output: ["--- FAIL: TestX (0.00s)", "    x_test.go:10: got 1 want 2", "    x_test.go:11: second", "--- FAIL: TestY (0.00s)", "    y_test.go:5: boom", "FAIL"].join("\n"),
+  });
+  const c = await checkBehaviour({ repoDir: dir, baselineTests: [], units: ["./a"], runner });
+  assert.equal(c.passed, false);
+  assert.match(c.detail, /^failing tests: TestX \(touched units\), TestY \(touched units\)\n/);
+  const iX = c.detail.indexOf("got 1 want 2");
+  const iY = c.detail.indexOf("boom");
+  assert.ok(iX > 0 && iY > iX, c.detail);
+});
+
+test("behaviour failure lists test names first, then the first message of each (node style)", async () => {
+  const nodeAdapter: TargetAdapter = {
+    ...fakeAdapter,
+    testCommand: () => ["node", "--test"],
+    parseTestFailures: (out) => [...out.matchAll(/^not ok \d+ - (.+)$/gm)].map((m) => m[1]!),
+  };
+  const runner: Runner = async () => ({
+    exitCode: 1,
+    output: ["ok 1 - fine", "not ok 2 - alpha", "  ---", "  error: 'alpha exploded'", "  ...", "not ok 3 - beta", "  ---", "  error: 'beta exploded'", "  ..."].join("\n"),
+  });
+  const c = await checkBehaviour({ repoDir: dir, baselineTests: [], units: ["u"], runner, adapter: nodeAdapter });
+  assert.equal(c.passed, false);
+  assert.match(c.detail, /^failing tests: alpha \(touched units\), beta \(touched units\)\n/);
+  const iA = c.detail.indexOf("alpha exploded");
+  const iB = c.detail.indexOf("beta exploded");
+  assert.ok(iA > 0 && iB > iA, c.detail);
 });
 
 test("touchedPackages maps go files to unique package dirs", () => {

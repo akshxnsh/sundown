@@ -61,6 +61,16 @@ test("orphaned helper only on the branch fails", async () => {
   assert.equal(c.detail, "pkg/a.go:10 func helper is unused");
 });
 
+test("40 leftovers list exactly 30 file:line entries", async () => {
+  const out = Array.from({ length: 40 }, (_, i) => `pkg/a.go:${i + 1}:1: thing${i} unused`).join("\n") + "\n";
+  const c = await checkLeftovers({ ...o, runner: runnerFor(out, "") });
+  assert.equal(c.passed, false);
+  assert.equal(c.detail.match(/pkg\/a\.go:\d+ /g)?.length, 30);
+  assert.match(c.detail, /pkg\/a\.go:30 /);
+  assert.doesNotMatch(c.detail, /pkg\/a\.go:31 /);
+  assert.match(c.detail, /\+10 more/);
+});
+
 test("same finding on base passes even when the line moved", async () => {
   const c = await checkLeftovers({
     ...o,

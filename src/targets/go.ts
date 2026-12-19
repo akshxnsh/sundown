@@ -51,7 +51,7 @@ export function createGoAdapter(o: GoAdapterOpts = {}): TargetAdapter {
     },
     containerOpts: {
       env: { GITALY_TESTING_GIT_BINARY: "/usr/bin/git" },
-      volumes: ["sundown-gomod:/go/pkg/mod", "sundown-gocache:/root/.cache/go-build"],
+      volumes: ["sundown-gomod-v2:/cache/go-mod", "sundown-gocache-v2:/cache/go-build"],
     },
     isTestFile(path) {
       const p = toPosix(path);
