@@ -2,7 +2,7 @@
 grafana-go:
   repo: akshxnsh/sundown-grafana
   adapter: go
-  localDir: ../sundown-grafana
+  localDir: ../Sundown-targets/grafana
   container: sundown-go-target:1.27
   flagDiscovery:
     globs:
@@ -27,7 +27,7 @@ grafana-go:
 grafana-ts:
   repo: akshxnsh/sundown-grafana
   adapter: typescript
-  localDir: ../sundown-grafana
+  localDir: ../Sundown-targets/grafana
   container: node:22
   flagDiscovery:
     globs:
@@ -53,7 +53,7 @@ grafana-ts:
 mattermost:
   repo: akshxnsh/sundown-mattermost
   adapter: go
-  localDir: ../sundown-mattermost
+  localDir: ../Sundown-targets/mattermost
   container:
   flagDiscovery:
     globs:
