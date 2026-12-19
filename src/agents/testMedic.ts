@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { resolveInside, safeBranch, safeFlagName, safeSessionId } from "../validate.ts";
+import { branchFor, resolveInside, safeFlagName, safeSessionId } from "../validate.ts";
 import { GIT_BIN } from "../tools/bins.ts";
 import { limitErrorFrom, runTirion as defaultRunTirion } from "../tools/tirion.ts";
 import type { TirionOpts, TirionResult } from "../tools/tirion.ts";
@@ -19,6 +19,8 @@ export interface TestMedicOpts {
   runTirion?: (o: TirionOpts) => Promise<TirionResult>;
   sessionFile?: string;
   adapter?: TargetAdapter;
+  /** Branch prefix from the target's `pr.branchPrefix`; default "sundown/". */
+  branchPrefix?: string;
 }
 
 export interface TestMedicResult {
@@ -130,7 +132,7 @@ export async function runTestMedic(opts: TestMedicOpts): Promise<TestMedicResult
   const { repoDir, log } = opts;
   const adapter = opts.adapter ?? goAdapter;
   const flag = safeFlagName(opts.flag);
-  const branch = safeBranch(`sundown/${flag}`);
+  const branch = branchFor(flag, opts.branchPrefix);
   const runTirion = opts.runTirion ?? defaultRunTirion;
   const sessionDir = join(repoDir, ".git", "sundown");
   const sessionFile = resolveInside(sessionDir, opts.sessionFile ?? join(sessionDir, `${flag}.testmedic.session.json`));

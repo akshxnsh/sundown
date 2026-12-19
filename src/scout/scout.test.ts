@@ -153,6 +153,14 @@ test("flag with an open sundown PR is held before baseline; others queue", async
   assert.deepEqual(baselined, ["newer"]);
 });
 
+test("open PR lookup uses the target's branch prefix", async () => {
+  const custom: Targets = { t1: { ...targets.t1!, pr: { titleTemplate: "x {flag}", area: "a", branchPrefix: "team/x/", labels: [] } } };
+  const { opts } = setup({ targets: custom, discover: () => [cands[0]!, cands[1]!], listOpenBranches: async () => ["team/x/oldest", "sundown/newer"] });
+  const q = await runScout(opts as any);
+  assert.equal(q.find((e) => e.flag === "oldest")!.decision, "held");
+  assert.equal(q.find((e) => e.flag === "newer")!.decision, "queued");
+});
+
 test("flag is queued when no PR is open", async () => {
   const { opts } = setup({ discover: () => [cands[1]!], listOpenBranches: async () => ["sundown/other"] });
   const q = await runScout(opts as any);

@@ -1,7 +1,7 @@
 // Scout part 4: walk a target's candidate flags, record baselines, decide, and write the queue.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { adapterFor } from "../targets/config.ts";
+import { adapterFor, DEFAULT_PR } from "../targets/config.ts";
 import { createGithub } from "../tools/github.ts";
 import type { Targets } from "../targets/config.ts";
 import type { QueueEntry } from "../types.ts";
@@ -29,7 +29,7 @@ export interface ScoutOptions {
   baseDir?: string;
   runsDir?: string;
   now?: Date;
-  /** Open `sundown/*` PR head refs on the repo. Default: `gh pr list` (empty under SUNDOWN_FAKE=1). */
+  /** Open PR head refs under the target's branch prefix (default `sundown/`). Default: `gh pr list` (empty under SUNDOWN_FAKE=1). */
   listOpenBranches?: (repo: string) => Promise<string[]> | string[];
 }
 
@@ -49,6 +49,7 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
   const limit = o.limit ?? Infinity;
   const repoDir = resolve(o.baseDir ?? ".", target.localDir);
   const adapter = adapterFor(target);
+  const branchPrefix = target.pr?.branchPrefix ?? DEFAULT_PR.branchPrefix;
 
   const countFiles = o.countFiles ?? ((dir: string, flag: string) => filesMentioning(dir, flag).length);
   const maxFiles = target.maxReadSiteFiles ?? DEFAULT_MAX_READ_SITE_FILES;
@@ -75,7 +76,7 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
 
   const listOpen =
     o.listOpenBranches ??
-    (process.env.SUNDOWN_FAKE === "1" ? () => [] : (repo: string) => createGithub().listOpenSundownBranches(repo));
+    (process.env.SUNDOWN_FAKE === "1" ? () => [] : (repo: string) => createGithub().listOpenSundownBranches(repo, branchPrefix));
   let openBranches = new Set<string>();
   try {
     openBranches = new Set(await listOpen(target.repo));
@@ -104,7 +105,7 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
         entry = { repo: o.targetName, flag: c.name, decision: "held", evidence, baselineTests: [], holdReason: `too large: ${files} files read this flag (limit ${maxFiles})`, ...owner };
         throw entry;
       }
-      if (openBranches.has(`sundown/${c.name}`)) {
+      if (openBranches.has(`${branchPrefix}${c.name}`)) {
         entry = { repo: o.targetName, flag: c.name, decision: "held", evidence, baselineTests: [], holdReason: "pull request already open", ...owner };
         throw entry;
       }

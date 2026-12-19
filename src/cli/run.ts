@@ -21,7 +21,8 @@ import { Budget, runFlags, sessionFilePath } from "../crew/steps.ts";
 import type { CourtContext, FlagOutcome, StepDeps, StepLog, StepTarget } from "../crew/steps.ts";
 import { createRunLog } from "../log.ts";
 import { runScout } from "../scout/scout.ts";
-import { adapterFor, loadTargets, sonarProjectKeyFor } from "../targets/config.ts";
+import { adapterFor, DEFAULT_PR, loadTargets, renderPrTitle, sonarProjectKeyFor } from "../targets/config.ts";
+import type { PrConfig } from "../targets/config.ts";
 import { fakeAdapter } from "../targets/fake.ts";
 import { runTirion } from "../tools/tirion.ts";
 import { createGithub } from "../tools/github.ts";
@@ -29,7 +30,7 @@ import { reportToPullRequest } from "./prReport.ts";
 import { createSonar } from "../tools/sonar.ts";
 import { GIT_BIN } from "../tools/bins.ts";
 import type { CourtVerdict, QueueEntry } from "../types.ts";
-import { resolveInside, safeFlagName, safeRef, safeSessionId, workspaceRoot } from "../validate.ts";
+import { branchFor, resolveInside, safeFlagName, safeRef, safeSessionId, workspaceRoot } from "../validate.ts";
 
 const TARGET_KEY_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/;
 const SCHEDULE_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -290,11 +291,12 @@ export function courtStateStore(repoDir: string, flag: string, branch: string): 
   };
 }
 
-/** Drops the Test Medic commit before a Surgeon retry. Refuses unless on `sundown/<flag>` with surgeonCommit an ancestor of HEAD. Untracked files (e.g. .gocache-tmp) are kept. */
-export function resetToSurgeonCommit(repoDir: string, flag: string, surgeonCommit: string): void {
+/** Drops the Test Medic commit before a Surgeon retry. Refuses unless on `<prefix><flag>` (default `sundown/`) with surgeonCommit an ancestor of HEAD. Untracked files (e.g. .gocache-tmp) are kept. */
+export function resetToSurgeonCommit(repoDir: string, flag: string, surgeonCommit: string, branchPrefix: string = "sundown/"): void {
   const run = (args: string[]) => execFileSync(GIT_BIN, args, { cwd: repoDir, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).trim();
   const current = run(["rev-parse", "--abbrev-ref", "HEAD"]);
-  if (current !== `sundown/${flag}`) throw new Error(`refusing reset: on branch ${current}, expected sundown/${flag}`);
+  const expected = branchFor(flag, branchPrefix);
+  if (current !== expected) throw new Error(`refusing reset: on branch ${current}, expected ${expected}`);
   try {
     run(["merge-base", "--is-ancestor", surgeonCommit, "HEAD"]);
   } catch {
@@ -303,8 +305,10 @@ export function resetToSurgeonCommit(repoDir: string, flag: string, surgeonCommi
   run(["reset", "--hard", surgeonCommit]);
 }
 
-export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; log: StepLog; crewDir?: string }): StepDeps {
+export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; pr?: PrConfig; log: StepLog; crewDir?: string }): StepDeps {
   const { repoDir, baseBranch, adapter } = o;
+  const pr: PrConfig = o.pr ?? { ...DEFAULT_PR, labels: [] };
+  const branchPrefix = pr.branchPrefix;
   /** Lessons from other flags of this night; logs lessons_used with the count for every Surgeon call. */
   const lessonsFor = (flag: string, log: StepLog): string[] => {
     const lessons = o.crewDir ? loadLessons(o.crewDir, 3, flag) : [];
@@ -318,7 +322,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
   });
   const sonarProject = o.sonarProjectKey;
   const surgeonRun: StepDeps["runSurgeon"] = (a) =>
-    runSurgeon({ repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence, lessons: lessonsFor(a.flag, a.log), adapter, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag) });
+    runSurgeon({ repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence, lessons: lessonsFor(a.flag, a.log), adapter, branchPrefix, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag) });
   return {
     runSurgeon: surgeonRun,
     runCourtLoop: async (ctx: CourtContext): Promise<CourtVerdict> => {
@@ -346,9 +350,9 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
         surgeon: async (retryReason) => {
           if (retryReason === undefined) return ctx.surgery;
           countCall("surgeon");
-          resetToSurgeonCommit(repoDir, flag, surgeonCommit);
+          resetToSurgeonCommit(repoDir, flag, surgeonCommit, branchPrefix);
           const r = await runSurgeon({
-            repoDir, baseBranch, flag, flagFile: ctx.entry.evidence[0] ?? "", evidence: ctx.entry.evidence, retryReason, lessons: lessonsFor(flag, ctx.log), adapter,
+            repoDir, baseBranch, flag, flagFile: ctx.entry.evidence[0] ?? "", evidence: ctx.entry.evidence, retryReason, lessons: lessonsFor(flag, ctx.log), adapter, branchPrefix,
             log: ctx.log, sessionFile: sessionFilePath(repoDir, flag),
           });
           surgeonCommit = head(repoDir);
@@ -356,7 +360,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
         },
         testMedic: async (failureOutput) => {
           countCall("testMedic");
-          return runTestMedic({ repoDir, flag, failureOutput, adapter, log: ctx.log });
+          return runTestMedic({ repoDir, flag, failureOutput, adapter, branchPrefix, log: ctx.log });
         },
         checks123: async () => {
           const base = { repoDir, baseRef: baseBranch, baselineTests: ctx.entry.baselineTests, adapter, generatedPaths: o.generatedPaths };
@@ -374,20 +378,21 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
         leftovers: () => checkLeftovers({ repoDir, baseRef: baseBranch, branch, adapter }),
         flagGone: () => checkFlagGone({ repoDir, baseRef: baseBranch, branch, flag, generatedPaths: o.generatedPaths, adapter }),
         openPr: async () => {
-          await github.pushBranch({ repoDir, repo: o.repo, branch: safeRef(branch) });
-          const pr = await github.openPullRequest({
+          await github.pushBranch({ repoDir, repo: o.repo, branch: safeRef(branch), branchPrefix });
+          const opened = await github.openPullRequest({
             repo: o.repo,
             base: baseBranch,
             head: branch,
             draft: true,
-            title: `Remove feature flag ${flag}`,
+            title: renderPrTitle(pr, flag),
             body: buildPrBody({
               flag, evidence: ctx.entry.evidence, filesChanged: ctx.surgery.filesChanged, linesRemoved: ctx.surgery.linesRemoved,
               linesAdded: ctx.surgery.linesAdded, testsKept: ctx.entry.baselineTests, testsChanged: [], gate: "pending",
               retries: 0, tirionSessionId: ctx.surgery.tirionSessionId,
             }),
           });
-          return { number: pr.number, url: pr.url, headSha: head(repoDir) };
+          if (o.pr?.labels.length) await github.addLabels({ repo: o.repo, number: opened.number, labels: o.pr.labels });
+          return { number: opened.number, url: opened.url, headSha: head(repoDir) };
         },
         sonar: (pr) => checkSonar({ sonar: createSonar({ projectKey: sonarProject }), prNumber: pr.number, headSha: pr.headSha, timeoutSec: o.sonarWaitSec }),
         reason: (checks) => writeReason({ flag, checks, log: ctx.log }),
@@ -412,7 +417,7 @@ function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
     makeDeps: (log, m) => {
       if (!targetName) throw new Error("no target");
       const t = targets[targetName]!;
-      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: t.baseBranch, generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, sonarProjectKey: sonarProjectKeyFor(t), adapter: adapterFor(t), log, ...(m ? { crewDir: m.crewDir } : {}) });
+      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: t.baseBranch, generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, sonarProjectKey: sonarProjectKeyFor(t), adapter: adapterFor(t), pr: t.pr, log, ...(m ? { crewDir: m.crewDir } : {}) });
     },
     target: { name: targetName ?? "", repoDir: targetName ? resolve(targets[targetName]!.localDir) : "", baseBranch: targetName ? targets[targetName]!.baseBranch : "main" },
     pacer: new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 30 }),
