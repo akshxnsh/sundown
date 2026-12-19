@@ -2,6 +2,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { adapterFor } from "../targets/config.ts";
+import { createGithub } from "../tools/github.ts";
 import type { Targets } from "../targets/config.ts";
 import type { QueueEntry } from "../types.ts";
 import { resolveInside, safeFlagName } from "../validate.ts";
@@ -28,6 +29,8 @@ export interface ScoutOptions {
   baseDir?: string;
   runsDir?: string;
   now?: Date;
+  /** Open `sundown/*` PR head refs on the repo. Default: `gh pr list` (empty under SUNDOWN_FAKE=1). */
+  listOpenBranches?: (repo: string) => Promise<string[]> | string[];
 }
 
 const DEFAULT_MAX_READ_SITE_FILES = 12;
@@ -70,6 +73,16 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
     data: { target: o.targetName, flags: ranked.slice(0, 10).map((x) => ({ flag: x.c.name, files: x.n })) },
   });
 
+  const listOpen =
+    o.listOpenBranches ??
+    (process.env.SUNDOWN_FAKE === "1" ? () => [] : (repo: string) => createGithub().listOpenSundownBranches(repo));
+  let openBranches = new Set<string>();
+  try {
+    openBranches = new Set(await listOpen(target.repo));
+  } catch (e) {
+    o.log.write({ agent: "scout", event: "open_pr_lookup_failed", data: { repo: target.repo, error: e instanceof Error ? e.message : String(e) } });
+  }
+
   const entries: QueueEntry[] = [];
   let queued = 0;
   for (const c of candidates) {
@@ -89,6 +102,10 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
       const files = fileCount.get(c.name) ?? 0;
       if (files > maxFiles) {
         entry = { repo: o.targetName, flag: c.name, decision: "held", evidence, baselineTests: [], holdReason: `too large: ${files} files read this flag (limit ${maxFiles})`, ...owner };
+        throw entry;
+      }
+      if (openBranches.has(`sundown/${c.name}`)) {
+        entry = { repo: o.targetName, flag: c.name, decision: "held", evidence, baselineTests: [], holdReason: "pull request already open", ...owner };
         throw entry;
       }
       let base: Awaited<ReturnType<typeof recordBaseline>>;

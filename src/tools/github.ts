@@ -57,6 +57,16 @@ export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: {
   }
 
   return {
+    /** Head refs (`sundown/*` only) of open PRs on a repo. Read-only; throws when gh fails. */
+    async listOpenSundownBranches(repo: string): Promise<string[]> {
+      const out = await gh(["pr", "list", "--repo", repo, "--state", "open", "--json", "headRefName", "--limit", "200"]);
+      const parsed = JSON.parse(out || "[]") as { headRefName?: unknown }[];
+      if (!Array.isArray(parsed)) throw new Error("gh pr list returned unexpected JSON");
+      return parsed
+        .map((p) => p?.headRefName)
+        .filter((h): h is string => typeof h === "string" && h.startsWith("sundown/"));
+    },
+
     /** Replaces the body of an existing PR on an allowlisted repo. */
     async updatePullRequestBody(o: { repo: string; number: number; body: string }): Promise<void> {
       requireAllowed(o.repo, "edit PR");

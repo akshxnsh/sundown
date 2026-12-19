@@ -38,6 +38,7 @@ function setup(extra: Record<string, unknown> = {}) {
     now,
     discover: () => cands,
     countFiles: () => 1,
+    listOpenBranches: async () => [],
     baseline: async (o: { flag: string }) => ({ units: ["u"], passing: [`Test_${o.flag}`], failing: [], usable: true, detail: "ok" }),
     decide: async (o: { candidate: Candidate }) =>
       o.candidate.name === "heldOne"
@@ -132,6 +133,42 @@ test("owner is carried into evidence and the entry", async () => {
   const q = await runScout(opts as any);
   assert.deepEqual(q[0]!.evidence, ["x.go:9", "age 900 days", "owner grafanaAuthnzSquad"]);
   assert.equal(q[0]!.owner, "grafanaAuthnzSquad");
+});
+
+test("flag with an open sundown PR is held before baseline; others queue", async () => {
+  let baselined: string[] = [];
+  const { opts } = setup({
+    discover: () => [cands[0]!, cands[1]!],
+    listOpenBranches: async () => ["sundown/oldest"],
+    baseline: async (o: { flag: string }) => {
+      baselined.push(o.flag);
+      return { units: ["u"], passing: [], failing: [], usable: true, detail: "ok" };
+    },
+  });
+  const q = await runScout(opts as any);
+  const old = q.find((e) => e.flag === "oldest")!;
+  assert.equal(old.decision, "held");
+  assert.equal(old.holdReason, "pull request already open");
+  assert.equal(q.find((e) => e.flag === "newer")!.decision, "queued");
+  assert.deepEqual(baselined, ["newer"]);
+});
+
+test("flag is queued when no PR is open", async () => {
+  const { opts } = setup({ discover: () => [cands[1]!], listOpenBranches: async () => ["sundown/other"] });
+  const q = await runScout(opts as any);
+  assert.equal(q[0]!.decision, "queued");
+});
+
+test("flag is queued and open_pr_lookup_failed logged when lookup throws", async () => {
+  const { events, opts } = setup({
+    discover: () => [cands[1]!],
+    listOpenBranches: async () => {
+      throw new Error("gh down");
+    },
+  });
+  const q = await runScout(opts as any);
+  assert.equal(q[0]!.decision, "queued");
+  assert.equal(events.filter((e) => e.event === "open_pr_lookup_failed").length, 1);
 });
 
 test("unknown target and failing baseline", async () => {

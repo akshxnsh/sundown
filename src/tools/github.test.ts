@@ -53,6 +53,12 @@ test("openPullRequest surfaces gh failures", async () => {
   await assert.rejects(createGithub(f.run, { allowedRepos: ["me/fork"] }).openPullRequest(pr), /boom/);
 });
 
+test("listOpenSundownBranches keeps only sundown/* heads", async () => {
+  const f = fake([() => ({ code: 0, stdout: JSON.stringify([{ headRefName: "sundown/a" }, { headRefName: "feature/x" }]) })]);
+  assert.deepEqual(await createGithub(f.run).listOpenSundownBranches("me/fork"), ["sundown/a"]);
+  assert.deepEqual(f.calls[0], ["gh", "pr", "list", "--repo", "me/fork", "--state", "open", "--json", "headRefName", "--limit", "200"]);
+});
+
 test("getPrChecks accepts exit code 8 with JSON, rejects otherwise", async () => {
   const f = fake([
     () => ({ code: 8, stdout: '[{"name":"build","state":"PENDING"}]' }),
