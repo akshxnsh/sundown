@@ -434,7 +434,7 @@ export async function checkLeftovers(o: {
   if (o.baseCache) {
     const rp = await gitLines(o.repoDir, ["rev-parse", safeRef(o.baseRef)]);
     const sha = rp.lines[0] ?? "";
-    if (rp.ok && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) cacheKey = `${sha}\u0000${[...new Set(adapter.unitsFor(d.files))].sort().join("\u0001")}`;
+    if (rp.ok && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) cacheKey = `${sha}\u0000${[...new Set(adapter.unitsFor(d.files))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join("\u0001")}`;
   }
   const cached = cacheKey ? o.baseCache!.get(cacheKey) : undefined;
   if (cached) {

@@ -11,14 +11,14 @@ test("getAdapter returns go and rejects unknown names", () => {
 
 test("parseTestResults returns top-level passes only, deduplicated", () => {
   const out = "=== RUN TestA\n--- PASS: TestA (0s)\n--- PASS: TestB (0s)\n    --- PASS: TestB/sub (0s)\n--- FAIL: TestC (0s)\n--- PASS: TestA (0s)\r\n";
-  assert.deepEqual(goAdapter.parseTestResults(out).sort(), ["TestA", "TestB"]);
+  assert.deepEqual(goAdapter.parseTestResults(out).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), ["TestA", "TestB"]);
   assert.deepEqual(goAdapter.parseTestFailures(out), ["TestC"]);
   assert.deepEqual(goAdapter.parseTestResults("ok  example/a\n"), []);
 });
 
 test("unitsFor maps go files to unique package dirs", () => {
   assert.deepEqual(
-    goAdapter.unitsFor(["a/b/x.go", "a/b/y_test.go", "main.go", "README.md", "c\\z.go"]).sort(),
+    goAdapter.unitsFor(["a/b/x.go", "a/b/y_test.go", "main.go", "README.md", "c\\z.go"]).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
     [".", "./a/b", "./c"],
   );
 });
@@ -26,7 +26,7 @@ test("unitsFor maps go files to unique package dirs", () => {
 test("workDir maps units relative to it and ignores files outside", () => {
   const a = createGoAdapter({ workDir: "server" });
   assert.deepEqual(
-    a.unitsFor(["server/channels/app/x.go", "server/channels/app/x_test.go", "server/main.go", "webapp/y.go", "serverx/z.go", "server\\public\\model\\f.go"]).sort(),
+    a.unitsFor(["server/channels/app/x.go", "server/channels/app/x_test.go", "server/main.go", "webapp/y.go", "serverx/z.go", "server\\public\\model\\f.go"]).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
     [".", "./channels/app", "./public/model"],
   );
 });

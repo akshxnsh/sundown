@@ -69,9 +69,11 @@ const sample = (dir: string, file: string) => readFileSync(new URL(`../../fixtur
 const WEIRD = ["", "a".repeat(100_000), "ünï/çødé/日本語.ts", "../../etc/passwd", "a/../../b", "C:\\x\\y\\z_test.go", "\\\\srv\\share\\a.ts", "\0", "a\nb", "/".repeat(5000)];
 const META = /[;|&$()`\n\r<>]/;
 
+const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 test("every registered adapter has a fixtures entry", () => {
   for (const [n] of adapters()) assert.ok(FIXTURES[n], `add FIXTURES.${n} in conformance.test.ts`);
-  assert.deepEqual(Object.keys(FIXTURES).sort(), adapters().map(([n]) => n).sort());
+  assert.deepEqual(Object.keys(FIXTURES).sort(cmp), adapters().map(([n]) => n).sort(cmp));
 });
 
 for (const [name, a] of adapters()) {
