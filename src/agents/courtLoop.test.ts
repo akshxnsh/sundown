@@ -18,6 +18,7 @@ function setup(over: Partial<CourtLoopOpts> = {}) {
     testMedic: async () => { medic++; },
     checks123: async () => [ok("boundaries"), ok("build"), ok("behaviour")],
     leftovers: async () => ok("leftovers"),
+    flagGone: async () => ok("flagGone"),
     openPr: async () => pr,
     sonar: async () => ok("sonar"),
     reason: async (checks) => fallbackReason(checks),

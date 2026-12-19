@@ -16,6 +16,8 @@ export interface CourtLoopOpts {
   checks123: (role: "surgeon" | "testMedic") => Promise<Check[]>;
   /** Check 4. */
   leftovers: () => Promise<Check>;
+  /** Check 4b: the flag name is gone from the branch. */
+  flagGone: () => Promise<Check>;
   /** Opens or reuses the PR; the push guard lives in the github tool. */
   openPr: () => Promise<CourtPr>;
   /** Check 5 on the PR head sha. */
@@ -76,6 +78,7 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
     let prUrl: string | undefined;
     if (checks.every((c) => c.passed)) {
       checks = [...checks, await o.leftovers()];
+      if (checks.every((c) => c.passed)) checks = [...checks, await o.flagGone()];
       if (checks.every((c) => c.passed)) {
         const pr = await o.openPr();
         prUrl = pr.url;

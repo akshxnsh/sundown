@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CourtVerdict } from "../types.ts";
 import type { Sonar } from "../tools/sonar.ts";
-import { safeRef } from "../validate.ts";
+import { safeFlagName, safeRef } from "../validate.ts";
+import { isDocsLike } from "../scout/baseline.ts";
 import { parseFileLineCol, trimEndChars } from "../text.ts";
 import { resolveExecutable, TASKKILL_BIN } from "../tools/bins.ts";
 import { dockerCommand } from "../tools/godocker.ts";
@@ -417,6 +418,48 @@ export async function checkLeftovers(o: {
   const lines = fresh.slice(0, 10).map((f) => `${f.file}:${f.line} ${f.message}`);
   const more = fresh.length > 10 ? `\n(+${fresh.length - 10} more)` : "";
   return { name, passed: false, detail: lines.join("\n") + more };
+}
+
+const CHANGELOG_RE = /(^|\/)(changelog|changes|history|news|releases?)([._-][^/]*)?$/i;
+
+/** Check 4b: the flag name no longer appears (whole word) anywhere on the branch, except in generated, docs-like and changelog files. */
+export async function checkFlagGone(o: {
+  repoDir: string;
+  baseRef: string;
+  branch: string;
+  flag: string;
+  generatedPaths?: string[];
+  adapter?: TargetAdapter;
+  runner?: Runner;
+}): Promise<Check> {
+  const name = "flagGone" as const;
+  const adapter = o.adapter ?? goAdapter;
+  let branch: string;
+  let flag: string;
+  try {
+    branch = safeRef(o.branch);
+    flag = safeFlagName(o.flag);
+  } catch (e) {
+    return { name, passed: false, infra: true, detail: `flag check did not run: ${(e as Error).message}` };
+  }
+  const r = await (o.runner ?? defaultRunner)(["git", "-C", o.repoDir, "grep", "-n", "-I", "-F", "-w", "-e", flag, branch, "--"], { cwd: o.repoDir, timeoutSec: 60 });
+  // git grep exits 0 with matches, 1 with none; anything else did not run.
+  if (r.timedOut || (r.exitCode !== 0 && r.exitCode !== 1)) {
+    return { name, passed: false, infra: true, detail: `git grep failed: ${r.timedOut ? "timed out" : lastLines(r.output, 5)}` };
+  }
+  const prefix = `${branch}:`;
+  const hits: string[] = [];
+  for (const line of r.output.split(/\r?\n/)) {
+    const rest = line.startsWith(prefix) ? line.slice(prefix.length) : line;
+    const m = /^(.+?):(\d+):/.exec(rest);
+    if (!m) continue;
+    const file = toPosix(m[1]!);
+    if (isGeneratedPath(adapter, file, o.generatedPaths) || isDocsLike(file) || CHANGELOG_RE.test(file)) continue;
+    hits.push(`${file}:${m[2]}`);
+  }
+  if (!hits.length) return { name, passed: true, detail: `no references to ${flag}` };
+  const more = hits.length > 10 ? `, (+${hits.length - 10} more)` : "";
+  return { name, passed: false, detail: `still references ${flag}: ${hits.slice(0, 10).join(", ")}${more}` };
 }
 
 /** Default SonarQube wait when no timeout is given (per-target sonarWaitSec overrides). */

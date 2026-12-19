@@ -11,7 +11,7 @@ import { runSurgeon } from "../agents/surgeon.ts";
 import { runTestMedic } from "../agents/testMedic.ts";
 import { runCourtLoop } from "../agents/courtLoop.ts";
 import type { CourtState } from "../agents/courtLoop.ts";
-import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkLeftovers, checkSonar, runChecks123 } from "../agents/court.ts";
+import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, runChecks123 } from "../agents/court.ts";
 import { writeReason } from "../agents/reason.ts";
 import { defineSundownCrew, handoffLog } from "../crew/crew.ts";
 import { Pacer, realSleep } from "../crew/pacing.ts";
@@ -359,6 +359,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
           return [bb.check, ...rest.slice(1)];
         },
         leftovers: () => checkLeftovers({ repoDir, baseRef: baseBranch, branch, adapter }),
+        flagGone: () => checkFlagGone({ repoDir, baseRef: baseBranch, branch, flag, generatedPaths: o.generatedPaths, adapter }),
         openPr: async () => {
           await github.pushBranch({ repoDir, repo: o.repo, branch: safeRef(branch) });
           const pr = await github.openPullRequest({

@@ -19,7 +19,7 @@ export interface Baseline {
 
 const DOCS_LIKE_RE = /\.(md|mdx|csv|json)$/i;
 
-function isDocsLike(p: string): boolean {
+export function isDocsLike(p: string): boolean {
   return DOCS_LIKE_RE.test(p) || p.startsWith("docs/") || p.includes("/docs/");
 }
 

@@ -27,7 +27,7 @@ export interface CourtVerdict {
   outcome: "ready" | "retry" | "held";
   attempt: number; // 1..3
   checks: {
-    name: "boundaries" | "build" | "behaviour" | "leftovers" | "sonar";
+    name: "boundaries" | "build" | "behaviour" | "leftovers" | "flagGone" | "sonar";
     passed: boolean;
     detail: string;
     sonarIssueKeys?: string[];
