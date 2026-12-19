@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runOpenPr } from "./openpr.ts";
@@ -85,6 +85,31 @@ test("all checks pass: pushes, opens the PR, prints verdict ready", async () => 
   });
   assert.ok(cmds.some((c) => c.includes("push") && c.includes("sundown/my_flag")));
   assert.ok(cmds.some((c) => c.includes("create")));
+});
+
+test("default target: title and branch unchanged, no labels added", async () => {
+  const { deps, cmds } = setup([pass("boundaries"), pass("build"), pass("behaviour")]);
+  await runOpenPr(argv, deps, () => {});
+  const create = cmds.find((c) => c.includes("create"))!;
+  assert.equal(create[create.indexOf("--title") + 1], "Remove feature flag my_flag");
+  assert.equal(create[create.indexOf("--head") + 1], "sundown/my_flag");
+  assert.equal(cmds.some((c) => c.includes("--add-label")), false);
+});
+
+test("Grafana title, custom prefix and extra labels from the target's pr config", async () => {
+  const file = join(root, "targets-pr.yml");
+  writeFileSync(file, readFileSync(targetsFile, "utf8") + "  pr:\n    titleTemplate: '{area}: Remove {flag} feature toggle'\n    branchPrefix: team/x/\n    labels:\n      - cleanup\n      - no-such-label\n");
+  const { deps, cmds } = setup([pass("boundaries"), pass("build"), pass("behaviour")]);
+  const run = deps.run;
+  deps.run = async (cmd) => (cmd.includes("--add-label") && cmd.includes("no-such-label") ? (cmds.push(cmd), { code: 1, stdout: "", stderr: "label not found" }) : run(cmd));
+  const code = await runOpenPr(argv.map((x) => (x === targetsFile ? file : x)), deps, () => {});
+  assert.equal(code, 0);
+  const create = cmds.find((c) => c.includes("create"))!;
+  assert.equal(create[create.indexOf("--title") + 1], "Feature toggles: Remove my_flag feature toggle");
+  assert.equal(create[create.indexOf("--head") + 1], "team/x/my_flag");
+  assert.ok(cmds.some((c) => c.includes("push") && c.includes("team/x/my_flag")));
+  const labels = cmds.filter((c) => c.includes("--add-label")).map((c) => c[c.indexOf("--add-label") + 1]);
+  assert.deepEqual(labels, ["cleanup", "no-such-label"]);
 });
 
 test("sonar project key comes from the target, not the environment", async () => {

@@ -19,8 +19,21 @@ export function safeSessionId(id: string): string {
   return id;
 }
 
-export function safeBranch(branch: string): string {
-  const prefix = "sundown/";
+const BRANCH_PREFIX_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]*(\/[A-Za-z0-9_-]+)*\/$/;
+
+/** A branch prefix such as "sundown/": safe words ending in "/". Comes from target config, never from model output. */
+export function safeBranchPrefix(prefix: string): string {
+  if (typeof prefix !== "string" || prefix.length > 40 || !BRANCH_PREFIX_RE.test(prefix)) throw new Error("invalid branch prefix");
+  return prefix;
+}
+
+/** `<prefix><flag>`, validated. The prefix defaults to "sundown/". */
+export function branchFor(flag: string, prefix: string = "sundown/"): string {
+  return safeBranch(`${safeBranchPrefix(prefix)}${safeFlagName(flag)}`, prefix);
+}
+
+export function safeBranch(branch: string, prefix: string = "sundown/"): string {
+  safeBranchPrefix(prefix);
   if (typeof branch !== "string" || !branch.startsWith(prefix) || !BRANCH_REST_RE.test(branch.slice(prefix.length))) {
     throw new Error("invalid branch name");
   }

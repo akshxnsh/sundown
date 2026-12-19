@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { adapterFor, loadTargets, parseTargets, parseYamlSubset, sonarProjectKeyFor } from "./config.ts";
+import { adapterFor, loadTargets, parseTargets, parseYamlSubset, renderPrTitle, sonarProjectKeyFor } from "./config.ts";
 
 const minimal = (extra = "") => `
 t:
@@ -117,6 +117,37 @@ test("adapterFor wraps go commands for workDir/setup and passes network and env"
   assert.equal(a.containerOpts?.env?.K, "v");
   assert.ok(a.containerOpts?.env?.GITALY_TESTING_GIT_BINARY);
   assert.deepEqual(a.unitsFor(["server/channels/app/x.go", "other/y.go"]), ["./channels/app"]);
+});
+
+test("pr config defaults reproduce today's title", () => {
+  const pr = parseTargets(minimal()).t!.pr;
+  assert.deepEqual(pr, { titleTemplate: "Remove feature flag {flag}", area: "Feature toggles", branchPrefix: "sundown/", labels: [] });
+  assert.equal(renderPrTitle(pr, "my_flag"), "Remove feature flag my_flag");
+  assert.throws(() => renderPrTitle(pr, "bad flag"), /invalid flag name/);
+  const o = parseTargets(minimal("  pr:\n    area: Auth\n    branchPrefix: team/x/\n    labels:\n      - cleanup\n    bodyFooter: 'See docs'\n")).t!.pr;
+  assert.equal(o.area, "Auth");
+  assert.equal(o.branchPrefix, "team/x/");
+  assert.deepEqual(o.labels, ["cleanup"]);
+  assert.equal(o.bodyFooter, "See docs");
+});
+
+test("shipped Grafana targets use the Grafana title; Mattermost keeps the default", () => {
+  const t = loadTargets("sundown.targets.yml");
+  for (const k of ["grafana-go", "grafana-ts"]) {
+    assert.equal(renderPrTitle(t[k]!.pr, "newFlag"), "Feature toggles: Remove newFlag feature toggle");
+  }
+  assert.equal(renderPrTitle(t.mattermost!.pr, "newFlag"), "Remove feature flag newFlag");
+});
+
+test("rejects bad pr templates and keys", () => {
+  const bad = (tpl: string) => minimal(`  pr:\n    titleTemplate: ${tpl}\n`);
+  assert.throws(() => parseTargets(bad("\"Remove {name}\"")), /placeholder/);
+  assert.throws(() => parseTargets(bad("\"Remove {flag\"")), /placeholder|brace/);
+  assert.throws(() => parseTargets(bad("\"Remove {flag}\\nmore\"")), /single line/);
+  assert.throws(() => parseTargets(bad("\"[x](http://e.com) {flag}\"")), /links/);
+  assert.throws(() => parseTargets(bad(`"${"a".repeat(201)} {flag}"`)), /too long/);
+  assert.throws(() => parseTargets(minimal("  pr:\n    bogus: 1\n")), /unknown key "bogus"/);
+  assert.throws(() => parseTargets(minimal("  pr:\n    branchPrefix: ../x/\n")), /branchPrefix/);
 });
 
 test("rejects bad indentation", () => {

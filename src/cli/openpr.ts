@@ -12,6 +12,8 @@ import type { CommandRunner } from "../tools/github.ts";
 import { createSonar } from "../tools/sonar.ts";
 import type { Sonar } from "../tools/sonar.ts";
 import { parseOneFlagArgs } from "./oneflag.ts";
+import { renderPrTitle } from "../targets/config.ts";
+import { branchFor } from "../validate.ts";
 
 export interface OpenPrDeps {
   /** Runs gh and git commands. */
@@ -59,7 +61,7 @@ export async function runOpenPr(argv: string[], deps: OpenPrDeps, print: (line: 
   const runId = a.runId ?? `openpr-${a.flag}-${deps.now().getTime()}`;
   const day = deps.now().toISOString().slice(0, 10);
   const log = createRunLog(resolve(deps.runsRoot, day, `${runId}.jsonl`), runId, deps.runsRoot);
-  const branch = `sundown/${a.flag}`;
+  const branch = branchFor(a.flag, a.pr.branchPrefix);
   const base = { repoDir: a.repoDir, baseRef: a.baseBranch, branch, adapter };
 
   // Boundaries per commit range, so the Test Medic commit (test files only) is not a surgeon breach.
@@ -78,7 +80,7 @@ export async function runOpenPr(argv: string[], deps: OpenPrDeps, print: (line: 
 
   const repo = a.repo;
   const github = createGithub(deps.run, { allowedRepos: [repo], baseBranch: a.baseBranch });
-  await github.pushBranch({ repoDir: a.repoDir, repo, branch });
+  await github.pushBranch({ repoDir: a.repoDir, repo, branch, branchPrefix: a.pr.branchPrefix });
   log.write({ agent: "court", event: "push", flag: a.flag, data: { branch } });
 
   const numstat = (await git(deps.run, a.repoDir, ["diff", "--numstat", `${a.baseBranch}...${branch}`])).split(/\r?\n/).filter(Boolean);
@@ -97,7 +99,7 @@ export async function runOpenPr(argv: string[], deps: OpenPrDeps, print: (line: 
     repo,
     base: a.baseBranch,
     head: branch,
-    title: `Remove feature flag ${a.flag}`,
+    title: renderPrTitle(a.pr, a.flag),
     body:
       buildPrBody({
         flag: a.flag,
@@ -110,8 +112,14 @@ export async function runOpenPr(argv: string[], deps: OpenPrDeps, print: (line: 
         gate: "pending",
         retries: 0,
         tirionSessionId: "none (Court only)",
-      }) + "\nOpened by Sundown. Not merged: a person merges.\n",
+        review: { adapter, changedPaths: filesChanged },
+        tail: "\nOpened by Sundown. Not merged: a person merges.\n",
+        ...(a.pr.bodyFooter ? { bodyFooter: a.pr.bodyFooter } : {}),
+        runId,
+      }),
   });
+  // Extra labels from the target's config; a missing label is skipped with a warning by the github tool.
+  if (a.pr.labels.length) await github.addLabels({ repo, number: pr.number, labels: a.pr.labels });
   log.write({ agent: "court", event: "pr_opened", flag: a.flag, data: { prNumber: pr.number, prUrl: pr.url } });
 
   const organization = process.env.SONAR_ORGANIZATION || "akshxnsh";

@@ -26,6 +26,8 @@ grafana-go:
     - build
     - ./pkg/...
   buildTimeoutSec: 900
+  pr:
+    titleTemplate: "{area}: Remove {flag} feature toggle"
 
 grafana-ts:
   repo: akshxnsh/sundown-grafana
@@ -55,6 +57,8 @@ grafana-ts:
     - tsc
     - --noEmit
   buildTimeoutSec: 900
+  pr:
+    titleTemplate: "{area}: Remove {flag} feature toggle"
 
 mattermost:
   repo: akshxnsh/sundown-mattermost

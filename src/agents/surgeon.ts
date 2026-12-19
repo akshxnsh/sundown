@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { resolveInside, safeBranch, safeFlagName, safeRef, safeSessionId } from "../validate.ts";
+import { branchFor, resolveInside, safeFlagName, safeRef, safeSessionId } from "../validate.ts";
 import type { SurgeryResult } from "../types.ts";
 import { GIT_BIN } from "../tools/bins.ts";
 import { limitErrorFrom, runTirion as defaultRunTirion } from "../tools/tirion.ts";
@@ -26,6 +26,8 @@ export interface SurgeonOpts {
   runTirion?: (o: TirionOpts) => Promise<TirionResult>;
   sessionFile?: string;
   adapter?: TargetAdapter;
+  /** Branch prefix from the target's `pr.branchPrefix`; default "sundown/". */
+  branchPrefix?: string;
   /** Runs the adapter's regenerate command (inside the container when set). Tests inject a fake. */
   runCommand?: Runner;
 }
@@ -111,7 +113,7 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
   const adapter = opts.adapter ?? goAdapter;
   const flag = safeFlagName(opts.flag);
   const baseBranch = safeRef(opts.baseBranch);
-  const branch = safeBranch(`sundown/${flag}`);
+  const branch = branchFor(flag, opts.branchPrefix);
   const runTirion = opts.runTirion ?? defaultRunTirion;
   const sessionDir = join(repoDir, ".git", "sundown");
   const sessionFile = resolveInside(sessionDir, opts.sessionFile ?? join(sessionDir, `${flag}.session.json`));
