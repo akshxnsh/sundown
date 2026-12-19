@@ -138,3 +138,6 @@ Scout registry parser; odd flag names; Go verbose baseline; baseline `unit:name`
 - **Trade-off and fix (Akshansh):** the early PR is opened as a DRAFT. A `ready` verdict marks it ready for review; a `held` verdict labels it `sundown-held`, comments the reason and closes it, so the forks only show finished PRs as open (closed PRs do not block Scout next night). If the close call fails the draft stays open and is logged as `pr_report_warning`. Flags where Test Medic has to run overlap less, because its re-push invalidates the early Sonar run.
 - **Measured from real runs (runs/ logs):** Sonar waits were 186 to 253 s when it reported. Flags without Test Medic (trial-mm-02, trial-night-13) would have saved about 209 s and 228 s. With Test Medic, only the leftovers/flag-gone part after Medic overlaps.
 
+
+## Trial night 13 (2026-12-19)
+2 flags, 4 Tirion calls, 31 minutes: `inlineLogDetailsNoScrolls` ready (Grafana PR 7, gate OK, no send-backs); `useSessionStorageForRedirection` (Go + TS, login flow) correctly held after the behaviour check kept failing (TestOAuthLogin_Redirect). Held reasons now appear in the log. Totals so far: 3 ready PRs on real forks (Grafana 4, 6, 7) plus Mattermost 1, all with the SonarQube gate OK and none merged.
