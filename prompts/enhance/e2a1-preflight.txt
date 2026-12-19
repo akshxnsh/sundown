@@ -1,0 +1,14 @@
+Repo: Node 22 TypeScript run directly (imports end in .ts), node:test, no new deps, no suppression comments, never print secrets.
+Read ONLY: src/tools/bins.ts (DOCKER_BIN, GIT_BIN), src/targets/config.ts (loadTargets, TargetConfig: repo, localDir, container, baseBranch), src/tools/sonar.ts (createSonar get helper). Do not explore anything else.
+
+Write src/cli/preflight.ts and src/cli/preflight.test.ts.
+- `export async function runPreflight(deps, opts: { target: string; timeoutMs?: number }): Promise<{ name: string; ok: boolean; detail: string }[]>`. All effects (exec, fetch, env, target lookup) come from `deps`; tests use fakes.
+- Four checks run concurrently, each timing out at timeoutMs (default 10000; timeout = FAIL "timeout"):
+  1 `sonar`: env SONAR_TOKEN set, and GET https://sonarcloud.io/api/authentication/validate (Authorization: Bearer token, same as sonar.ts) returns {"valid":true}.
+  2 `docker`: `docker info` succeeds; when the target has `container`, `docker image inspect <container>` succeeds. Use execFile, no shell.
+  3 `clone`: target localDir exists, is a git work tree, `git remote get-url origin` is the https or ssh form of exactly the target's `repo` (owner/name), and `git status --porcelain` is empty.
+  4 `tirion`: `tirion --version` runs and `tirion auth status` exits 0 with a row for `claude_code` (or `claude-plan`) whose status starts with "+ ok". Otherwise FAIL "run: tirion auth login". No model call.
+- CLI (when run directly): `node src/cli/preflight.ts --target <name> [--targets-file f] [--json]`. Prints `ok <name>` / `FAIL <name>: <reason>` per check plus a summary line; --json prints `{ok,checks}`. Exit 0 all ok, 1 any FAIL, 2 bad args.
+- The token value must never appear in any output or error.
+Tests: all ok; one test per single failure (token missing, token rejected, docker down, image missing, clone missing, wrong origin, dirty tree, tirion not signed in) names the right check; a hung check times out; secrets absent from text and JSON.
+Done: `node --test src/cli/preflight.test.ts`. Reply: test summary and changed files only.
