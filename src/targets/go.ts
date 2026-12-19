@@ -34,8 +34,9 @@ export function createGoAdapter(o: GoAdapterOpts = {}): TargetAdapter {
       return /\.(exe|test|out)$/.test(name);
     },
     buildCommand: () => ["go", "build", "./..."],
-    testCommand({ units, names }) {
+    testCommand({ units, names, verbose }) {
       if (names?.length) return ["go", "test", ...units, "-v", "-count=1", "-run", `^(${names.join("|")})$`];
+      if (verbose) return ["go", "test", ...units, "-v", "-count=1"];
       return ["go", "test", ...units];
     },
     parseTestResults(output) {

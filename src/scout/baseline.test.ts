@@ -46,6 +46,24 @@ test("go: passing and failing tests", async () => {
   }
 });
 
+test("go: baseline runs verbose so PASS lines appear", async () => {
+  const dir = repo(goFiles);
+  try {
+    const seen: string[][] = [];
+    const runner: Runner = async (cmd) => {
+      seen.push(cmd);
+      const verbose = cmd.includes("-v");
+      return { exitCode: 0, output: verbose ? "=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\n" : "ok  \texample/a\t0.01s\n" };
+    };
+    const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner });
+    assert.ok(seen[0]!.includes("-v") && seen[0]!.includes("-count=1"));
+    assert.deepEqual(b.passing, ["TestA"]);
+    assert.equal(b.usable, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("typescript: canned jest output", async () => {
   const dir = repo({ "src/x.ts": "export const f = 'my_flag';\n", "src/x.test.ts": "// my_flag\n" });
   try {

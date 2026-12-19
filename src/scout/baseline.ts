@@ -42,10 +42,10 @@ export async function recordBaseline(o: {
   const files = [...new Set([...filesMentioning(o.repoDir, flag), o.flagFile.replace(/\\/g, "/")])];
   const units = [...new Set(o.adapter.unitsFor(files))];
   const none = (detail: string): Baseline => ({ units, passing: [], failing: [], usable: false, detail });
-  if (!units.length) return none("no test units mention the flag");
+  if (!units.length) return none("no tests reference this flag");
   for (const u of units) o.adapter.validateUnit(u);
 
-  const r = await (o.runner ?? defaultRunner)(o.adapter.testCommand({ units }), adapterRun(o.adapter, o.repoDir, o.timeoutSec ?? 600));
+  const r = await (o.runner ?? defaultRunner)(o.adapter.testCommand({ units, verbose: true }), adapterRun(o.adapter, o.repoDir, o.timeoutSec ?? 600));
   const passing = o.adapter.parseTestResults(r.output);
   const failing = [...new Set(o.adapter.parseTestFailures(r.output))];
   const result = (usable: boolean, detail: string): Baseline => ({ units, passing, failing, usable, detail });
