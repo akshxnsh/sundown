@@ -151,7 +151,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
     const tm = TARGET_KEY_RE.exec(values.target);
     if (!TARGET_KEY_RE.test(values.target) || !tm) throw new Error(`invalid --target ${JSON.stringify(values.target)}`);
     const targetKey = tm[0];
-    const targets = loadTargets(targetsFile);
+    const targets = loadTargets(targetsFile, values["targets-file"] !== undefined ? root : process.cwd());
     if (!Object.hasOwn(targets, targetKey)) {
       throw new Error(`unknown target ${JSON.stringify(targetKey)}; known: ${Object.keys(targets).join(", ")}`);
     }

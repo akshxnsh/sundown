@@ -27,7 +27,7 @@ import { createGithub } from "../tools/github.ts";
 import { createSonar } from "../tools/sonar.ts";
 import { GIT_BIN } from "../tools/bins.ts";
 import type { CourtVerdict, QueueEntry } from "../types.ts";
-import { resolveInside, safeFlagName, safeRef, safeSessionId } from "../validate.ts";
+import { resolveInside, safeFlagName, safeRef, safeSessionId, workspaceRoot } from "../validate.ts";
 
 const TARGET_KEY_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/;
 const SCHEDULE_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -381,7 +381,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
 }
 
 function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
-  const targets = loadTargets(targetsFile);
+  const targets = loadTargets(targetsFile, workspaceRoot());
   return {
     runsRoot: resolve("runs"),
     scout: (o) => runScout({ targetName: o.targetName, targets, ...(o.limit !== undefined ? { limit: o.limit } : {}), log: o.log }),
@@ -392,6 +392,19 @@ function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
     },
     target: { name: targetName ?? "", repoDir: targetName ? resolve(targets[targetName]!.localDir) : "", baseBranch: targetName ? targets[targetName]!.baseBranch : "main" },
     pacer: new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 30 }),
+  };
+}
+
+const RUN_ID_RE = /^[A-Za-z0-9_.-]+$/;
+
+/** Counts rebuilt from numbers and a validated run id, safe to print. */
+export function printableCounts(c: RunCounts): RunCounts {
+  const m = RUN_ID_RE.exec(c.runId);
+  if (!m) throw new Error("invalid run id");
+  const n = (v: number) => (Number.isFinite(v) ? Number(v) : 0);
+  return {
+    runId: m[0], queued: n(c.queued), ready: n(c.ready), held: n(c.held), send_backs: n(c.send_backs),
+    limit_pauses: n(c.limit_pauses), tirion_calls: n(c.tirion_calls), failed: n(c.failed),
   };
 }
 
@@ -458,13 +471,13 @@ async function main(): Promise<number> {
   });
   const cmd = positionals[0];
   if (positionals.length !== 1 || (cmd !== "start" && cmd !== "resume")) throw new Error("usage: run.ts start|resume ...");
-  const targetsFile = resolve(values["targets-file"] ?? "sundown.targets.yml");
+  const targetsFile = resolveInside(workspaceRoot(), values["targets-file"] ?? "sundown.targets.yml");
   let counts: RunCounts;
   if (cmd === "start") {
     if (!values.target) throw new Error("missing required --target");
     if (!TARGET_KEY_RE.test(values.target)) throw new Error(`invalid --target ${JSON.stringify(values.target)}`);
     if (!fake) {
-      const targets = loadTargets(targetsFile);
+      const targets = loadTargets(targetsFile, workspaceRoot());
       if (!Object.hasOwn(targets, values.target)) throw new Error(`unknown target ${JSON.stringify(values.target)}; known: ${Object.keys(targets).join(", ")}`);
     }
     if (values.flags !== undefined && !/^[1-9]\d{0,5}$/.test(values.flags)) throw new Error("invalid --flags");
@@ -484,7 +497,7 @@ async function main(): Promise<number> {
     const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { targetName: string };
     counts = await resumeRun(fake ? fakeFromEnv() : cliEnv(meta.targetName, targetsFile), { runId });
   }
-  console.log(JSON.stringify(counts));
+  console.log(JSON.stringify(printableCounts(counts)));
   return counts.failed === 0 ? 0 : 1;
 }
 

@@ -92,10 +92,10 @@ test("readLogLines keeps 1-based line numbers and skips blank lines", () => {
     const p = join(dir, "log.jsonl");
     const text = [events[0], events[1]].map((e) => JSON.stringify(e)).join("\n\n") + "\n";
     writeFileSync(p, text);
-    const got = readLogLines(p);
+    const got = readLogLines(p, dir);
     assert.deepEqual(got.map((g) => g.line), [1, 3]);
     assert.equal(buildFacts(got).queueLeft.evidence[1]!.line, 3);
-    assert.deepEqual(readLogLines(join(dir, "missing.jsonl")), []);
+    assert.deepEqual(readLogLines(join(dir, "missing.jsonl"), dir), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,6 +1,7 @@
 // Night Editor part 1: facts computed only from the run log, never inferred.
 import { existsSync, readFileSync } from "node:fs";
 import type { LogEvent } from "../types.ts";
+import { resolveInside } from "../validate.ts";
 
 export interface LogLine {
   event: LogEvent;
@@ -52,10 +53,11 @@ export interface NightFacts {
 }
 
 /** Read a jsonl log keeping 1-based line numbers; blank lines are skipped but still counted. */
-export function readLogLines(path: string): LogLine[] {
-  if (!existsSync(path)) return [];
+export function readLogLines(path: string, base: string): LogLine[] {
+  const safe = resolveInside(base, path);
+  if (!existsSync(safe)) return [];
   const out: LogLine[] = [];
-  readFileSync(path, "utf8")
+  readFileSync(safe, "utf8")
     .split("\n")
     .forEach((text, i) => {
       if (text.trim() === "") return;

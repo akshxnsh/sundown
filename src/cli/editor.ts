@@ -56,12 +56,12 @@ ${items.join("\n")}
 
 export function runEditor(a: { log: string; out: string; cwd?: string }, log?: EditorLogLike, deps: EditorDeps = {}): EditorResult {
   const cwd = a.cwd ?? process.cwd();
-  const logPath = resolve(cwd, a.log);
+  const logPath = resolveInside(cwd, a.log);
   if (!logPath.endsWith(".jsonl") || !existsSync(logPath) || !statSync(logPath).isFile()) {
     return { ok: false, files: [], error: "--log must be an existing .jsonl file" };
   }
   const outDir = resolveInside(cwd, a.out);
-  const lines = readLogLines(logPath);
+  const lines = readLogLines(logPath, cwd);
   const facts = buildFacts(lines);
   const render = deps.render ?? renderChecked;
   const { markdown, check } = render(facts);
@@ -85,7 +85,8 @@ export function runEditor(a: { log: string; out: string; cwd?: string }, log?: E
 function main(): number {
   const { values } = parseArgs({ args: process.argv.slice(2), options: { log: { type: "string" }, out: { type: "string" } }, allowPositionals: false, strict: true });
   if (!values.log) throw new Error("missing required --log");
-  const r = runEditor({ log: values.log, out: values.out ?? "report" });
+  const cwd = process.cwd();
+  const r = runEditor({ log: resolveInside(cwd, values.log), out: resolveInside(cwd, values.out ?? "report"), cwd });
   console.log(JSON.stringify(r.ok ? { ok: true, files: r.files } : { ok: false, files: [], ...(r.unmatched ? { unmatched: r.unmatched } : {}), error: r.error }));
   return r.ok ? 0 : 1;
 }

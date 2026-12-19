@@ -2,7 +2,7 @@
 // nested maps by 2-space indentation, `- item` lists, quoted and plain scalars, `#` comments.
 import { readFileSync } from "node:fs";
 import type { TargetAdapter } from "./adapter.ts";
-import { safeRef } from "../validate.ts";
+import { resolveInside, safeRef } from "../validate.ts";
 import { trimEndChars } from "../text.ts";
 import { createGoAdapter } from "./go.ts";
 import { adapterNames, getAdapter } from "./index.ts";
@@ -317,8 +317,9 @@ export function sonarProjectKeyFor(t: Pick<TargetConfig, "repo" | "sonarProjectK
   return t.sonarProjectKey || t.repo.replace("/", "_");
 }
 
-export function loadTargets(path: string): Targets {
-  return parseTargets(readFileSync(path, "utf8"), path);
+export function loadTargets(path: string, base: string = process.cwd()): Targets {
+  const safe = resolveInside(base, path);
+  return parseTargets(readFileSync(safe, "utf8"), safe);
 }
 
 /** The target's adapter with container, regenerate command and generated paths taken from config. */
