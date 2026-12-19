@@ -14,6 +14,9 @@ export interface Baseline {
   detail: string;
 }
 
+const MAX_UNITS = 6;
+const MAX_PASSING = 30;
+
 function filesMentioning(repoDir: string, flag: string): string[] {
   try {
     const out = execFileSync(GIT_BIN, ["grep", "-l", "-F", "--", flag], {
@@ -45,12 +48,29 @@ export async function recordBaseline(o: {
   if (!units.length) return none("no tests reference this flag");
   for (const u of units) o.adapter.validateUnit(u);
 
-  const r = await (o.runner ?? defaultRunner)(o.adapter.testCommand({ units, verbose: true }), adapterRun(o.adapter, o.repoDir, o.timeoutSec ?? 600));
-  const passing = o.adapter.parseTestResults(r.output);
-  const failing = [...new Set(o.adapter.parseTestFailures(r.output))];
-  const result = (usable: boolean, detail: string): Baseline => ({ units, passing, failing, usable, detail });
-  if (r.timedOut) return result(false, "the test run timed out");
-  if (o.adapter.noTestsRan(r.output)) return result(false, "no tests ran for the units that mention the flag");
+  const run = o.runner ?? defaultRunner;
+  const ran = units.slice(0, MAX_UNITS);
+  const skipped = units.length - ran.length;
+  const note = skipped > 0 ? `; ${skipped} unit(s) skipped (limit ${MAX_UNITS})` : "";
+  const passingAll: string[] = [];
+  const failing: string[] = [];
+  let timedOut = false;
+  let withTests = 0;
+  for (const u of ran) {
+    const r = await run(o.adapter.testCommand({ units: [u], verbose: true }), adapterRun(o.adapter, o.repoDir, o.timeoutSec ?? 600));
+    if (r.timedOut) timedOut = true;
+    if (!r.timedOut && o.adapter.noTestsRan(r.output)) continue;
+    withTests++;
+    for (const n of o.adapter.parseTestResults(r.output)) passingAll.push(`${u}:${n}`);
+    failing.push(...o.adapter.parseTestFailures(r.output));
+  }
+  const uniqPassing = [...new Set(passingAll)];
+  const passing = uniqPassing.slice(0, MAX_PASSING);
+  const failingU = [...new Set(failing)];
+  const result = (usable: boolean, detail: string): Baseline => ({ units, passing, failing: failingU, usable, detail: detail + note });
+  if (timedOut) return result(false, "the test run timed out");
+  if (!withTests) return result(false, "no tests ran for the units that mention the flag");
   if (!passing.length) return result(false, "no test passed in the baseline run");
-  return result(true, `${passing.length} test(s) passed, ${failing.length} failed across ${units.length} unit(s)`);
+  const capped = uniqPassing.length > MAX_PASSING ? ` (capped at ${MAX_PASSING})` : "";
+  return result(true, `${uniqPassing.length} test(s) passed${capped}, ${failingU.length} failed across ${ran.length} unit(s)`);
 }

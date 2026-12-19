@@ -37,9 +37,10 @@ test("go: passing and failing tests", async () => {
     const out = "--- PASS: TestA (0.00s)\n--- FAIL: TestB (0.00s)\nFAIL\n";
     const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner: fake({ exitCode: 1, output: out }, seen) });
     assert.deepEqual(b.units.sort(), ["./internal/a", "./internal/b"]);
-    assert.deepEqual(b.passing, ["TestA"]);
+    assert.deepEqual([...b.passing].sort(), ["./internal/a:TestA", "./internal/b:TestA"]);
     assert.deepEqual(b.failing, ["TestB"]);
     assert.equal(b.usable, true);
+    assert.equal(seen.length, 2);
     assert.deepEqual(seen[0]!.slice(0, 2), ["go", "test"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -57,7 +58,7 @@ test("go: baseline runs verbose so PASS lines appear", async () => {
     };
     const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner });
     assert.ok(seen[0]!.includes("-v") && seen[0]!.includes("-count=1"));
-    assert.deepEqual(b.passing, ["TestA"]);
+    assert.ok(b.passing.every((p) => /^\.\/internal\/[ab]:TestA$/.test(p)));
     assert.equal(b.usable, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -69,9 +70,45 @@ test("typescript: canned jest output", async () => {
   try {
     const out = "  ✓ renders (3 ms)\n  ✕ breaks (1 ms)\n";
     const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "src/x.ts", adapter: typescriptAdapter, runner: fake({ exitCode: 1, output: out }) });
-    assert.deepEqual(b.passing, ["renders"]);
+    assert.deepEqual([...b.passing].sort(), b.units.map((u) => `${u}:renders`).sort());
     assert.deepEqual(b.failing, ["breaks"]);
     assert.equal(b.usable, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("two units run one at a time and entries are <unit>:<name>", async () => {
+  const dir = repo(goFiles);
+  try {
+    const seen: string[][] = [];
+    const runner: Runner = async (cmd) => {
+      seen.push(cmd);
+      return { exitCode: 0, output: cmd.includes("./internal/a") ? "--- PASS: TestA (0s)\n" : "--- PASS: TestB (0s)\n" };
+    };
+    const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner });
+    assert.equal(seen.length, 2);
+    assert.deepEqual([...b.passing].sort(), ["./internal/a:TestA", "./internal/b:TestB"]);
+    assert.equal(b.usable, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("caps units at 6 and passing at 30", async () => {
+  const files: Record<string, string> = { "internal/a/a.go": "package a // my_flag\n" };
+  for (const n of ["b", "c", "d", "e", "f", "g", "h"]) files[`internal/${n}/x_test.go`] = "package x // my_flag\n";
+  const dir = repo(files);
+  try {
+    let calls = 0;
+    const runner: Runner = async () => {
+      calls++;
+      return { exitCode: 0, output: Array.from({ length: 10 }, (_, i) => `--- PASS: Test${calls}_${i} (0s)\n`).join("") };
+    };
+    const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner });
+    assert.equal(calls, 6);
+    assert.equal(b.passing.length, 30);
+    assert.match(b.detail, /2 unit\(s\) skipped/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
