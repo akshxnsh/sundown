@@ -125,3 +125,6 @@ Judging weights: Tirion + SonarQube 25 (issues found and fixed), Omega 25 (clear
 
 ## Hand edit: generatedPaths for Grafana (2026-12-19)
 Config only: added the openfeature `.gen.ts`/`.gen.d.ts` files and the feature-toggles docs index to `generatedPaths` of both Grafana targets (they are rewritten by `make gen-feature-toggles`), and bumped the count in `src/targets/config.test.ts` from 5 to 8. Without this the read-site rule saw generated files as read sites.
+
+## Trial nights 3-10 (2026-12-19), what the real runs found (all fixed through Tirion)
+Scout registry parser; odd flag names; Go verbose baseline; baseline `unit:name`; Court step limit and Sonar wait; read-site rule honours generatedPaths; push/PR reuse on re-runs; Surgeon stale-branch reset (fresh start only); Sonar project key per target; send-back retry resets to the Surgeon commit and re-runs Test Medic. Trial night 10: first `ready` verdict, PR https://github.com/akshxnsh/sundown-grafana/pull/4 (renderAuthJWT), gate OK, no send-backs, 2 Tirion calls.
