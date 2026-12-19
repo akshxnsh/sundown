@@ -1,0 +1,7 @@
+Design bug found in trial-night-09 and trial-night-07: after Court sends a flag back (e.g. leftover unused constant), the retried Surgeon is working on a branch that already holds the Test Medic commit; it edits test files to keep things compiling, so Court's boundary check fails ("surgeon may not touch test files") and the flag is held after 2 retries, although Court's first-pass checks were fine.
+
+Fix, keeping each role's boundaries clean:
+1. src/cli/run.ts realDeps (the `surgeon: async (retryReason)` and `checks123` code around surgeonCommit): when retryReason is set, first `git reset --hard <surgeonCommit>` in repoDir (drops the Test Medic commit; keep `.gocache-tmp`), then run the Surgeon retry, then set surgeonCommit = the new HEAD (make it a `let` captured by checks123). The reset must refuse to run unless the current branch is `sundown/<flag>` and surgeonCommit is an ancestor of HEAD.
+2. src/agents/courtLoop.ts: `medicRan` must be reset to false at the start of every attempt, so the Test Medic runs again after each Surgeon retry when behaviour fails.
+3. src/agents/surgeon.ts buildSurgeonPrompt: when retryReason is set add: "Do not edit test files; if tests still reference code you remove, leave them as they are, a Test Medic fixes them next."
+Tests with fakes: the loop runs the medic again on attempt 2; the reset runs before a retry and not on the first attempt (use a temp git repo for the reset helper). Done check: `npm test` passes. Reply with test summary and changed files only.

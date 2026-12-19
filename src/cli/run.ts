@@ -236,6 +236,19 @@ function head(repoDir: string): string {
   return execFileSync(GIT_BIN, ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8", windowsHide: true }).trim();
 }
 
+/** Drops the Test Medic commit before a Surgeon retry. Refuses unless on `sundown/<flag>` with surgeonCommit an ancestor of HEAD. Untracked files (e.g. .gocache-tmp) are kept. */
+export function resetToSurgeonCommit(repoDir: string, flag: string, surgeonCommit: string): void {
+  const run = (args: string[]) => execFileSync(GIT_BIN, args, { cwd: repoDir, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const current = run(["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (current !== `sundown/${flag}`) throw new Error(`refusing reset: on branch ${current}, expected sundown/${flag}`);
+  try {
+    run(["merge-base", "--is-ancestor", surgeonCommit, "HEAD"]);
+  } catch {
+    throw new Error(`refusing reset: ${surgeonCommit} is not an ancestor of HEAD`);
+  }
+  run(["reset", "--hard", surgeonCommit]);
+}
+
 export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; log: StepLog }): StepDeps {
   const { repoDir, baseBranch, adapter } = o;
   const github = createGithub(undefined, { allowedRepos: [o.repo], baseBranch });
@@ -257,6 +270,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
         surgeon: async (retryReason) => {
           if (retryReason === undefined) return ctx.surgery;
           countCall("surgeon");
+          resetToSurgeonCommit(repoDir, flag, surgeonCommit);
           const r = await runSurgeon({
             repoDir, baseBranch, flag, flagFile: ctx.entry.evidence[0] ?? "", evidence: ctx.entry.evidence, retryReason, adapter,
             log: ctx.log, sessionFile: sessionFilePath(repoDir, flag),

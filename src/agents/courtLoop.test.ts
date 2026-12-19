@@ -110,6 +110,24 @@ test("sonar red on attempt 1 sends back with issue keys", async () => {
   assert.deepEqual(s.events.find((e) => e.event === "send_back").data.sonarIssueKeys, ["AX-1", "AX-2"]);
 });
 
+test("test medic runs again on attempt 2 when behaviour fails after a retry", async () => {
+  let calls = 0;
+  const bad = (): Check[] => [ok("boundaries"), ok("build"), { name: "behaviour", passed: false, detail: "FAIL TestA" }];
+  const s = setup({
+    checks123: async () => {
+      calls++;
+      if (calls === 1) return bad();
+      if (calls === 2) return [ok("boundaries"), ok("build"), ok("behaviour")];
+      if (calls === 3) return bad();
+      return [ok("boundaries"), ok("build"), ok("behaviour")];
+    },
+    leftovers: (() => { let n = 0; return async () => (++n === 1 ? { name: "leftovers" as const, passed: false, detail: "unused const" } : ok("leftovers")); })(),
+  });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(s.medicCount(), 2);
+  assert.equal(v.attempt, 2);
+});
+
 test("test medic runs once per flag and boundary breach by surgeon sends back", async () => {
   let calls = 0;
   const s = setup({

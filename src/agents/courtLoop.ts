@@ -30,10 +30,10 @@ export interface CourtLoopOpts {
 
 export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
   const maxRetries = o.maxRetries ?? 2;
-  let medicRan = false;
   let retryReason: string | undefined;
 
   for (let attempt = 1; ; attempt++) {
+    let medicRan = false;
     await o.surgeon(retryReason);
 
     let checks = await o.checks123("surgeon");

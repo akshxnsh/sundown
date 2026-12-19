@@ -93,7 +93,7 @@ export function buildSurgeonPrompt(o: Pick<SurgeonOpts, "flag" | "flagFile" | "e
     `Evidence it is safe: ${o.evidence.join("; ")}.`,
   ];
   if (o.lessons?.length) parts.push(`Lessons from earlier flags: ${o.lessons.join("; ")}.`);
-  if (o.retryReason) parts.push(`A reviewer sent this back; fix exactly this: ${o.retryReason}`);
+  if (o.retryReason) parts.push(`A reviewer sent this back; fix exactly this: ${o.retryReason}`, "Do not edit test files; if tests still reference code you remove, leave them as they are, a Test Medic fixes them next.");
   return parts.join(" ");
 }
 
