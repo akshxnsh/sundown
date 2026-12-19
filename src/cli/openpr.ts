@@ -3,7 +3,7 @@
 // Prints one JSON line. Exit 0 when the PR was opened; exit 1 when a check failed (nothing pushed) or on error.
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { buildPrBody, checkLeftovers, checkSonar, decideVerdict, runChecks123 } from "../agents/court.ts";
+import { buildPrBody, checkBranchBoundaries, checkLeftovers, checkSonar, decideVerdict, runChecks123 } from "../agents/court.ts";
 import type { Check } from "../agents/court.ts";
 import { createRunLog } from "../log.ts";
 import { createGithub, defaultCommandRunner } from "../tools/github.ts";
@@ -16,6 +16,7 @@ export interface OpenPrDeps {
   /** Runs gh and git commands. */
   run: CommandRunner;
   runChecks123: typeof runChecks123;
+  checkBranchBoundaries: typeof checkBranchBoundaries;
   checkLeftovers: typeof checkLeftovers;
   makeSonar: (o: { organization: string; projectKey: string }) => Sonar;
   runsRoot: string;
@@ -26,6 +27,7 @@ export function realDeps(): OpenPrDeps {
   return {
     run: defaultCommandRunner,
     runChecks123,
+    checkBranchBoundaries,
     checkLeftovers,
     makeSonar: ({ projectKey }) => createSonar({ projectKey }),
     runsRoot: resolve("runs"),
@@ -59,7 +61,13 @@ export async function runOpenPr(argv: string[], deps: OpenPrDeps, print: (line: 
   const branch = `sundown/${a.flag}`;
   const base = { repoDir: a.repoDir, baseRef: "main", branch, adapter };
 
-  const checks: Check[] = await deps.runChecks123({ ...base, role: "surgeon", baselineTests: a.baseline });
+  // Boundaries per commit range, so the Test Medic commit (test files only) is not a surgeon breach.
+  const bb = await deps.checkBranchBoundaries(base);
+  const checks: Check[] = [bb.check];
+  if (bb.check.passed) {
+    const rest = await deps.runChecks123({ ...base, branch: bb.surgeonRef, role: "surgeon", baselineTests: a.baseline });
+    checks.push(...rest.slice(1));
+  }
   if (checks.length === 3 && checks.every((c) => c.passed)) checks.push(await deps.checkLeftovers(base));
   log.write({ agent: "court", event: "checks", flag: a.flag, data: { checks: checks.map(short) } });
   if (checks.length !== 4 || !checks.every((c) => c.passed)) {

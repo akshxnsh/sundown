@@ -51,6 +51,7 @@ function setup(checks123: Check[]) {
       return { code: 0, stdout: "", stderr: "" };
     },
     runChecks123: async () => checks123,
+    checkBranchBoundaries: async () => ({ check: pass("boundaries"), surgeonRef: "sundown/my_flag" }),
     checkLeftovers: async () => {
       calls.leftovers++;
       return pass("leftovers");

@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkBehaviour, checkBoundaries, checkBuild, runChecks123, type Runner } from "./court.ts";
+import { checkBehaviour, checkBoundaries, checkBranchBoundaries, checkBuild, runChecks123, type Runner } from "./court.ts";
 import type { TargetAdapter } from "../targets/adapter.ts";
 
 // A made-up language: tests end in ".spec", generated files in ".gen", commands are echo-style.
@@ -154,6 +154,34 @@ test("runChecks123 with the fake adapter and real echo commands", async () => {
   const checks = await runChecks123({ ...base, adapter: real, branch: "src", role: "surgeon", baselineTests: [] });
   assert.deepEqual(checks.map((c) => [c.name, c.passed]), [["boundaries", true], ["build", true], ["behaviour", true]]);
   assert.match(checks[1]!.detail, /-p 'build-it' ok/);
+});
+
+test("checkBranchBoundaries checks surgeon and Test Medic commits per range", async () => {
+  git(dir, "checkout", "-q", "-b", "medic-ok", "main");
+  put(dir, "m/a.src", "6");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "Remove flag f");
+  const surgeonSha = git(dir, "rev-parse", "HEAD").trim();
+  put(dir, "m/a.spec", "6");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "Update tests for removed flag f");
+  git(dir, "checkout", "-q", "-b", "surgeon-test", "main");
+  put(dir, "m/a.src", "7");
+  put(dir, "m/a.spec", "7");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "Remove flag g");
+  git(dir, "checkout", "-q", "main");
+
+  // Whole-branch surgeon check would flag the Test Medic commit; the per-range check does not.
+  assert.equal((await checkBoundaries({ ...base, branch: "medic-ok", role: "surgeon" })).passed, false);
+  const ok = await checkBranchBoundaries({ ...base, branch: "medic-ok" });
+  assert.equal(ok.check.passed, true, ok.check.detail);
+  assert.equal(ok.surgeonRef, surgeonSha);
+  assert.match(ok.check.detail, /testMedic commits/);
+
+  const bad = await checkBranchBoundaries({ ...base, branch: "surgeon-test" });
+  assert.equal(bad.check.passed, false);
+  assert.match(bad.check.detail, /surgeon may not touch test files: m\/a\.spec/);
 });
 
 test("the container image from the adapter reaches the runner", async () => {

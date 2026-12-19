@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runSurgeon } from "../agents/surgeon.ts";
-import { checkBoundaries, runChecks123 } from "../agents/court.ts";
+import { checkBranchBoundaries, runChecks123 } from "../agents/court.ts";
 import type { Check } from "../agents/court.ts";
 import { runTestMedic } from "../agents/testMedic.ts";
 import type { TestMedicResult } from "../agents/testMedic.ts";
@@ -214,7 +214,6 @@ async function main(): Promise<number> {
     adapter,
   });
   let medic: TestMedicResult | undefined;
-  let expected = 3;
   const behaviour = checks.find((c) => c.name === "behaviour");
   if (a.testMedic && behaviour && !behaviour.passed) {
     medic = await runTestMedic({
@@ -226,20 +225,22 @@ async function main(): Promise<number> {
     });
     if (!medic.noChanges) {
       // Surgeon commits: non-test files only. Test Medic commits: test files only.
-      checks = await runChecks123({
-        repoDir,
-        baseRef: "main",
-        branch: surgeonCommit,
-        role: "surgeon",
-        baselineTests: a.baseline,
-        adapter,
-      });
-      const medicBoundary = await checkBoundaries({ repoDir, baseRef: surgeonCommit, branch: "HEAD", role: "testMedic", adapter });
-      checks = [...checks, { ...medicBoundary, detail: `testMedic commits: ${medicBoundary.detail}` }];
-      expected = 4;
+      const bb = await checkBranchBoundaries({ repoDir, baseRef: "main", branch, adapter });
+      checks = [bb.check];
+      if (bb.check.passed) {
+        const rest = await runChecks123({
+          repoDir,
+          baseRef: "main",
+          branch: bb.surgeonRef,
+          role: "surgeon",
+          baselineTests: a.baseline,
+          adapter,
+        });
+        checks = [bb.check, ...rest.slice(1)];
+      }
     }
   }
-  const ok = checks.length === expected && checks.every((c) => c.passed);
+  const ok = checks.length === 3 && checks.every((c) => c.passed);
   console.log(JSON.stringify({
     branch: surgery.branch,
     tirionSessionId: surgery.tirionSessionId,

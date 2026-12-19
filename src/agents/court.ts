@@ -102,8 +102,8 @@ export const isTestFile = (path: string): boolean => goAdapter.isTestFile(path);
 /** Compatibility re-export: the default (Go) adapter's unit mapping. */
 export const touchedPackages = (changed: string[]): string[] => goAdapter.unitsFor(changed);
 
-async function gitLines(repoDir: string, args: string[]): Promise<{ ok: boolean; lines: string[]; output: string }> {
-  const r = await defaultRunner(["git", "-C", repoDir, ...args], { cwd: repoDir, timeoutSec: 60 });
+async function gitLines(repoDir: string, args: string[], runner: Runner = defaultRunner): Promise<{ ok: boolean; lines: string[]; output: string }> {
+  const r = await runner(["git", "-C", repoDir, ...args], { cwd: repoDir, timeoutSec: 60 });
   return {
     ok: r.exitCode === 0,
     lines: r.output.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
@@ -175,6 +175,49 @@ export async function checkBoundaries(o: {
     }
   }
   return { name, passed: true, detail: `${d.files.length} file(s) changed, all allowed for ${o.role}` };
+}
+
+/** Subject prefix of the commit the Test Medic makes ("Update tests for removed flag <flag>"). */
+export const TEST_MEDIC_COMMIT_PREFIX = "Update tests for removed flag";
+
+/**
+ * Boundaries per commit range: the Surgeon role on base...<last commit that is not a Test Medic commit>,
+ * the testMedic role on the Test Medic commits after it. Returns one combined check and the ref the
+ * Surgeon's work ends at (the branch itself when there are no Test Medic commits).
+ */
+export async function checkBranchBoundaries(o: {
+  repoDir: string;
+  baseRef: string;
+  branch: string;
+  adapter?: TargetAdapter;
+  runner?: Runner;
+  generatedPaths?: string[];
+}): Promise<{ check: Check; surgeonRef: string }> {
+  const name = "boundaries" as const;
+  let range: string;
+  try {
+    range = `${safeRef(o.baseRef)}..${safeRef(o.branch)}`;
+  } catch (e) {
+    return { check: { name, passed: false, detail: (e as Error).message }, surgeonRef: o.branch };
+  }
+  const log = await gitLines(o.repoDir, ["log", "--format=%H%x09%s", range, "--"], o.runner);
+  if (!log.ok) return { check: { name, passed: false, detail: `git log failed: ${lastLines(log.output, 5)}` }, surgeonRef: o.branch };
+  // Newest first.
+  const commits = log.lines.map((l) => {
+    const tab = l.indexOf("\t");
+    return { sha: l.slice(0, tab), subject: l.slice(tab + 1) };
+  });
+  const isMedic = (c: { subject: string }) => c.subject.startsWith(TEST_MEDIC_COMMIT_PREFIX);
+  const surgeonRef = commits.some(isMedic) ? (commits.find((c) => !isMedic(c))?.sha ?? o.baseRef) : o.branch;
+  const common = { repoDir: o.repoDir, adapter: o.adapter, generatedPaths: o.generatedPaths };
+  const surgeon = await checkBoundaries({ ...common, baseRef: o.baseRef, branch: surgeonRef, role: "surgeon" });
+  if (surgeonRef === o.branch) return { check: surgeon, surgeonRef };
+  if (!surgeon.passed) return { check: surgeon, surgeonRef };
+  const medic = await checkBoundaries({ ...common, baseRef: surgeonRef, branch: o.branch, role: "testMedic" });
+  return {
+    check: { ...medic, detail: `${surgeon.detail}; testMedic commits: ${medic.detail}` },
+    surgeonRef,
+  };
 }
 
 export async function checkBuild(o: {
