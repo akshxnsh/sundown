@@ -100,15 +100,19 @@ test("build passes on good branch, fails on non-compiling branch", async () => {
   checkout("main");
 });
 
-test("build detail keeps only the last 40 lines", async () => {
+test("build detail keeps the first 25 and last 25 lines", async () => {
   const runner: Runner = async () => ({
     exitCode: 1,
     output: Array.from({ length: 100 }, (_, i) => `line${i}`).join("\n"),
   });
   const c = await checkBuild({ repoDir: dir, runner });
   const lines = c.detail.split("\n");
-  assert.equal(lines.length, 40);
-  assert.equal(lines[39], "line99");
+  assert.equal(lines.length, 51);
+  assert.equal(lines[0], "line0");
+  assert.equal(lines[24], "line24");
+  assert.equal(lines[25], "[... cut ...]");
+  assert.equal(lines[26], "line75");
+  assert.equal(lines[50], "line99");
 });
 
 test("behaviour passes on good branch, fails naming the test on broken branch", async () => {
