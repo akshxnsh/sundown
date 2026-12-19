@@ -1,0 +1,9 @@
+TASK:
+E1b. Make a run last as long as the hackathon needs: `--min-hours H` and `--max-hours H` (decimals allowed, validate with a strict regex, 0.01 to 24; min must not exceed max).
+Behaviour in src/cli/run.ts `work()` (keep `runFlags` as the per-batch worker):
+- Records `started` from the run_start event time (read it from the log on resume, so a resumed process keeps the original clock, never restarts it).
+- After a batch finishes, if --min-hours is set and elapsed < min and --max-hours (if set) is not reached, call env.scout again for another batch, excluding every flag that already has an outcome in this run (done, held or failed) or an open Sundown PR (the Scout already holds flags with an open PR), save the new queue to runs/crew/<id>/queue.json as an append (batch number in each entry, atomic write), log `batch_start` with `{ batch, queued, elapsedSec }`, and work through it. Stop when elapsed >= min and the batch is done, or when the scout returns no queued flags (log `queue_empty` and, if elapsed < min, sleep in 10 minute chunks only if --wait-for-min is passed, otherwise end with outcome "stopped" so a human sees why).
+- --max-hours: before starting each flag, if elapsed >= max, log `time_stop` with the flags left and stop starting flags; a flag in progress is allowed to finish (steps have their own limits).
+- `resume` must reuse the saved queue file and the same clock, skip finished batches, and never re-scout a batch that has a saved queue.
+Defaults unchanged: without these flags the behaviour is exactly today's. All time comes from the injectable env.now / env.sleep.
+Tests (src/cli/run.test.ts): fake scout returning 2 flags per batch with fake clock jumps: min-hours triggers a second batch and not a third; max-hours stops before the next flag; resume mid-batch-2 keeps the clock and does not redo batch 1; exhausted scout ends cleanly; invalid values rejected. Done check: `node --test src/cli/run.test.ts` then `npm test`.
