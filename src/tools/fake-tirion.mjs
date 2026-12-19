@@ -2,7 +2,9 @@
 // FAKE_FAIL_FIRST=1 + FAKE_STATE (file; first non-resume call exits 1 mid-stream),
 // FAKE_OUTCOME_FAIL_FIRST=1 + FAKE_STATE (first non-resume call exits 0 with run_outcome failed),
 // FAKE_SPLIT=1 (text, tool event, then more text: only the last run is the final text).
+// FAKE_DELAY_MS=n (stay busy n ms after `started`, so a test can kill the process), FAKE_EDIT_FILE=name (file in cwd rewritten on completion).
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 
 const args = process.argv.slice(2);
 if (process.env.FAKE_CALLS) appendFileSync(process.env.FAKE_CALLS, JSON.stringify(args) + "\n");
@@ -22,6 +24,9 @@ if (process.env.FAKE_FAIL_FIRST === "1" && firstCall) {
   writeFileSync(process.env.FAKE_STATE, "failed once");
   process.exit(1); // stream dropped: no run_outcome
 }
+
+if (process.env.FAKE_DELAY_MS) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_DELAY_MS)));
+if (process.env.FAKE_EDIT_FILE) writeFileSync(join(process.cwd(), basename(process.env.FAKE_EDIT_FILE)), "flag removed\n");
 
 if (process.env.FAKE_SPLIT === "1") {
   delta("early ");

@@ -3,7 +3,7 @@
 //   node src/cli/run.ts resume --run-id id
 // Never prompts. Prints one JSON line (counts only). Exit code 0 when the run finished (held flags are not failures).
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
@@ -20,6 +20,8 @@ import type { CourtContext, FlagOutcome, StepDeps, StepLog, StepTarget } from ".
 import { createRunLog } from "../log.ts";
 import { runScout } from "../scout/scout.ts";
 import { adapterFor, loadTargets } from "../targets/config.ts";
+import { fakeAdapter } from "../targets/fake.ts";
+import { runTirion } from "../tools/tirion.ts";
 import { createGithub } from "../tools/github.ts";
 import { createSonar } from "../tools/sonar.ts";
 import { GIT_BIN } from "../tools/bins.ts";
@@ -314,7 +316,54 @@ function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
   };
 }
 
+const FAKE_TIRION = join(import.meta.dirname, "..", "tools", "fake-tirion.mjs");
+
+/**
+ * Offline environment (SUNDOWN_FAKE=1): the real Surgeon runs against a fixture repo with the fake adapter and the fake
+ * Tirion; Court and report are plain fakes. SUNDOWN_FAKE_EFFECTS (optional file) gets one JSON line per step effect.
+ */
+export function fakeEnv(o: { runsRoot: string; repoDir: string; effectsFile?: string }): RunEnv {
+  const effect = (step: string, flag: string) => {
+    if (o.effectsFile) appendFileSync(o.effectsFile, JSON.stringify({ step, flag }) + "\n");
+  };
+  const flag = "fake_flag";
+  return {
+    runsRoot: o.runsRoot,
+    scout: async () => {
+      effect("scout", flag);
+      return [{ repo: "fake", flag, decision: "queued", evidence: ["flags.txt:1"], baselineTests: [] }];
+    },
+    makeDeps: () => ({
+      runSurgeon: (a) =>
+        runSurgeon({
+          repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence,
+          adapter: fakeAdapter, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag),
+          runTirion: (t) => runTirion({ ...t, bin: process.execPath, binArgs: [FAKE_TIRION] }),
+        }).then((r) => {
+          effect("surgeon", a.flag);
+          return r;
+        }),
+      runCourtLoop: async (ctx) => {
+        effect("court", ctx.entry.flag);
+        return { outcome: "ready", attempt: 1, checks: [] };
+      },
+      report: async (c) => {
+        effect("report", c.entry.flag);
+        return { flag: c.entry.flag, outcome: c.verdict.outcome, prUrl: null };
+      },
+    }),
+    target: { name: "fake", repoDir: o.repoDir, baseBranch: "main" },
+  };
+}
+
+function fakeFromEnv(): RunEnv {
+  const repo = process.env.SUNDOWN_FAKE_REPO;
+  if (!repo) throw new Error("SUNDOWN_FAKE=1 needs SUNDOWN_FAKE_REPO (a git repo with branch main)");
+  return fakeEnv({ runsRoot: resolve("runs"), repoDir: resolve(repo), ...(process.env.SUNDOWN_FAKE_EFFECTS ? { effectsFile: resolve(process.env.SUNDOWN_FAKE_EFFECTS) } : {}) });
+}
+
 async function main(): Promise<number> {
+  const fake = process.env.SUNDOWN_FAKE === "1";
   const { values, positionals } = parseArgs({
     args: process.argv.slice(2),
     options: {
@@ -335,11 +384,13 @@ async function main(): Promise<number> {
   if (cmd === "start") {
     if (!values.target) throw new Error("missing required --target");
     if (!TARGET_KEY_RE.test(values.target)) throw new Error(`invalid --target ${JSON.stringify(values.target)}`);
-    const targets = loadTargets(targetsFile);
-    if (!Object.hasOwn(targets, values.target)) throw new Error(`unknown target ${JSON.stringify(values.target)}; known: ${Object.keys(targets).join(", ")}`);
+    if (!fake) {
+      const targets = loadTargets(targetsFile);
+      if (!Object.hasOwn(targets, values.target)) throw new Error(`unknown target ${JSON.stringify(values.target)}; known: ${Object.keys(targets).join(", ")}`);
+    }
     if (values.flags !== undefined && !/^[1-9]\d{0,5}$/.test(values.flags)) throw new Error("invalid --flags");
     if (values.budget !== undefined && !/^\d+(\.\d+)?$/.test(values.budget)) throw new Error("invalid --budget");
-    counts = await startRun(cliEnv(values.target, targetsFile), {
+    counts = await startRun(fake ? fakeFromEnv() : cliEnv(values.target, targetsFile), {
       targetName: values.target,
       ...(values.flags !== undefined ? { flags: Number(values.flags) } : {}),
       ...(values.budget !== undefined ? { budgetUsd: Number(values.budget) } : {}),
@@ -352,7 +403,7 @@ async function main(): Promise<number> {
     const metaPath = join(resolve("runs"), "crew", runId, "meta.json");
     if (!existsSync(metaPath)) throw new Error(`no run ${runId} to resume`);
     const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { targetName: string };
-    counts = await resumeRun(cliEnv(meta.targetName, targetsFile), { runId });
+    counts = await resumeRun(fake ? fakeFromEnv() : cliEnv(meta.targetName, targetsFile), { runId });
   }
   console.log(JSON.stringify(counts));
   return counts.failed === 0 ? 0 : 1;

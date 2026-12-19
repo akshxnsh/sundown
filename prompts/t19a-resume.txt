@@ -1,0 +1,1 @@
+﻿Continue: finish scripts/plug-test.mjs and the run.ts wiring, then run npm test and node scripts/plug-test.mjs until both pass. Reply with test summary, whether PASS printed, and changed files only.
