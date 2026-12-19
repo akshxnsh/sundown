@@ -2,7 +2,7 @@
 // nested maps by 2-space indentation, `- item` lists, quoted and plain scalars, `#` comments.
 import { readFileSync } from "node:fs";
 import type { TargetAdapter } from "./adapter.ts";
-import { resolveInside, safeRef } from "../validate.ts";
+import { resolveInside, safeFlagName, safeRef } from "../validate.ts";
 import { trimEndChars } from "../text.ts";
 import { createGoAdapter } from "./go.ts";
 import { adapterNames, getAdapter } from "./index.ts";
@@ -14,6 +14,25 @@ export interface FlagDiscovery {
   /** Free text: where a flag's age comes from. */
   ageSource: string;
 }
+
+/** How a target's pull requests are titled, branched and labelled. */
+export interface PrConfig {
+  /** Title template; placeholders {flag} and {area}. */
+  titleTemplate: string;
+  area: string;
+  /** Branch name prefix, ends with "/". */
+  branchPrefix: string;
+  /** Extra labels. */
+  labels: string[];
+  bodyFooter?: string;
+}
+
+export const DEFAULT_PR: PrConfig = {
+  titleTemplate: "Remove feature flag {flag}",
+  area: "Feature toggles",
+  branchPrefix: "sundown/",
+  labels: [],
+};
 
 export interface TargetConfig {
   repo: string;
@@ -35,6 +54,8 @@ export interface TargetConfig {
   sonarProjectKey?: string;
   /** Branch PRs target and branches start from; default "main". */
   baseBranch: string;
+  /** Pull request conventions, defaulted. */
+  pr: PrConfig;
   /** Repo-relative directory commands run in (e.g. a Go module subdir); "" = repo root. */
   workDir?: string;
   /** Run in workDir before every container command: a shell string, or one argv list. */
@@ -172,7 +193,67 @@ export function parseYamlSubset(text: string, src = "targets"): Dict {
   return root;
 }
 
-const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline", "build", "buildTimeoutSec", "maxReadSiteFiles", "sonarWaitSec", "sonarProjectKey", "baseBranch", "workDir", "setup", "network", "containerEnv"];
+const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline", "build", "buildTimeoutSec", "maxReadSiteFiles", "sonarWaitSec", "sonarProjectKey", "baseBranch", "workDir", "setup", "network", "containerEnv", "pr"];
+const PR_KEYS = ["titleTemplate", "area", "branchPrefix", "labels", "bodyFooter"];
+const TITLE_MAX = 200;
+const AREA_MAX = 60;
+const PREFIX_MAX = 40;
+const LABEL_MAX = 50;
+const MAX_LABELS = 20;
+const FOOTER_MAX = 2000;
+const PREFIX_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]*(\/[A-Za-z0-9_-]+)*\/$/;
+const MD_LINK_RE = /\]\s*\(|\[[^\]]*\]\s*\[|<?https?:\/\/|<[^>]*>/i;
+
+function oneLine(v: string, where: string, max: number): string {
+  if (/[\0\r\n]/.test(v)) throw new Error(`${where} must be a single line`);
+  if (v.length > max) throw new Error(`${where} is too long (max ${max} characters)`);
+  return v;
+}
+
+function parsePr(raw: Value, where: string): PrConfig {
+  const d = dict(raw, where);
+  noUnknown(d, PR_KEYS, where);
+  const pr: PrConfig = { ...DEFAULT_PR, labels: [] };
+  if (d.titleTemplate !== undefined && d.titleTemplate !== "") {
+    const t = oneLine(str(d.titleTemplate, `${where}.titleTemplate`), `${where}.titleTemplate`, TITLE_MAX);
+    for (const m of t.matchAll(/[{}][^{}]*[{}]?/g)) {
+      if (m[0] !== "{flag}" && m[0] !== "{area}") {
+        throw new Error(`${where}.titleTemplate has an unknown placeholder or stray brace: ${JSON.stringify(m[0])}; allowed: {flag}, {area}`);
+      }
+    }
+    if (MD_LINK_RE.test(t)) throw new Error(`${where}.titleTemplate must not contain links`);
+    pr.titleTemplate = t;
+  }
+  if (d.area !== undefined && d.area !== "") {
+    const a = oneLine(str(d.area, `${where}.area`), `${where}.area`, AREA_MAX);
+    if (MD_LINK_RE.test(a) || /[{}]/.test(a)) throw new Error(`${where}.area must be plain text`);
+    pr.area = a;
+  }
+  if (d.branchPrefix !== undefined && d.branchPrefix !== "") {
+    const p = oneLine(str(d.branchPrefix, `${where}.branchPrefix`), `${where}.branchPrefix`, PREFIX_MAX);
+    if (!PREFIX_RE.test(p)) throw new Error(`${where}.branchPrefix must be safe words ending in "/", got ${JSON.stringify(p)}`);
+    pr.branchPrefix = p;
+  }
+  const labels = strList(d.labels, `${where}.labels`);
+  if (labels.length > MAX_LABELS) throw new Error(`${where}.labels has too many entries (max ${MAX_LABELS})`);
+  pr.labels = labels.map((l, i) => {
+    const s = oneLine(l, `${where}.labels[${i}]`, LABEL_MAX);
+    if (!s.trim() || s.includes(",")) throw new Error(`${where}.labels[${i}] must be non-empty and contain no commas`);
+    return s;
+  });
+  if (d.bodyFooter !== undefined && d.bodyFooter !== "") {
+    const f = str(d.bodyFooter, `${where}.bodyFooter`);
+    if (f.length > FOOTER_MAX || f.includes("\0")) throw new Error(`${where}.bodyFooter is too long or has a NUL (max ${FOOTER_MAX} characters)`);
+    pr.bodyFooter = f;
+  }
+  return pr;
+}
+
+/** Pull request title for a flag from the target's `pr` config. */
+export function renderPrTitle(pr: Pick<PrConfig, "titleTemplate" | "area">, flag: string): string {
+  const f = safeFlagName(flag);
+  return pr.titleTemplate.replace(/\{(flag|area)\}/g, (_m, k: string) => (k === "flag" ? f : pr.area));
+}
 const DISCOVERY_KEYS = ["globs", "onByDefault", "ageSource"];
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 const NETWORK_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
@@ -248,7 +329,9 @@ export function parseTargets(text: string, src = "targets"): Targets {
       regenerate: strList(t.regenerate, `${where} regenerate`),
       generatedPaths: strList(t.generatedPaths, `${where} generatedPaths`),
       baseBranch: "main",
+      pr: { ...DEFAULT_PR, labels: [] },
     };
+    if (t.pr !== undefined && t.pr !== "") cfg.pr = parsePr(t.pr, `${where} pr`);
     if (t.baseBranch !== undefined && t.baseBranch !== "") {
       const b = str(t.baseBranch, `${where} baseBranch`);
       try { cfg.baseBranch = safeRef(b); } catch { throw new Error(`${where} baseBranch is not a safe git ref: ${JSON.stringify(b)}`); }
