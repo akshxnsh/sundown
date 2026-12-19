@@ -1,0 +1,102 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { LogEvent } from "../types.ts";
+import { buildFacts, readLogLines } from "./facts.ts";
+
+type Spec = [agent: LogEvent["agent"], event: string, flag?: string, data?: unknown, costUsd?: number];
+
+const SPECS: Spec[] = [
+  ["scout", "queue_entry", "a", { decision: "queued" }], // 1
+  ["scout", "queue_entry", "b", { decision: "queued" }], // 2
+  ["scout", "queue_entry", "c", { decision: "queued" }], // 3
+  ["scout", "queue_entry", "d", { decision: "queued" }], // 4
+  ["system", "step_start", "a", { step: "surgeon" }], // 5
+  ["surgeon", "tirion_prompt", "a", {}], // 6
+  ["surgeon", "step_done", "a", { tirionSessionId: "s1", linesRemoved: 10, linesAdded: 2, filesChanged: ["x", "y"] }, 0.5], // 7
+  ["court", "send_back", "a", { attempt: 1, failedChecks: ["sonar"], sonarIssueKeys: ["K1"] }], // 8
+  ["surgeon", "tirion_prompt", "a", {}], // 9
+  ["surgeon", "step_done", "a", { tirionSessionId: "s2", linesRemoved: 12, linesAdded: 3, filesChanged: ["x", "y", "z"] }, 0.7], // 10
+  ["court", "pr_opened", "a", { prNumber: 1, prUrl: "https://example.test/pr/1" }], // 11
+  ["court", "court_verdict", "a", { outcome: "ready" }], // 12
+  ["system", "limit_pause", undefined, { waitSec: 60, attempt: 1 }], // 13
+  ["system", "step_start", "b", { step: "surgeon" }], // 14
+  ["surgeon", "step_done", "b", { tirionSessionId: "s3", linesRemoved: 4, linesAdded: 1, filesChanged: ["q"] }], // 15
+  ["system", "flag_held", "b", { step: "court", reason: "build infra down" }], // 16
+  ["system", "limit_pause", undefined, { waitSec: 30, attempt: 2 }], // 17
+  ["system", "step_start", "c", { step: "surgeon" }], // 18
+  ["surgeon", "tirion_prompt", "c", {}], // 19
+  ["system", "step_failed", "c", { step: "surgeon", error: "boom" }], // 20
+  ["system", "resume", undefined, { skipped: ["scout"], resumedAt: "surgeon" }], // 21
+  ...Array.from({ length: 9 }, (): Spec => ["system", "heartbeat"]), // 22..30
+];
+
+const events: LogEvent[] = SPECS.map(([agent, event, flag, data, costUsd], i) => ({
+  ts: new Date(Date.UTC(2026, 0, 1, 0, 0, i * 10)).toISOString(),
+  runId: "r1",
+  agent,
+  event,
+  ...(flag ? { flag } : {}),
+  ...(data !== undefined ? { data } : {}),
+  ...(costUsd !== undefined ? { costUsd } : {}),
+}));
+
+test("fixture has 30 lines", () => assert.equal(events.length, 30));
+
+test("buildFacts computes per-flag and night facts from a 30-line log", () => {
+  const f = buildFacts(events.map((event, i) => ({ event, line: i + 1 })));
+  const a = f.flags.find((x) => x.flag === "a")!;
+  assert.equal(a.outcome, "ready");
+  assert.equal(a.prUrl, "https://example.test/pr/1");
+  assert.equal(a.linesRemoved, 12);
+  assert.equal(a.linesAdded, 3);
+  assert.equal(a.filesChanged, 3);
+  assert.equal(a.retries, 1);
+  assert.deepEqual(a.sendBacks, [{ attempt: 1, checks: ["sonar"], sonarKeys: ["K1"], line: 8 }]);
+  assert.equal(a.costUsd, 1.2);
+  assert.equal(a.durationSec, 70);
+  assert.deepEqual(a.tirionSessionIds, ["s1", "s2"]);
+  assert.equal(a.tirionCalls, 2);
+  assert.ok(a.evidence.some((e) => e.line === 12));
+
+  const b = f.flags.find((x) => x.flag === "b")!;
+  assert.equal(b.outcome, "held");
+  assert.equal(b.holdReason, "build infra down");
+  assert.deepEqual(b.evidence, [{ line: 16 }]);
+
+  const c = f.flags.find((x) => x.flag === "c")!;
+  assert.equal(c.outcome, "failed");
+  assert.equal(c.tirionCalls, 1);
+  assert.deepEqual(c.evidence, [{ line: 20 }]);
+
+  assert.equal(f.flags.length, 3);
+  assert.deepEqual(
+    { ready: f.totals.ready, held: f.totals.held, failed: f.totals.failed, linesRemoved: f.totals.linesRemoved },
+    { ready: 1, held: 1, failed: 1, linesRemoved: 12 },
+  );
+  assert.equal(f.totals.costUsd, 1.2);
+  assert.equal(f.totals.durationSec, 290);
+
+  assert.deepEqual(f.restarts, [
+    { at: events[20]!.ts, skipped: ["scout"], resumedAt: "surgeon", line: 21, evidence: [{ line: 21 }] },
+  ]);
+  assert.deepEqual(f.limitPauses, { count: 2, totalWaitSec: 90, evidence: [{ line: 13 }, { line: 17 }] });
+  assert.deepEqual(f.queueLeft, { flags: ["d"], count: 1, evidence: [{ line: 4 }] });
+});
+
+test("readLogLines keeps 1-based line numbers and skips blank lines", () => {
+  const dir = mkdtempSync(join(tmpdir(), "facts-"));
+  try {
+    const p = join(dir, "log.jsonl");
+    const text = [events[0], events[1]].map((e) => JSON.stringify(e)).join("\n\n") + "\n";
+    writeFileSync(p, text);
+    const got = readLogLines(p);
+    assert.deepEqual(got.map((g) => g.line), [1, 3]);
+    assert.equal(buildFacts(got).queueLeft.evidence[1]!.line, 3);
+    assert.deepEqual(readLogLines(join(dir, "missing.jsonl")), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
