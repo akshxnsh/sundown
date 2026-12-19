@@ -18,6 +18,14 @@ test("builds docker argv with quoted go command", () => {
   );
 });
 
+test("dockerGoCommand mounts the v2 cache volumes and nothing under /root", () => {
+  const argv = dockerGoCommand("golang:1.27", cwd, ["go", "build"]);
+  const mounts = argv.flatMap((a, i) => (argv[i - 1] === "-v" ? [a] : []));
+  assert.ok(mounts.includes("sundown-gocache-v2:/cache/go-build"));
+  assert.ok(mounts.includes("sundown-gomod-v2:/cache/go-mod"));
+  assert.ok(!argv.slice(0, -1).some((a) => a.includes("/root")));
+});
+
 test("dockerCommand adds --network and validates it", () => {
   const argv = dockerCommand({ image: "golang:1.27", network: "container:sundown-pg" }, cwd, ["go", "build"]);
   const i = argv.indexOf("--network");

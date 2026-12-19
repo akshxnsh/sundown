@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeReason } from "./reason.ts";
+import { fallbackReason, writeReason } from "./reason.ts";
 import type { Check } from "./court.ts";
 import type { NewLogEvent } from "../log.ts";
 
@@ -46,9 +46,32 @@ test("empty and overlong model text is rejected", async () => {
   const log = fakeLog();
   const one: Check[] = [{ name: "build", passed: false, detail: "x".repeat(500) }];
   const empty = await writeReason({ flag: "f", checks: one, log, askModel: async () => "  " });
-  assert.equal(empty, `build: ${"x".repeat(300)}`);
+  assert.equal(empty, `build: ${"x".repeat(500)}`);
   const long = await writeReason({ flag: "f", checks: one, log, askModel: async () => "y".repeat(1200) });
   assert.equal(long, empty);
+});
+
+test("long detail keeps both ends within the cap; short is unchanged", () => {
+  const long = `HEAD${"m".repeat(5000)}TAIL`;
+  const r = fallbackReason([{ name: "build", passed: false, detail: long }]);
+  assert.match(r, /HEAD/);
+  assert.match(r, /TAIL/);
+  assert.match(r, /\[\.\.\. cut \.\.\.\]/);
+  assert.ok(r.length <= 2500 + "build: ".length);
+  assert.equal(fallbackReason([{ name: "build", passed: false, detail: "short" }]), "build: short");
+});
+
+test("total cap holds and sonar keys survive", () => {
+  const many: Check[] = Array.from({ length: 5 }, (_, i) => ({ name: "build" as const, passed: false, detail: "z".repeat(4000), sonarIssueKeys: [`K-${i}`] }));
+  const r = fallbackReason(many);
+  for (let i = 0; i < 5; i++) assert.match(r, new RegExp(`K-${i}`));
+  assert.ok(r.length < 6000 + 5 * 80);
+});
+
+test("leftovers keeps every file:line up to 30", () => {
+  const detail = Array.from({ length: 30 }, (_, i) => `pkg/file${i}.go:${i + 1} unused ${"q".repeat(150)}`).join("\n");
+  const r = fallbackReason([{ name: "leftovers", passed: false, detail }]);
+  for (let i = 0; i < 30; i++) assert.ok(r.includes(`pkg/file${i}.go:${i + 1}`), `missing ${i}`);
 });
 
 test("empty checks returns an empty string", async () => {

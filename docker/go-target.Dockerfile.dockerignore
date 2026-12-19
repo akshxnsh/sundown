@@ -1,0 +1,3 @@
+*
+!docker/staticcheck-tools/go.mod
+!docker/staticcheck-tools/go.sum

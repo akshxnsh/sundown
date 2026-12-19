@@ -4,7 +4,35 @@ import type { NewLogEvent } from "../log.ts";
 import { decideVerdict } from "./court.ts";
 import type { Check } from "./court.ts";
 
+/** Which checks a check needs to have passed: if a dependency failed, the check is skipped, never passed. */
+export const CHECK_DEPENDS_ON: Record<string, readonly string[]> = {
+  behaviour: ["build"],
+  leftovers: ["build"],
+};
+
+/** `skipped (build failed)` when a dependency of `name` failed in `results`, else undefined. */
+function skipDetail(name: string, results: Check[]): string | undefined {
+  for (const dep of CHECK_DEPENDS_ON[name] ?? []) {
+    if (results.some((c) => c.name === dep && !c.passed && !c.skipped)) return `skipped (${dep} failed)`;
+  }
+  return undefined;
+}
+
+/** Adds a skipped entry for each listed check that has no result because a dependency failed. */
+function withSkips(results: Check[], names: Check["name"][]): Check[] {
+  const out = [...results];
+  for (const name of names) {
+    if (out.some((c) => c.name === name)) continue;
+    const detail = skipDetail(name, out);
+    if (detail) out.push({ name, passed: false, skipped: true, detail });
+  }
+  return out;
+}
+
 export interface CourtPr { number: number; url: string; headSha: string }
+
+/** Lets the loop start leftovers while behaviour runs: checks123 calls onBuildPassed once the build has passed. */
+export interface Checks123Hooks { onBuildPassed?: () => void; parallel?: boolean }
 
 export interface CourtLoopOpts {
   flag: string;
@@ -13,11 +41,13 @@ export interface CourtLoopOpts {
   /** Runs Test Medic once per flag with the failing check output. */
   testMedic: (failureOutput: string) => Promise<unknown>;
   /** Checks 1 to 3; role says whose changes are being checked. */
-  checks123: (role: "surgeon" | "testMedic") => Promise<Check[]>;
+  checks123: (role: "surgeon" | "testMedic", hooks?: Checks123Hooks) => Promise<Check[]>;
+  /** Heavy checks (behaviour, leftovers) allowed at once; default 2, 1 = fully serial. */
+  courtParallel?: number;
   /** Check 4. */
   leftovers: () => Promise<Check>;
   /** Check 4b: the flag name is gone from the branch. */
-  flagGone: () => Promise<Check>;
+  flagGone: (scope?: "all" | "nonTest") => Promise<Check>;
   /** Opens or reuses the PR; the push guard lives in the github tool. */
   openPr: () => Promise<CourtPr>;
   /** Check 5 on the PR head sha. */
@@ -51,7 +81,7 @@ export interface CourtState {
 
 /** Data for the court_verdict log event: outcome plus why, attempt and failed check names. */
 export function verdictLogData(v: CourtVerdict): Record<string, unknown> {
-  const failed = v.checks.filter((c) => !c.passed);
+  const failed = v.checks.filter((c) => !c.passed && !c.skipped);
   const summary = failed.map((c) => `${c.name}: ${c.detail.slice(0, 200)}`).join("; ");
   const reason = v.reasonForSurgeon?.trim() || summary;
   return { outcome: v.outcome, attempt: v.attempt, failedChecks: failed.map((c) => c.name), ...(reason ? { reason } : {}) };
@@ -63,12 +93,23 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
   const infraWaitMs = o.infraWaitMs ?? 60_000;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = o.now ?? Date.now;
+  /** Passed Sonar gates by head sha; a failed, skipped or infra result is never kept. */
+  const sonarPassed = new Map<string, Check>();
   /** One Sonar wait for one head sha; the promise never rejects. */
   interface SonarRun { pr: CourtPr; startedAt: number; doneAt?: number; promise: Promise<Check> }
   const startSonar = (pr: CourtPr): SonarRun => {
     const run: SonarRun = { pr, startedAt: now(), promise: Promise.resolve({ name: "sonar", passed: false, detail: "" }) };
     run.promise = (async (): Promise<Check> => {
-      try { return await o.sonar(pr); } catch (e) {
+      const known = sonarPassed.get(pr.headSha);
+      if (known) {
+        o.log.write({ agent: "court", event: "check_reused", flag: o.flag, data: { check: "sonar", treeSha: pr.headSha } } as NewLogEvent);
+        return known;
+      }
+      try {
+        const c = await o.sonar(pr);
+        if (c.passed && !c.skipped && !c.infra) sonarPassed.set(pr.headSha, c);
+        return c;
+      } catch (e) {
         // Error name only: the message may carry URLs or tokens.
         return { name: "sonar", passed: false, infra: true, detail: `SonarQube check failed (${e instanceof Error ? e.name : "error"})` };
       }
@@ -120,40 +161,63 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
     let checks: Check[] = [];
     let localMs = 0;
     let waitedMs = 0;
-    let sonarSkipped = false;
+    // Results of this attempt; an infra retry re-runs only what failed with infra (or never ran).
+    let localRes: Check[] | undefined;
+    let leftoversRes: Check | undefined;
+    let flagRes: { scope: "all" | "nonTest"; check: Check } | undefined;
+    // Leftovers started alongside behaviour; settles to a value or an error, never rejects.
+    const parallel = (o.courtParallel ?? 2) > 1;
+    const early: { p?: Promise<{ v: Check } | { e: unknown }> } = {};
+    const parallelHooks = (): Checks123Hooks | undefined => parallel
+      ? { parallel: true, onBuildPassed: () => { early.p ??= o.leftovers().then((v) => ({ v }), (e: unknown) => ({ e })); } }
+      : undefined;
     for (let infraTry = 0; ; infraTry++) {
     const localStart = now();
-    let local = await o.checks123(skipSurgeon || infraTry > 0 || medicRan ? "testMedic" : "surgeon");
-    const behaviour = () => local.find((c) => c.name === "behaviour" && !c.passed && !c.infra);
-    if (!medicRan && behaviour()) {
-      medicRan = true;
-      const failing = behaviour()!;
-      await o.testMedic(failing.detail);
-      persist(attempt, true, retryReason);
-      await repush();
-      local = await o.checks123("testMedic");
+    if (!localRes || localRes.some((c) => !c.passed && c.infra && !c.skipped)) {
+      // Overlap only on the first pass; an infra retry runs alone.
+      let local = await o.checks123(skipSurgeon || infraTry > 0 || medicRan ? "testMedic" : "surgeon", infraTry === 0 && !leftoversRes ? parallelHooks() : undefined);
+      const behaviour = () => local.find((c) => c.name === "behaviour" && !c.passed && !c.infra && !c.skipped);
+      if (!medicRan && behaviour()) {
+        medicRan = true;
+        const failing = behaviour()!;
+        // Let the overlapped leftovers finish before the tree changes; its result is for the old tree.
+        if (early.p) { await early.p; early.p = undefined; }
+        await o.testMedic(failing.detail);
+        persist(attempt, true, retryReason);
+        await repush();
+        local = await o.checks123("testMedic", parallelHooks());
+        // The tree changed: nothing from before Test Medic's commit counts.
+        leftoversRes = undefined;
+        flagRes = undefined;
+      }
+      localRes = withSkips(local, ["behaviour"]);
+    }
+    const local = localRes;
+    if (early.p) {
+      const r = await early.p;
+      early.p = undefined;
+      if ("e" in r) throw r.e;
+      leftoversRes = r.v;
     }
 
-    if (local.every((c) => c.passed)) {
-      local = [...local, await o.leftovers()];
-      if (local.every((c) => c.passed)) local = [...local, await o.flagGone()];
+    // Dependent checks run unless a check they depend on failed; independent ones always run.
+    const leftSkip = skipDetail("leftovers", local);
+    if (leftSkip) leftoversRes = { name: "leftovers", passed: false, skipped: true, detail: leftSkip };
+    else if (!leftoversRes || leftoversRes.skipped || (!leftoversRes.passed && leftoversRes.infra)) leftoversRes = await o.leftovers();
+    // Full scope only when the rest is green (the final tree); otherwise the cheap non-test look.
+    const scope = local.every((c) => c.passed) ? "all" : "nonTest";
+    if (!flagRes || (!flagRes.check.passed && flagRes.check.infra) || (scope === "all" && flagRes.scope === "nonTest" && flagRes.check.passed)) {
+      flagRes = { scope, check: await o.flagGone(scope) };
     }
+    const localAll = [...local, leftoversRes, flagRes.check];
     localMs += now() - localStart;
 
-    // A real build failure sends back at once: tests cannot run, so waiting for Sonar only costs time.
-    // The abandoned Sonar promise never rejects and its result is never used.
-    sonarSkipped = local.some((c) => c.name === "build" && !c.passed && !c.infra);
-    if (sonarSkipped) {
-      ev("sonar_skipped", { attempt, headSha: sonarRun.pr.headSha, reason: "build failed" });
-      checks = local;
-      break;
-    }
-    // Otherwise wait for the Sonar result for the latest head sha, even when a local check failed.
+    // Sonar always runs: it does not depend on build or tests. Wait for the latest head sha.
     const waitStart = now();
     const sonar = await sonarRun.promise;
     waitedMs += now() - waitStart;
     ev("sonar_result", { status: sonar.sonarStatus ?? (sonar.passed ? "OK" : "ERROR"), issueKeys: sonar.sonarIssueKeys ?? [], timedOut: sonar.timedOut ?? false });
-    checks = [...local, sonar];
+    checks = [...localAll, sonar];
 
     const retryable = checks.filter((c) => !c.passed && c.infra && !c.timedOut);
     if (retryable.length && infraTry < maxInfraRetries) {
@@ -167,7 +231,7 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
     }
 
     // Timing evidence: what the parallel order saved against the old sequential one.
-    const sonarMs = sonarSkipped ? 0 : (sonarRun.doneAt ?? now()) - sonarRun.startedAt;
+    const sonarMs = (sonarRun.doneAt ?? now()) - sonarRun.startedAt;
     const wallMs = now() - wallStart;
     const sequentialMs = localMs + sonarMs;
     ev("court_timing", { attempt, localMs, sonarMs, waitedMs, wallMs, sequentialMs, savedMs: Math.max(0, sequentialMs - wallMs) });
@@ -185,7 +249,7 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
         return `SonarQube result unavailable for head ${sha}: ${c.detail}`;
       });
       // Real failures stay visible next to the infra one.
-      const real = checks.filter((c) => !c.passed && !c.infra).map((c) => `Check "${c.name}" failed: ${c.detail}`);
+      const real = checks.filter((c) => !c.passed && !c.infra && !c.skipped).map((c) => `Check "${c.name}" failed: ${c.detail}`);
       o.state?.clear?.();
       return {
         outcome: "held",
@@ -203,7 +267,7 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
       return verdict;
     }
 
-    const failed = checks.filter((c) => !c.passed);
+    const failed = checks.filter((c) => !c.passed && !c.skipped);
     retryReason = await o.reason(checks);
     o.log.write({
       agent: "court",

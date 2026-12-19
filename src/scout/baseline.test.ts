@@ -36,8 +36,8 @@ test("go: passing and failing tests", async () => {
     const seen: string[][] = [];
     const out = "--- PASS: TestA (0.00s)\n--- FAIL: TestB (0.00s)\nFAIL\n";
     const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner: fake({ exitCode: 1, output: out }, seen) });
-    assert.deepEqual(b.units.sort(), ["./internal/a", "./internal/b"]);
-    assert.deepEqual([...b.passing].sort(), ["./internal/a:TestA", "./internal/b:TestA"]);
+    assert.deepEqual(b.units.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), ["./internal/a", "./internal/b"]);
+    assert.deepEqual([...b.passing].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), ["./internal/a:TestA", "./internal/b:TestA"]);
     assert.deepEqual(b.failing, ["TestB"]);
     assert.equal(b.usable, true);
     assert.equal(seen.length, 2);
@@ -124,7 +124,7 @@ test("typescript: canned jest output", async () => {
   try {
     const out = "  ✓ renders (3 ms)\n  ✕ breaks (1 ms)\n";
     const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "src/x.ts", adapter: typescriptAdapter, runner: fake({ exitCode: 1, output: out }) });
-    assert.deepEqual([...b.passing].sort(), b.units.map((u) => `${u}:renders`).sort());
+    assert.deepEqual([...b.passing].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), b.units.map((u) => `${u}:renders`).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
     assert.deepEqual(b.failing, ["breaks"]);
     assert.equal(b.usable, true);
   } finally {
@@ -142,7 +142,7 @@ test("two units run one at a time and entries are <unit>:<name>", async () => {
     };
     const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner });
     assert.equal(seen.length, 2);
-    assert.deepEqual([...b.passing].sort(), ["./internal/a:TestA", "./internal/b:TestB"]);
+    assert.deepEqual([...b.passing].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), ["./internal/a:TestA", "./internal/b:TestB"]);
     assert.equal(b.usable, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });

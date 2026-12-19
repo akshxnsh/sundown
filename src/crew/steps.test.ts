@@ -1,11 +1,11 @@
-import test from "node:test";
+﻿import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Budget, NeedsInputError, StepTimeout, flagSteps, runFlags, withTimeLimit, limitFor } from "./steps.ts";
+import { Budget, NeedsInputError, StepTimeout, flagSteps, isRetryableHold, runFlags, withTimeLimit, limitFor } from "./steps.ts";
 import type { Json } from "./omega.ts";
-import type { StepDeps } from "./steps.ts";
+import type { HoldInfo, StepDeps } from "./steps.ts";
 import type { CourtVerdict, QueueEntry, SurgeryResult } from "../types.ts";
 import type { NewLogEvent } from "../log.ts";
 
@@ -195,4 +195,75 @@ test("the surgeon step returns the whole SurgeryResult and testMedic runs only w
   const out = await runFlags({ target: s.target, entries: [entry("broken"), entry("fine")], log: s.log, deps: d, runsDir: s.runsDir });
   assert.deepEqual(out.map((o) => o.status), ["done", "done"]);
   assert.deepEqual(medic, ["FAIL TestX"]);
+});
+
+// ---- isRetryableHold and the retry pass ----
+const failedCheck = (name: string, infra = false) => ({ name, passed: false, detail: "x", ...(infra ? { infra: true } : {}) }) as CourtVerdict["checks"][number];
+const heldVerdict = (checks: CourtVerdict["checks"], over: Partial<CourtVerdict> = {}): CourtVerdict => ({ outcome: "held", attempt: 1, checks, reasonForSurgeon: "why", ...over });
+
+test("isRetryableHold: infrastructure and limit holds retry, real failures never do", () => {
+  const yes: HoldInfo[] = [
+    { reason: "usage limit did not clear" },
+    { reason: "step surgeon over 900s" },
+    { reason: "step testMedic over 600s" },
+    { reason: "SonarQube result unavailable", verdict: heldVerdict([failedCheck("sonar", true)]) },
+    { reason: "x", verdict: heldVerdict([failedCheck("sonar", true), failedCheck("leftovers", true)]) },
+  ];
+  for (const h of yes) assert.equal(isRetryableHold(h), true, JSON.stringify(h));
+  const no: HoldInfo[] = [
+    { reason: "step court over 2700s" },
+    { reason: "step report over 300s" },
+    { reason: "step asked for human input" },
+    { reason: "flag held" },
+    { reason: "usage limit did not clear", prUrl: "https://example.test/pr/1" },
+    { reason: "missing flag in repo" },
+    { reason: "usage limit did not clear", verdict: heldVerdict([failedCheck("behaviour")]) },
+    { reason: "x", verdict: { outcome: "ready", attempt: 1, checks: [] } },
+    { reason: "x", verdict: { outcome: "retry", attempt: 1, checks: [failedCheck("sonar", true)], reasonForSurgeon: "r" } },
+    { reason: "x", verdict: heldVerdict([failedCheck("sonar", true)], { prUrl: "https://example.test/pr/2" }) },
+  ];
+  for (const h of no) assert.equal(isRetryableHold(h), false, JSON.stringify(h));
+  for (const name of ["behaviour", "boundaries", "build", "leftovers", "flagGone", "testIntegrity", "sonar"]) {
+    assert.equal(isRetryableHold({ reason: "x", verdict: heldVerdict([failedCheck("sonar", true), failedCheck(name)]) }), false, name);
+  }
+});
+
+test("the retry pass runs once, only for retryable holds, and a kill during it does not repeat steps or retry again", async () => {
+  const s = setup();
+  const calls: Record<string, number> = {};
+  let killCourt = true;
+  const d = deps({
+    runSurgeon: async (o) => {
+      calls[o.flag] = (calls[o.flag] ?? 0) + 1;
+      if (o.flag === "slow" && calls[o.flag] === 1) return new Promise<SurgeryResult>(() => undefined);
+      if (o.flag === "stuck") return new Promise<SurgeryResult>(() => undefined);
+      return surgery(o.flag);
+    },
+    runCourtLoop: async (ctx) => {
+      if (ctx.entry.flag === "real") return heldVerdict([failedCheck("behaviour")]);
+      if (ctx.entry.flag === "slow" && killCourt) {
+        killCourt = false;
+        throw new Error("killed");
+      }
+      return ready;
+    },
+  });
+  const run = () => runFlags({ target: s.target, entries: [entry("slow"), entry("real"), entry("fine"), entry("stuck")], log: s.log, deps: d, runsDir: s.runsDir, limitsSec: { surgeon: 0.05 }, retryHeld: true });
+  const first = await run();
+  assert.equal(first[0]!.status, "failed"); // killed inside its retry
+  assert.equal(calls.slow, 2);
+  assert.equal(calls.real, 1);
+  assert.equal(calls.stuck, 2);
+  assert.equal(s.events.filter((e) => e.event === "retry_pass_start").length, 1);
+  const retried = s.events.filter((e) => e.event === "retry_flag").map((e) => [e.flag, (e.data as any).runId, (e.data as any).earlierReason]);
+  assert.deepEqual(retried, [["slow", "run-flag-slow-retry1", "step surgeon over 0.05s"], ["stuck", "run-flag-stuck-retry1", "step surgeon over 0.05s"]]);
+
+  const second = await run(); // resume after the kill
+  assert.deepEqual(second.map((o) => o.status), ["done", "held", "done", "held"]);
+  assert.equal(calls.slow, 2); // surgeon not repeated
+  assert.equal(calls.stuck, 2); // not retried a second time
+  assert.equal(calls.real, 1);
+  assert.deepEqual(second[3]!.earlierReasons, ["step surgeon over 0.05s"]);
+  assert.equal(second[3]!.reason, "step surgeon over 0.05s");
+  assert.ok(!existsSync(join(s.runsDir, "run-flag-slow-retry2")));
 });

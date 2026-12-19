@@ -58,7 +58,7 @@ export function dockerGoCommand(image: string, cwd: string, cmd: string[]): stri
     {
       image,
       env: { GITALY_TESTING_GIT_BINARY: "/usr/bin/git" },
-      volumes: ["sundown-gomod:/go/pkg/mod", "sundown-gocache:/root/.cache/go-build"],
+      volumes: ["sundown-gomod-v2:/cache/go-mod", "sundown-gocache-v2:/cache/go-build"],
     },
     cwd,
     cmd,

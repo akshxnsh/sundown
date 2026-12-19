@@ -48,6 +48,8 @@ export interface TargetConfig {
   buildTimeoutSec?: number;
   /** Scout holds flags read in more files than this; default 12. */
   maxReadSiteFiles?: number;
+  /** Heavy Court checks (behaviour tests, leftovers) that may run at once, 1 to 4; default 2, 1 = fully serial. */
+  courtParallel?: number;
   /** Seconds Court waits for the SonarQube gate; default 600. */
   sonarWaitSec?: number;
   /** SonarQube project key; default `<owner>_<repo>` from `repo`. */
@@ -193,7 +195,7 @@ export function parseYamlSubset(text: string, src = "targets"): Dict {
   return root;
 }
 
-const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline", "build", "buildTimeoutSec", "maxReadSiteFiles", "sonarWaitSec", "sonarProjectKey", "baseBranch", "workDir", "setup", "network", "containerEnv", "pr"];
+const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline", "build", "buildTimeoutSec", "maxReadSiteFiles", "courtParallel", "sonarWaitSec", "sonarProjectKey", "baseBranch", "workDir", "setup", "network", "containerEnv", "pr"];
 const PR_KEYS = ["titleTemplate", "area", "branchPrefix", "labels", "bodyFooter"];
 const TITLE_MAX = 200;
 const AREA_MAX = 60;
@@ -384,6 +386,14 @@ export function parseTargets(text: string, src = "targets"): Targets {
         throw new Error(`${where} buildTimeoutSec must be a positive whole number, got ${JSON.stringify(raw)}`);
       }
       cfg.buildTimeoutSec = n;
+    }
+    if (t.courtParallel !== undefined && t.courtParallel !== "") {
+      const raw = str(t.courtParallel, `${where} courtParallel`);
+      const n = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 1 || n > 4) {
+        throw new Error(`${where} courtParallel must be a whole number from 1 to 4, got ${JSON.stringify(raw)}`);
+      }
+      cfg.courtParallel = n;
     }
     if (t.sonarWaitSec !== undefined && t.sonarWaitSec !== "") {
       const raw = str(t.sonarWaitSec, `${where} sonarWaitSec`);

@@ -34,6 +34,17 @@ test("clean branch passes", async () => {
   assert.equal(c.passed, true);
 });
 
+test("scope nonTest ignores test files; the full scope still reports them", async () => {
+  const dir = repo({ "a_test.go": "package a\n\nvar x = \"foo_bar\"\n" });
+  assert.equal((await checkFlagGone({ ...o(dir), scope: "nonTest" })).passed, true);
+  assert.equal((await checkFlagGone({ ...o(dir), scope: "all" })).passed, false);
+  assert.equal((await checkFlagGone(o(dir))).passed, false);
+  const src = repo({ "cfg/reg.go": "package a\n\nvar x = \"foo_bar\"\n" });
+  const c = await checkFlagGone({ ...o(src), scope: "nonTest" });
+  assert.equal(c.passed, false);
+  assert.match(c.detail, /cfg\/reg\.go:3/);
+});
+
 test("leftover registration fails with path:line", async () => {
   const c = await checkFlagGone(o(repo({ "cfg/reg.go": "package a\n\nvar x = \"foo_bar\"\n" })));
   assert.equal(c.passed, false);
@@ -53,6 +64,16 @@ test("whole word: foo_bar_v2 does not trip foo_bar", async () => {
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "-m", "more");
   assert.match((await checkFlagGone(o(dir))).detail, /b\.go:1/);
+});
+
+test("40 references list exactly 30 file:line entries", async () => {
+  const body = Array.from({ length: 40 }, () => "foo_bar").join("\n") + "\n";
+  const c = await checkFlagGone(o(repo({ "cfg/many.go": body })));
+  assert.equal(c.passed, false);
+  assert.equal(c.detail.match(/cfg\/many\.go:\d+/g)?.length, 30);
+  assert.match(c.detail, /cfg\/many\.go:30\b/);
+  assert.doesNotMatch(c.detail, /cfg\/many\.go:31\b/);
+  assert.match(c.detail, /\+10 more/);
 });
 
 test("git failure returns infra", async () => {

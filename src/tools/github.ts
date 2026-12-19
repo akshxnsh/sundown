@@ -26,6 +26,12 @@ export interface PullRequestRef { number: number; url: string; created: boolean 
 export interface PrCheck { name: string; state: string }
 export interface PrStatus { mergeable: string; mergeStateStatus: string }
 
+const SUNDOWN_LABELS = [
+  { name: "sundown", color: "fbca04", description: "Opened by Sundown" },
+  { name: "needs-human-review", color: "d93f0b", description: "A person must review this before merge" },
+  { name: "sundown-held", color: "ededed", description: "Sundown held this flag; see the PR comment" },
+];
+
 export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: { allowedRepos: string[]; baseBranch?: string; warn?: (message: string) => void }) {
   const baseBranch = opts?.baseBranch ?? "main";
   const allowed = new Set(opts?.allowedRepos ?? []);
@@ -112,6 +118,33 @@ export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: {
         }
         throw new Error(`gh pr edit failed (${r.code}): ${r.stderr.trim()}`);
       }
+    },
+
+    /** Creates only the missing Sundown labels (never edits or deletes). Failures are reported, not thrown, except a non-allowlisted repo. */
+    async ensureLabels(o: { repo: string }): Promise<{ created: string[]; failed: { name: string; error: string }[] }> {
+      requireAllowed(o.repo, "create labels");
+      const created: string[] = [];
+      const failed: { name: string; error: string }[] = [];
+      let existing: Set<string>;
+      try {
+        const out = await gh(["label", "list", "--repo", o.repo, "--json", "name", "--limit", "200"]);
+        const parsed = JSON.parse(out || "[]") as { name?: unknown }[];
+        if (!Array.isArray(parsed)) throw new Error("unexpected JSON");
+        existing = new Set(parsed.map((l) => l?.name).filter((n): n is string => typeof n === "string"));
+      } catch (e) {
+        const error = e instanceof Error ? e.message : String(e);
+        return { created, failed: SUNDOWN_LABELS.map((l) => ({ name: l.name, error })) };
+      }
+      for (const l of SUNDOWN_LABELS) {
+        if (existing.has(l.name)) continue;
+        try {
+          await gh(["label", "create", l.name, "--repo", o.repo, "--color", l.color, "--description", l.description]);
+          created.push(l.name);
+        } catch (e) {
+          failed.push({ name: l.name, error: e instanceof Error ? e.message : String(e) });
+        }
+      }
+      return { created, failed };
     },
 
     /** Idempotent: reuse an open PR for `head`, else create one. Never targets anything but main on an allowlisted repo. */

@@ -183,3 +183,33 @@ test("addLabels adds each label, warns on a missing label and fails on other err
   await assert.rejects(gh.addLabels({ repo: "me/fork", number: 3, labels: ["x"] }), /boom/);
   assert.ok(!f.calls.some((c) => c.includes("create")));
 });
+
+test("ensureLabels creates only the missing labels with fixed colors", async () => {
+  const f = fake([
+    () => ({ code: 0, stdout: JSON.stringify([{ name: "sundown" }, { name: "bug" }]) }),
+    () => ({ code: 0, stdout: "" }),
+    () => ({ code: 0, stdout: "" }),
+  ]);
+  const r = await createGithub(f.run, { allowedRepos: ["me/fork"] }).ensureLabels({ repo: "me/fork" });
+  assert.deepEqual(r, { created: ["needs-human-review", "sundown-held"], failed: [] });
+  assert.deepEqual(f.calls[0], ["gh", "label", "list", "--repo", "me/fork", "--json", "name", "--limit", "200"]);
+  assert.deepEqual(f.calls[1], ["gh", "label", "create", "needs-human-review", "--repo", "me/fork", "--color", "d93f0b", "--description", "A person must review this before merge"]);
+  assert.deepEqual(f.calls[2], ["gh", "label", "create", "sundown-held", "--repo", "me/fork", "--color", "ededed", "--description", "Sundown held this flag; see the PR comment"]);
+});
+
+test("ensureLabels reports failures without throwing and refuses other repos", async () => {
+  const f = fake([
+    () => ({ code: 0, stdout: "[]" }),
+    () => ({ code: 0, stdout: "" }),
+    () => ({ code: 1, stdout: "", stderr: "denied" }),
+    () => ({ code: 0, stdout: "" }),
+  ]);
+  const gh = createGithub(f.run, { allowedRepos: ["me/fork"] });
+  const r = await gh.ensureLabels({ repo: "me/fork" });
+  assert.deepEqual(r.created, ["sundown", "sundown-held"]);
+  assert.equal(r.failed.length, 1);
+  assert.equal(r.failed[0]!.name, "needs-human-review");
+  assert.match(r.failed[0]!.error, /denied/);
+  await assert.rejects(gh.ensureLabels({ repo: "x/y" }), /allowlist/);
+  assert.equal(f.calls.length, 4);
+});

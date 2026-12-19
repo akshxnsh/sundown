@@ -1,6 +1,9 @@
 // Run entry:
-//   node src/cli/run.ts start --target <name> [--flags N] [--budget USD] [--run-id id] [--schedule "HH:MM"]
+//   node src/cli/run.ts start --target <name> [--flags N] [--budget USD] [--run-id id] [--schedule "HH:MM"] [--skip-preflight]
 //   node src/cli/run.ts resume --run-id id
+// `start` runs the real preflight first (skipped by SUNDOWN_FAKE=1 or --skip-preflight); on failure it prints
+// {"ok":false,"error":"preflight failed: ..."} and exits 2 before creating any run directory: exit 2 from start means "do not retry".
+// `resume` never runs preflight.
 // Never prompts. Prints one JSON line (counts only). Exit code 0 when the run finished (held flags are not failures).
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -11,6 +14,8 @@ import { runSurgeon } from "../agents/surgeon.ts";
 import { runTestMedic } from "../agents/testMedic.ts";
 import { runCourtLoop, verdictLogData } from "../agents/courtLoop.ts";
 import type { CourtState } from "../agents/courtLoop.ts";
+import { createCheckMemo } from "../agents/checkMemo.ts";
+import { defaultGitRun } from "../tools/git.ts";
 import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, checkTestIntegrity, runChecks123 } from "../agents/court.ts";
 import { writeReason } from "../agents/reason.ts";
 import { defineSundownCrew, handoffLog } from "../crew/crew.ts";
@@ -23,6 +28,8 @@ import { createRunLog } from "../log.ts";
 import { runScout } from "../scout/scout.ts";
 import { adapterFor, DEFAULT_PR, loadTargets, renderPrTitle, sonarProjectKeyFor } from "../targets/config.ts";
 import type { PrConfig } from "../targets/config.ts";
+import { realPreflightDeps, runPreflight } from "./preflight.ts";
+import type { CheckResult } from "./preflight.ts";
 import { fakeAdapter } from "../targets/fake.ts";
 import { runTirion } from "../tools/tirion.ts";
 import { createGithub } from "../tools/github.ts";
@@ -65,6 +72,8 @@ export interface RunEnv {
   now?: () => Date;
   limit?: { sleep?: Sleep; backoffSec?: number[]; maxWaitSec?: number };
   limitsSec?: Record<string, number>;
+  /** Hard cap on total seconds waited on the shared usage-limit wall in one run (default 21600). */
+  maxTotalWaitSec?: number;
 }
 
 export interface StartOpts {
@@ -180,6 +189,8 @@ async function work(env: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<Run
     pacer: env.pacer,
     limit: env.limit,
     limitsSec: env.limitsSec,
+    retryHeld: true,
+    ...(env.maxTotalWaitSec !== undefined ? { maxTotalWaitSec: env.maxTotalWaitSec } : {}),
   });
   const counts = summarize(log, meta.runId, entries, outcomes);
   const { queued, ready, held, send_backs, limit_pauses, tirion_calls } = counts;
@@ -305,7 +316,7 @@ export function resetToSurgeonCommit(repoDir: string, flag: string, surgeonCommi
   run(["reset", "--hard", surgeonCommit]);
 }
 
-export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; pr?: PrConfig; log: StepLog; crewDir?: string; runId?: string }): StepDeps {
+export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; courtParallel?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; pr?: PrConfig; log: StepLog; crewDir?: string; runId?: string }): StepDeps {
   const { repoDir, baseBranch, adapter } = o;
   const pr: PrConfig = o.pr ?? { ...DEFAULT_PR, labels: [] };
   const branchPrefix = pr.branchPrefix;
@@ -321,6 +332,8 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
     warn: (message) => o.log.write({ agent: "nightEditor", event: "label_warning", data: { message } }),
   });
   const sonarProject = o.sonarProjectKey;
+  /** Base-side leftovers findings, kept for the whole run: rounds and flags with the same units share them. */
+  const leftoversBaseCache = new Map<string, Set<string>>();
   const surgeonRun: StepDeps["runSurgeon"] = (a) =>
     runSurgeon({ repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence, lessons: lessonsFor(a.flag, a.log), adapter, branchPrefix, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag) });
   return {
@@ -331,9 +344,11 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
       let surgeonCommit = deriveSurgeonCommit(repoDir, baseBranch, branch);
       const store = courtStateStore(repoDir, flag, branch);
       const countCall = (agent: "surgeon" | "testMedic") => ctx.log.write({ agent, event: "tirion_call", flag });
+      const memo = createCheckMemo({ git: defaultGitRun(repoDir), log: ctx.log, flag });
       return runCourtLoop({
         flag,
         log: ctx.log,
+        ...(o.courtParallel !== undefined ? { courtParallel: o.courtParallel } : {}),
         state: {
           load: () => {
             const s = store.load();
@@ -362,12 +377,12 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
           countCall("testMedic");
           return runTestMedic({ repoDir, flag, failureOutput, adapter, branchPrefix, log: ctx.log });
         },
-        checks123: async () => {
+        checks123: async (role, hooks) => {
           const base = { repoDir, baseRef: baseBranch, baselineTests: ctx.entry.baselineTests, adapter, generatedPaths: o.generatedPaths };
           // Boundaries are checked per commit range (Surgeon vs Test Medic commits), then build and behaviour.
           const bb = await checkBranchBoundaries({ repoDir, baseRef: baseBranch, branch, adapter, generatedPaths: o.generatedPaths });
-          if (!bb.check.passed) return [bb.check];
-          const rest = await runChecks123({ ...base, branch: bb.surgeonRef, role: "surgeon" });
+          // Build and behaviour do not depend on boundaries: run them so one send-back carries every problem.
+          const rest = await runChecks123({ ...base, branch: bb.surgeonRef, role, independent: true, memo, ...(hooks?.onBuildPassed ? { onBuildPassed: hooks.onBuildPassed } : {}), ...(hooks?.parallel ? { contended: true } : {}) });
           const out = [bb.check, ...rest.slice(1)];
           // Test Medic commits exist: they must not weaken tests.
           if (bb.surgeonRef !== branch && out.every((c) => c.passed)) {
@@ -375,8 +390,8 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
           }
           return out;
         },
-        leftovers: () => checkLeftovers({ repoDir, baseRef: baseBranch, branch, adapter }),
-        flagGone: () => checkFlagGone({ repoDir, baseRef: baseBranch, branch, flag, generatedPaths: o.generatedPaths, adapter }),
+        leftovers: () => memo.run("leftovers", { base: baseBranch, branch }, () => checkLeftovers({ repoDir, baseRef: baseBranch, branch, adapter, baseCache: leftoversBaseCache })),
+        flagGone: (scope = "all") => memo.run("flagGone", { flag, scope, generatedPaths: o.generatedPaths ?? null }, () => checkFlagGone({ repoDir, baseRef: baseBranch, branch, flag, generatedPaths: o.generatedPaths, adapter, scope })),
         openPr: async () => {
           await github.pushBranch({ repoDir, repo: o.repo, branch: safeRef(branch), branchPrefix });
           const opened = await github.openPullRequest({
@@ -420,7 +435,7 @@ function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
     makeDeps: (log, m) => {
       if (!targetName) throw new Error("no target");
       const t = targets[targetName]!;
-      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: t.baseBranch, generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, sonarProjectKey: sonarProjectKeyFor(t), adapter: adapterFor(t), pr: t.pr, log, ...(m ? { crewDir: m.crewDir, ...(m.runId !== undefined ? { runId: m.runId } : {}) } : {}) });
+      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: t.baseBranch, generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, courtParallel: t.courtParallel, sonarProjectKey: sonarProjectKeyFor(t), adapter: adapterFor(t), pr: t.pr, log, ...(m ? { crewDir: m.crewDir, ...(m.runId !== undefined ? { runId: m.runId } : {}) } : {}) });
     },
     target: { name: targetName ?? "", repoDir: targetName ? resolve(targets[targetName]!.localDir) : "", baseBranch: targetName ? targets[targetName]!.baseBranch : "main" },
     pacer: new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 30 }),
@@ -486,10 +501,10 @@ function fakeFromEnv(): RunEnv {
   return fakeEnv({ runsRoot: resolve("runs"), repoDir: resolve(repo), ...(process.env.SUNDOWN_FAKE_EFFECTS ? { effectsFile: resolve(process.env.SUNDOWN_FAKE_EFFECTS) } : {}) });
 }
 
-async function main(): Promise<number> {
+export async function main(argv: string[] = process.argv.slice(2), inject: { preflight?: (target: string, targetsFile: string) => Promise<CheckResult[]>; ensureLabels?: (repo: string) => Promise<{ created: string[]; failed: { name: string; error: string }[] }> } = {}): Promise<number> {
   const fake = process.env.SUNDOWN_FAKE === "1";
   const { values, positionals } = parseArgs({
-    args: process.argv.slice(2),
+    args: argv,
     options: {
       target: { type: "string" },
       flags: { type: "string" },
@@ -497,6 +512,7 @@ async function main(): Promise<number> {
       "run-id": { type: "string" },
       schedule: { type: "string" },
       "targets-file": { type: "string" },
+      "skip-preflight": { type: "boolean" },
     },
     allowPositionals: true,
     strict: true,
@@ -514,6 +530,24 @@ async function main(): Promise<number> {
     }
     if (values.flags !== undefined && !/^[1-9]\d{0,5}$/.test(values.flags)) throw new Error("invalid --flags");
     if (values.budget !== undefined && !/^\d+(\.\d+)?$/.test(values.budget)) throw new Error("invalid --budget");
+    if (!fake && !values["skip-preflight"]) {
+      const checks = await (inject.preflight ?? ((t, f) => { const targets = loadTargets(f, workspaceRoot()); return runPreflight(realPreflightDeps(targets), { target: t }); }))(values.target, targetsFile);
+      const bad = checks.filter((c) => !c.ok);
+      if (bad.length > 0) {
+        console.log(JSON.stringify({ ok: false, error: `preflight failed: ${bad.map((c) => `${c.name}: ${c.detail}`).join("; ")}` }));
+        return 2;
+      }
+    }
+    if (!fake) {
+      // Best effort: a labels failure is only a warning.
+      try {
+        const t = loadTargets(targetsFile, workspaceRoot())[values.target]!;
+        const r = await (inject.ensureLabels ?? ((repo) => createGithub(undefined, { allowedRepos: [repo] }).ensureLabels({ repo })))(t.repo);
+        for (const f of r.failed) console.error(`labels_warning: could not create label ${f.name}: ${f.error}`);
+      } catch (e) {
+        console.error(`labels_warning: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     counts = await startRun(fake ? fakeFromEnv() : cliEnv(values.target, targetsFile), {
       targetName: values.target,
       ...(values.flags !== undefined ? { flags: Number(values.flags) } : {}),
