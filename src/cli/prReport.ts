@@ -57,7 +57,7 @@ export async function reportToPullRequest(
   c: { entry: QueueEntry; surgery: SurgeryResult; verdict: CourtVerdict },
 ): Promise<{ updated: boolean }> {
   const { verdict, entry, surgery } = c;
-  const prNumber = verdict.prUrl ? Number(/\/pull\/(\d+)/.exec(verdict.prUrl)?.[1]) : NaN;
+  const prNumber = verdict.prUrl ? Number(/\/pull\/(\d+)/.exec(verdict.prUrl)?.[1]) : Number.NaN;
   if (!Number.isInteger(prNumber) || prNumber < 1) return { updated: false };
   const base = { repo: d.repo, number: prNumber };
 

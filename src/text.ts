@@ -31,11 +31,20 @@ export function stripLogTags(s: string): string {
 
 /** Parse `file:line:col: message`; the file is the shortest prefix followed by `:digits:digits:`. */
 export function parseFileLineCol(s: string): { file: string; line: string; message: string } | null {
-  const tail = /(\d+):(\d+):\s*(.*)$/y;
+  const digitsEnd = (from: number): number => {
+    let e = from;
+    while (e < s.length && s.charCodeAt(e) >= 48 && s.charCodeAt(e) <= 57) e++;
+    return e;
+  };
   for (let i = s.indexOf(":", 1); i > 0; i = s.indexOf(":", i + 1)) {
-    tail.lastIndex = i + 1;
-    const m = tail.exec(s);
-    if (m) return { file: s.slice(0, i), line: m[1]!, message: m[3]! };
+    const lineEnd = digitsEnd(i + 1);
+    if (lineEnd === i + 1 || s[lineEnd] !== ":") continue;
+    const colEnd = digitsEnd(lineEnd + 1);
+    if (colEnd === lineEnd + 1 || s[colEnd] !== ":") continue;
+    let msgStart = colEnd + 1;
+    while (msgStart < s.length && /\s/.test(s[msgStart]!)) msgStart++;
+    if (/[\n\r\u2028\u2029]/.test(s.slice(colEnd + 1))) continue;
+    return { file: s.slice(0, i), line: s.slice(i + 1, lineEnd), message: s.slice(msgStart) };
   }
   return null;
 }

@@ -520,7 +520,20 @@ async function main(): Promise<number> {
     const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { targetName: string };
     counts = await resumeRun(fake ? fakeFromEnv() : cliEnv(meta.targetName, targetsFile), { runId });
   }
-  console.log(JSON.stringify(printableCounts(counts)));
+  const idMatch = RUN_ID_RE.exec(counts.runId);
+  if (!idMatch) throw new Error("invalid run id");
+  const num = (v: number): number => (Number.isFinite(v) ? Number(v) : 0);
+  const queued = num(counts.queued);
+  const ready = num(counts.ready);
+  const held = num(counts.held);
+  const sendBacks = num(counts.send_backs);
+  const limitPauses = num(counts.limit_pauses);
+  const tirionCalls = num(counts.tirion_calls);
+  const failed = num(counts.failed);
+  console.log(
+    `{"runId":${JSON.stringify(idMatch[0])},"queued":${queued},"ready":${ready},"held":${held},"send_backs":${sendBacks},` +
+      `"limit_pauses":${limitPauses},"tirion_calls":${tirionCalls},"failed":${failed}}`,
+  );
   return counts.failed === 0 ? 0 : 1;
 }
 

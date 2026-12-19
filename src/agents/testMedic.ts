@@ -37,7 +37,12 @@ export const MAX_FAILURE_CHARS = 6000;
 export const MAX_SUMMARY_CHARS = 800;
 const MAX_FLAG_LINES_CHARS = 2000;
 
-const ANSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
+const ESC = String.fromCharCode(27);
+const BEL = String.fromCharCode(7);
+const ANSI_RE = new RegExp(
+  `${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|${ESC}[@-Z\\\\-_]`,
+  "g",
+);
 
 /** Strips ANSI codes, keeps the last 6000 chars, and keeps earlier lines that name the flag. */
 export function boundFailureOutput(output: string, flag: string): string {
