@@ -24,6 +24,8 @@ export interface CourtLoopOpts {
   sonar: (pr: CourtPr) => Promise<Check>;
   /** Writes the specific send-back reason. */
   reason: (checks: Check[]) => Promise<string>;
+  /** Called on each send_back with the failed check's name and its first line (Sonar: issue keys only, never code). */
+  onLesson?: (check: string, text: string) => void;
   /** Called once the PR is open. */
   onPr?: (pr: CourtPr) => void;
   log: { write(event: NewLogEvent): unknown };
@@ -124,6 +126,11 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
         sonarIssueKeys: failed.flatMap((c) => c.sonarIssueKeys ?? []),
       },
     });
+    const first = failed[0];
+    if (first) {
+      const text = first.sonarIssueKeys?.length ? `SonarQube issues ${first.sonarIssueKeys.join(", ")}` : (first.detail.split("\n")[0] ?? "");
+      o.onLesson?.(first.name, text);
+    }
     // Sonar issue keys must reach the surgeon even if the reason writer dropped them.
     const missing = failed.flatMap((c) => c.sonarIssueKeys ?? []).filter((k) => !retryReason!.includes(k));
     if (missing.length) retryReason += `\nSonarQube issue keys: ${missing.join(", ")}`;
