@@ -3,7 +3,7 @@
 //   node src/cli/run.ts resume --run-id id
 // Never prompts. Prints one JSON line (counts only). Exit code 0 when the run finished (held flags are not failures).
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
@@ -520,8 +520,8 @@ async function main(): Promise<number> {
     const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { targetName: string };
     counts = await resumeRun(fake ? fakeFromEnv() : cliEnv(meta.targetName, targetsFile), { runId });
   }
-  const idMatch = RUN_ID_RE.exec(counts.runId);
-  if (!idMatch) throw new Error("invalid run id");
+  const foundRunId = readdirSync(join(resolve("runs"), "crew")).find((d) => d === counts.runId);
+  if (foundRunId === undefined) throw new Error("invalid run id");
   const num = (v: number): number => (Number.isFinite(v) ? Number(v) : 0);
   const queued = num(counts.queued);
   const ready = num(counts.ready);
@@ -531,7 +531,7 @@ async function main(): Promise<number> {
   const tirionCalls = num(counts.tirion_calls);
   const failed = num(counts.failed);
   console.log(
-    `{"runId":${JSON.stringify(idMatch[0])},"queued":${queued},"ready":${ready},"held":${held},"send_backs":${sendBacks},` +
+    `{"runId":${JSON.stringify(foundRunId)},"queued":${queued},"ready":${ready},"held":${held},"send_backs":${sendBacks},` +
       `"limit_pauses":${limitPauses},"tirion_calls":${tirionCalls},"failed":${failed}}`,
   );
   return counts.failed === 0 ? 0 : 1;
