@@ -28,6 +28,8 @@ export interface TargetConfig {
   buildTimeoutSec?: number;
   /** Seconds Court waits for the SonarQube gate; default 600. */
   sonarWaitSec?: number;
+  /** SonarQube project key; default `<owner>_<repo>` from `repo`. */
+  sonarProjectKey?: string;
   /** Branch PRs target and branches start from; default "main". */
   baseBranch: string;
   /** Repo-relative directory commands run in (e.g. a Go module subdir); "" = repo root. */
@@ -167,7 +169,7 @@ export function parseYamlSubset(text: string, src = "targets"): Dict {
   return root;
 }
 
-const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline", "build", "buildTimeoutSec", "sonarWaitSec", "baseBranch", "workDir", "setup", "network", "containerEnv"];
+const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline", "build", "buildTimeoutSec", "sonarWaitSec", "sonarProjectKey", "baseBranch", "workDir", "setup", "network", "containerEnv"];
 const DISCOVERY_KEYS = ["globs", "onByDefault", "ageSource"];
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 const NETWORK_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
@@ -297,9 +299,21 @@ export function parseTargets(text: string, src = "targets"): Targets {
       }
       cfg.sonarWaitSec = n;
     }
+    if (t.sonarProjectKey !== undefined && t.sonarProjectKey !== "") {
+      const k = str(t.sonarProjectKey, `${where} sonarProjectKey`);
+      if (!SONAR_KEY_RE.test(k)) throw new Error(`${where} sonarProjectKey has unsafe characters: ${JSON.stringify(k)}`);
+      cfg.sonarProjectKey = k;
+    }
     out[name] = cfg;
   }
   return out;
+}
+
+const SONAR_KEY_RE = /^[A-Za-z0-9_.:-]+$/;
+
+/** SonarQube project key for a target: its `sonarProjectKey`, else `<owner>_<repo>`. Never read from the environment. */
+export function sonarProjectKeyFor(t: Pick<TargetConfig, "repo" | "sonarProjectKey">): string {
+  return t.sonarProjectKey || t.repo.replace("/", "_");
 }
 
 export function loadTargets(path: string): Targets {

@@ -22,7 +22,7 @@ export function createSonar(o: SonarOpts) {
   async function get(path: string): Promise<Response> {
     let res: Response;
     try {
-      res = await doFetch(`${baseUrl}${path}`, { headers: { Authorization: `Bearer ${token}` } });
+      res = await doFetch(`${baseUrl}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     } catch {
       throw new Error(`sonar request failed: GET ${path} (network error)`);
     }

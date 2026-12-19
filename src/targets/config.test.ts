@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { adapterFor, loadTargets, parseTargets, parseYamlSubset } from "./config.ts";
+import { adapterFor, loadTargets, parseTargets, parseYamlSubset, sonarProjectKeyFor } from "./config.ts";
 
 const minimal = (extra = "") => `
 t:
@@ -34,6 +34,17 @@ test("loads the shipped sundown.targets.yml", () => {
   assert.equal(m.flagDiscovery.onByDefault, "SetDefaults sets f.X = true");
   assert.equal(m.flagDiscovery.ageSource, "git log");
   assert.deepEqual(m.flagDiscovery.globs, ["server/public/model/feature_flags.go"]);
+});
+
+test("sonar project key: derived from repo, overridden by sonarProjectKey", () => {
+  const d = parseTargets(minimal())!.t!;
+  assert.equal(d.sonarProjectKey, undefined);
+  assert.equal(sonarProjectKeyFor(d), "o_n");
+  assert.equal(sonarProjectKeyFor({ repo: "akshxnsh/sundown-grafana" }), "akshxnsh_sundown-grafana");
+  const o = parseTargets(minimal("  sonarProjectKey: custom_key"))!.t!;
+  assert.equal(o.sonarProjectKey, "custom_key");
+  assert.equal(sonarProjectKeyFor(o), "custom_key");
+  assert.throws(() => parseTargets(minimal("  sonarProjectKey: 'a b'")), /sonarProjectKey/);
 });
 
 test("parses comments, quotes and plain scalars", () => {

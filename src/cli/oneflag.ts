@@ -14,7 +14,7 @@ import { GIT_BIN } from "../tools/bins.ts";
 import { createRunLog } from "../log.ts";
 import { getAdapter } from "../targets/index.ts";
 import type { TargetAdapter } from "../targets/index.ts";
-import { adapterFor, loadTargets } from "../targets/config.ts";
+import { adapterFor, loadTargets, sonarProjectKeyFor } from "../targets/config.ts";
 
 export const DEFAULT_TARGETS_FILE = "sundown.targets.yml";
 
@@ -43,6 +43,8 @@ export interface OneFlagArgs {
   resolvedAdapter: TargetAdapter;
   /** The target's baseBranch; "main" without --target. */
   baseBranch: string;
+  /** The target's SonarQube project key; unset without --target. */
+  sonarProjectKey?: string;
 }
 
 export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
@@ -144,6 +146,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
   let target: string | undefined;
   let resolvedAdapter: TargetAdapter;
   let baseBranch = "main";
+  let sonarProjectKey: string | undefined;
   if (values.target) {
     const tm = TARGET_KEY_RE.exec(values.target);
     if (!TARGET_KEY_RE.test(values.target) || !tm) throw new Error(`invalid --target ${JSON.stringify(values.target)}`);
@@ -163,6 +166,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
     repo = t.repo;
     resolvedAdapter = adapterFor(t);
     baseBranch = t.baseBranch;
+    sonarProjectKey = sonarProjectKeyFor(t);
   } else {
     if (values.repo === "gitaly") repo = "gitaly";
     else if (values.repo === "mattermost") repo = "mattermost";
@@ -175,6 +179,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
     target,
     resolvedAdapter,
     baseBranch,
+    ...(sonarProjectKey ? { sonarProjectKey } : {}),
     flag,
     flagFile,
     evidence: [evidence],

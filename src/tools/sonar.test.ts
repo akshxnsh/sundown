@@ -21,6 +21,21 @@ test("gate OK maps status and sends bearer token", async () => {
   assert.equal(calls[0]!.init.headers.Authorization, `Bearer ${TOKEN}`);
 });
 
+test("no Authorization header without a token", async () => {
+  const calls: any[] = [];
+  const fetchImpl = (async (_url: string, init: any) => {
+    calls.push(init);
+    return json({ projectStatus: { status: "OK", conditions: [] } });
+  }) as unknown as typeof fetch;
+  const sonar = createSonar({ token: "", projectKey: "proj", fetchImpl });
+  await sonar.getPullRequestGate(5);
+  assert.equal(calls.length, 1);
+  assert.equal("Authorization" in calls[0].headers, false);
+  const withTok = sonarWith(() => json({ projectStatus: { status: "OK", conditions: [] } }));
+  await withTok.sonar.getPullRequestGate(5);
+  assert.equal(withTok.calls[0]!.init.headers.Authorization, `Bearer ${TOKEN}`);
+});
+
 test("gate ERROR maps conditions; issues are mapped", async () => {
   const { sonar } = sonarWith((url) =>
     url.includes("project_status")

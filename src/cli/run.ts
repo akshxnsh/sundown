@@ -19,7 +19,7 @@ import { Budget, runFlags, sessionFilePath } from "../crew/steps.ts";
 import type { CourtContext, FlagOutcome, StepDeps, StepLog, StepTarget } from "../crew/steps.ts";
 import { createRunLog } from "../log.ts";
 import { runScout } from "../scout/scout.ts";
-import { adapterFor, loadTargets } from "../targets/config.ts";
+import { adapterFor, loadTargets, sonarProjectKeyFor } from "../targets/config.ts";
 import { fakeAdapter } from "../targets/fake.ts";
 import { runTirion } from "../tools/tirion.ts";
 import { createGithub } from "../tools/github.ts";
@@ -236,10 +236,10 @@ function head(repoDir: string): string {
   return execFileSync(GIT_BIN, ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8", windowsHide: true }).trim();
 }
 
-export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; adapter: ReturnType<typeof adapterFor>; log: StepLog }): StepDeps {
+export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; log: StepLog }): StepDeps {
   const { repoDir, baseBranch, adapter } = o;
   const github = createGithub(undefined, { allowedRepos: [o.repo], baseBranch });
-  const sonarProject = process.env.SONAR_PROJECT_KEY ?? "";
+  const sonarProject = o.sonarProjectKey;
   const surgeonRun: StepDeps["runSurgeon"] = (a) =>
     runSurgeon({ repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence, adapter, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag) });
   return {
@@ -310,7 +310,7 @@ function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
     makeDeps: (log) => {
       if (!targetName) throw new Error("no target");
       const t = targets[targetName]!;
-      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: t.baseBranch, generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, adapter: adapterFor(t), log });
+      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: t.baseBranch, generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, sonarProjectKey: sonarProjectKeyFor(t), adapter: adapterFor(t), log });
     },
     target: { name: targetName ?? "", repoDir: targetName ? resolve(targets[targetName]!.localDir) : "", baseBranch: targetName ? targets[targetName]!.baseBranch : "main" },
     pacer: new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 30 }),

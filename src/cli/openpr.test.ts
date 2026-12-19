@@ -36,7 +36,7 @@ const argv = [
 
 const pass = (name: Check["name"]): Check => ({ name, passed: true, detail: "ok" });
 
-function setup(checks123: Check[]) {
+function setup(checks123: Check[], keys: string[] = []) {
   const cmds: string[][] = [];
   const calls = { leftovers: 0 };
   const deps: OpenPrDeps = {
@@ -56,12 +56,14 @@ function setup(checks123: Check[]) {
       calls.leftovers++;
       return pass("leftovers");
     },
-    makeSonar: () =>
-      ({
+    makeSonar: (o) => {
+      keys.push(o.projectKey);
+      return ({
         waitForGate: async () => ({ status: "OK", conditions: [] }),
         getPullRequestIssues: async () => [],
         getPullRequestGate: async () => ({ status: "OK", conditions: [] }),
-      }) as Sonar,
+      }) as Sonar;
+    },
     runsRoot: join(root, "runs"),
     now: () => new Date("2026-01-02T03:04:05Z"),
   };
@@ -83,6 +85,18 @@ test("all checks pass: pushes, opens the PR, prints verdict ready", async () => 
   });
   assert.ok(cmds.some((c) => c.includes("push") && c.includes("sundown/my_flag")));
   assert.ok(cmds.some((c) => c.includes("create")));
+});
+
+test("sonar project key comes from the target, not the environment", async () => {
+  process.env.SONAR_PROJECT_KEY = "wrong_env_key";
+  try {
+    const keys: string[] = [];
+    const { deps } = setup([pass("boundaries"), pass("build"), pass("behaviour")], keys);
+    await runOpenPr(argv, deps, () => {});
+    assert.deepEqual(keys, ["akshxnsh_demo"]);
+  } finally {
+    delete process.env.SONAR_PROJECT_KEY;
+  }
 });
 
 test("check 3 fails: prints ok:false, never pushes or opens a PR", async () => {

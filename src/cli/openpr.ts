@@ -114,7 +114,7 @@ export async function runOpenPr(argv: string[], deps: OpenPrDeps, print: (line: 
   log.write({ agent: "court", event: "pr_opened", flag: a.flag, data: { prNumber: pr.number, prUrl: pr.url } });
 
   const organization = process.env.SONAR_ORGANIZATION || "akshxnsh";
-  const projectKey = process.env.SONAR_PROJECT_KEY || `akshxnsh_${repo.split("/")[1]}`;
+  const projectKey = a.sonarProjectKey ?? `akshxnsh_${repo.split("/")[1]}`;
   const sonar = await checkSonar({ sonar: deps.makeSonar({ organization, projectKey }), prNumber: pr.number, headSha });
   const verdict = decideVerdict({ checks: [...checks, sonar], attempt: 1 });
   log.write({ agent: "court", event: "court_verdict", flag: a.flag, data: { outcome: verdict.outcome, sonar: short(sonar) } });
