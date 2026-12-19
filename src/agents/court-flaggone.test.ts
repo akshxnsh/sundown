@@ -55,6 +55,16 @@ test("whole word: foo_bar_v2 does not trip foo_bar", async () => {
   assert.match((await checkFlagGone(o(dir))).detail, /b\.go:1/);
 });
 
+test("40 references list exactly 30 file:line entries", async () => {
+  const body = Array.from({ length: 40 }, () => "foo_bar").join("\n") + "\n";
+  const c = await checkFlagGone(o(repo({ "cfg/many.go": body })));
+  assert.equal(c.passed, false);
+  assert.equal(c.detail.match(/cfg\/many\.go:\d+/g)?.length, 30);
+  assert.match(c.detail, /cfg\/many\.go:30\b/);
+  assert.doesNotMatch(c.detail, /cfg\/many\.go:31\b/);
+  assert.match(c.detail, /\+10 more/);
+});
+
 test("git failure returns infra", async () => {
   const c = await checkFlagGone({ ...o(repo({})), branch: "nope" });
   assert.equal(c.passed, false);
