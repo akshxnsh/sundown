@@ -1,4 +1,10 @@
 {"ts":"2026-01-01T01:00:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"scout","event":"queue_entry","data":{"decision":"queued"}}
+{"ts":"2026-01-01T01:01:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"system","event":"handoff","data":{"from":"scout","to":"surgeon"}}
+{"ts":"2026-01-01T01:02:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"surgeon","event":"tirion_call"}
 {"ts":"2026-01-01T01:05:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"surgeon","event":"step_done","data":{"tirionSessionId":"demo-session","filesChanged":["src/demo.ts"],"linesRemoved":10,"linesAdded":2},"costUsd":0.25}
-{"ts":"2026-01-01T01:12:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"court","event":"court_verdict","data":{"outcome":"ready","attempt":1}}
+{"ts":"2026-01-01T01:06:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"system","event":"handoff","data":{"from":"surgeon","to":"court"}}
+{"ts":"2026-01-01T01:07:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"court","event":"send_back","data":{"attempt":1,"failedChecks":["sonar"],"sonarIssueKeys":["AZdemo001"]}}
+{"ts":"2026-01-01T01:08:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"surgeon","event":"tirion_call"}
+{"ts":"2026-01-01T01:09:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"testMedic","event":"tirion_call"}
+{"ts":"2026-01-01T01:12:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"court","event":"court_verdict","data":{"outcome":"ready","attempt":2}}
 {"ts":"2026-01-01T01:13:00.000Z","runId":"demo-run","flag":"demo-flag","agent":"court","event":"pr_opened","data":{"prUrl":"https://example.invalid/demo/pull/1"}}

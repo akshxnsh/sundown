@@ -49,6 +49,14 @@ test("one timeline segment per flag, plus a restart gap listing skipped steps", 
   assert.doesNotMatch(html, /https?:\/\/(?!example\.test)/); // no external requests
 });
 
+test("dashboard renders the Who did what table and the SonarQube headline", () => {
+  const html = renderDashboard(facts, undefined, { log: lines });
+  assert.match(html, /<h3>Who did what<\/h3>/);
+  assert.match(html, /<table>[\s\S]*<th>flag<\/th>[\s\S]*<\/table>/);
+  assert.match(html, /SonarQube caught 0 issues/);
+  assert.doesNotMatch(html, /<td>---/);
+});
+
 test("flag names are escaped", () => {
   const html = renderDashboard(facts, undefined, { log: lines });
   assert.ok(!html.includes(BAD));

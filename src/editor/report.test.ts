@@ -19,6 +19,10 @@ const facts: NightFacts = {
       durationSec: 3700,
       tirionSessionIds: ["s1"],
       tirionCalls: 2,
+      handoffs: [{ from: "scout", to: "surgeon", line: 6 }, { from: "surgeon", to: "court", line: 7 }],
+      tirionCallsByRole: { surgeon: 2, testMedic: 1 },
+      lessonsUsed: 0,
+      restoredHolds: 0,
       evidence: [{ line: 33 }],
     },
     {
@@ -34,6 +38,10 @@ const facts: NightFacts = {
       durationSec: 0,
       tirionSessionIds: [],
       tirionCalls: 0,
+      handoffs: [],
+      tirionCallsByRole: {},
+      lessonsUsed: 0,
+      restoredHolds: 0,
       evidence: [{ line: 5 }],
     },
   ],
@@ -41,7 +49,17 @@ const facts: NightFacts = {
   restarts: [{ at: "2026-01-01T02:00:00.000Z", skipped: ["scout"], resumedAt: "surgeon", line: 21, evidence: [{ line: 21 }] }],
   limitPauses: { count: 1, totalWaitSec: 90, evidence: [{ line: 13 }] },
   queueLeft: { flags: ["next_flag"], count: 1, evidence: [{ line: 4 }] },
+  sonar: { sendBacksWithKeys: 1, keysFound: ["AZabc123"], keysFixed: ["AZabc123"] },
 };
+test("report has a Who did what table and a SonarQube headline built from facts", () => {
+  const md = renderMarkdown(facts);
+  assert.match(md, /## Who did what/);
+  assert.match(md, /\| flag \| scout \| surgeon \| test medic \| court \| outcome \|/);
+  assert.match(md, /2 Tirion calls/);
+  assert.match(md, /SonarQube caught 1 issue on Sundown's own pull requests; 1 was fixed after Court sent them back/);
+  assert.match(md, /Restart at .*skipped scout/);
+  assert.equal(checkClaims(md, facts).ok, true);
+});
 
 const calm: NightFacts = {
   ...facts,

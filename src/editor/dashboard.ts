@@ -25,6 +25,7 @@ function inline(escaped: string, known: Set<number>): string {
 export function markdownToHtml(markdown: string, known: Set<number>): string {
   const out: string[] = [];
   let inList = false;
+  let inTable = false;
   const closeList = () => {
     if (inList) out.push("</ul>");
     inList = false;
@@ -36,6 +37,20 @@ export function markdownToHtml(markdown: string, known: Set<number>): string {
       continue;
     }
     const h = /^(#{1,3}) (.*)$/.exec(line);
+    if (line.startsWith("|")) {
+      closeList();
+      const cells = line.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      if (cells.every((c) => /^-+$/.test(c))) continue;
+      if (!inTable) out.push("<table>");
+      const tag = inTable ? "td" : "th";
+      inTable = true;
+      out.push(`<tr>${cells.map((c) => `<${tag}>${inline(esc(c), known)}</${tag}>`).join("")}</tr>`);
+      continue;
+    }
+    if (inTable) {
+      out.push("</table>");
+      inTable = false;
+    }
     if (h) {
       closeList();
       out.push(`<h${h[1]!.length + 1}>${inline(esc(h[2]!), known)}</h${h[1]!.length + 1}>`);
@@ -51,6 +66,7 @@ export function markdownToHtml(markdown: string, known: Set<number>): string {
     }
   }
   closeList();
+  if (inTable) out.push("</table>");
   return out.join("\n");
 }
 
@@ -102,6 +118,7 @@ const CSS = `body{font:15px/1.5 system-ui,sans-serif;margin:0 auto;max-width:960
 .seg,.gap{min-width:90px;padding:.4rem .5rem;border-radius:4px;color:#111;text-decoration:none;font-size:.85rem;overflow:hidden}
 .seg.ready{background:#b7e4c7;border:2px solid #2d6a4f}.seg.held{background:#ffe8a3;border:2px dashed #9a6700}.seg.failed{background:#f5b7b1;border:2px double #a40e26}
 .gap{flex:0 0 auto;border:2px dotted #555;background:repeating-linear-gradient(45deg,#eee,#eee 6px,#fff 6px,#fff 12px);text-decoration:none}
+table{border-collapse:collapse;width:100%;font-size:.85rem}td,th{border:1px solid #d0d7de;padding:.25rem .4rem;text-align:left;vertical-align:top}
 .muted{color:#57606a}code{background:#f0f2f4;padding:0 .2em}blockquote{margin:.2rem 0 .2rem 1rem;color:#444}
 .log{font:12px/1.4 ui-monospace,monospace;max-height:24rem;overflow:auto;background:#f6f8fa;padding:.5rem}.ll{white-space:pre-wrap;word-break:break-all}.ll:target{background:#fff3b0}.n{display:inline-block;min-width:3.5em;color:#57606a}`;
 
