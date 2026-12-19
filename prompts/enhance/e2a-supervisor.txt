@@ -1,0 +1,9 @@
+TASK:
+E2a. Supervisor for the unattended night: scripts/night.mjs (plain Node, no dependencies, Windows and Linux).
+`node scripts/night.mjs --target <name> --hours <min-hours> [--max-hours H] [--run-id id] [--max-restarts 20] [-- extra run.ts args]`.
+1) Runs the doctor (src/cli/doctor.ts, function runDoctor) first; on FAIL print the failures and exit 2 without starting anything.
+2) Takes a lock file runs/crew/<id>/night.lock containing pid and start time; a second supervisor for the same run id exits 3 unless the pid in the lock is dead (then it takes over and logs `supervisor_takeover`).
+3) Starts `node src/cli/run.ts start ... --min-hours H` as a child (stdio inherited into runs/<date>/<id>.supervisor.log too). If the child exits non-zero or is killed by something other than the supervisor's own stop request, wait 30 s then run `node src/cli/run.ts resume --run-id <id>`; back off 30 s, 60 s, 120 s, capped at 5 min; give up after --max-restarts with exit 1. Each restart appends a `supervisor_restart` event ({ attempt, exitCode, signal }) to the run's jsonl through src/log.ts createRunLog (so the hash chain stays valid). Exit 0 only when the child printed a final counts line with no failed flags, or when run_end exists in the log.
+4) SIGINT/SIGTERM or a file runs/crew/<id>/STOP asks the child to stop cleanly (kill its process tree, same method as scripts/plug-test.mjs), logs `supervisor_stop`, exits 0. A stop never counts as a crash.
+5) Never change system settings. On Windows print a one-time warning that the PC must not sleep during the run (the user sets Sleep to Never; documented in docs/runbook-night.md).
+Tests (scripts/night.test.mjs, node:test, fake child scripts in a temp dir, fake clock where possible): restart after a crash uses resume, not start; a STOP file ends it without restart; lock prevents a second copy; doctor failure blocks start; max-restarts gives up. Done check: `node --test scripts/night.test.mjs` then `npm test`.
