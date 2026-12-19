@@ -15,6 +15,8 @@ import type { TargetAdapter } from "../targets/adapter.ts";
 import { goAdapter } from "../targets/go.ts";
 import { isGeneratedPath } from "../targets/glob.ts";
 import type { CheckMemo } from "./checkMemo.ts";
+import { defaultGitRun, diffNameOnly } from "../tools/git.ts";
+import type { GitRun } from "../tools/git.ts";
 
 export type Check = CourtVerdict["checks"][number];
 
@@ -257,6 +259,8 @@ export async function checkBehaviour(o: {
   runner?: Runner;
   timeoutSec?: number;
   adapter?: TargetAdapter;
+  /** Another heavy check runs at the same time: a timeout is then reported as infra. */
+  contended?: boolean;
 }): Promise<Check> {
   const name = "behaviour" as const;
   const adapter = o.adapter ?? goAdapter;
@@ -291,6 +295,7 @@ export async function checkBehaviour(o: {
 
   const failures: string[] = [];
   const extra: string[] = [];
+  let timedOut = false;
   for (const run of runs) {
     const r = await runner(run.cmd, adapterRun(adapter, o.repoDir, timeoutSec));
     if (r.exitCode === 0) {
@@ -304,7 +309,7 @@ export async function checkBehaviour(o: {
       continue;
     }
     const fails = adapter.parseTestFailures(r.output);
-    if (r.timedOut) extra.push(`${run.label}: timed out`);
+    if (r.timedOut) { timedOut = true; extra.push(`${run.label}: timed out`); }
     else if (fails.length) failures.push(...fails.map((t) => `${t} (${run.label})`));
     else extra.push(`${run.label}: failed\n${lastLines(r.output, 40)}`);
   }
@@ -312,7 +317,9 @@ export async function checkBehaviour(o: {
   const parts: string[] = [];
   if (failures.length) parts.push(`failing tests: ${[...new Set(failures)].join(", ")}`);
   parts.push(...extra);
-  return { name, passed: false, detail: parts.join("\n") };
+  // A timeout under contention says nothing about the code: infra, never a pass and never the Surgeon's fault.
+  const contention = o.contended === true && timedOut && !failures.length;
+  return { name, passed: false, ...(contention ? { infra: true } : {}), detail: parts.join("\n") };
 }
 
 export interface Checks123Opts {
@@ -330,6 +337,12 @@ export interface Checks123Opts {
   independent?: boolean;
   /** Remembers passed build and behaviour results for an unchanged tree. */
   memo?: CheckMemo;
+  /** Git runner for the carry-forward diff; default runs git in repoDir. */
+  git?: GitRun;
+  /** Called once the build has passed (or been reused), before behaviour starts. */
+  onBuildPassed?: () => void;
+  /** Another heavy check runs at the same time: a behaviour timeout is then infra, not a failure. */
+  contended?: boolean;
 }
 
 /** Runs boundaries, build, behaviour in order; stops at the first failure. */
@@ -343,10 +356,19 @@ export async function runChecks123(o: Checks123Opts): Promise<Check[]> {
   const buildCmd = o.buildCommand ?? adapter.buildCommand();
   const runBuild = () => checkBuild({ repoDir: o.repoDir, command: o.buildCommand, timeoutSec: o.timeoutSec, runner: o.runner, adapter: o.adapter });
   const bu = o.memo
-    ? await o.memo.run("build", buildCmd, runBuild, { carryForward: o.role === "testMedic" && adapter.buildCoversTests === false })
+    ? await o.memo.run("build", buildCmd, runBuild, {
+      // Only when every file Test Medic changed is a test file; an unreadable diff means rebuild.
+      carryForward: o.role === "testMedic" && adapter.buildCoversTests === false
+        ? async (from, to) => {
+          const files = await diffNameOnly(o.git ?? defaultGitRun(o.repoDir), from, to);
+          return files !== undefined && files.every((f) => adapter.isTestFile(f));
+        }
+        : false,
+    })
     : await runBuild();
   checks.push(bu);
   if (!bu.passed) return checks;
+  o.onBuildPassed?.();
 
   const d = await changedFiles(o.repoDir, o.baseRef, o.branch);
   const units = adapter.unitsFor(d.files);
@@ -357,6 +379,7 @@ export async function runChecks123(o: Checks123Opts): Promise<Check[]> {
     runner: o.runner,
     adapter: o.adapter,
     timeoutSec: o.timeoutSec,
+    contended: o.contended,
   });
   checks.push(o.memo ? await o.memo.run("behaviour", { units, baselineTests: o.baselineTests }, runBehaviour) : await runBehaviour());
   return checks;
@@ -385,6 +408,8 @@ export async function checkLeftovers(o: {
   adapter?: TargetAdapter;
   runner?: Runner;
   timeoutSec?: number;
+  /** Base-side findings by (base sha, unit set); shared across rounds and flags so the base worktree runs once per key. */
+  baseCache?: Map<string, Set<string>>;
 }): Promise<Check> {
   const name = "leftovers" as const;
   const adapter = o.adapter ?? goAdapter;
@@ -404,24 +429,36 @@ export async function checkLeftovers(o: {
   const mine = found.filter((f) => changed.has(f.file));
   if (!mine.length) return { name, passed: true, detail: "no leftovers" };
 
-  const base = new Set<string>();
-  let wt: string | undefined;
-  let added = false;
-  try {
-    wt = mkdtempSync(join(tmpdir(), "sundown-base-"));
-    const add = await gitLines(o.repoDir, ["worktree", "add", "--detach", wt, safeRef(o.baseRef)]);
-    if (!add.ok) return infra(`git worktree add failed: ${lastLines(add.output, 5)}`);
-    added = true;
-    const br = await runner(cmd, adapterRun(adapter, wt, timeoutSec));
-    const bf = parseFindings(br.output, wt);
-    if (failedToRun(br, bf)) return infra(`on base: ${br.timedOut ? "timed out" : lastLines(br.output, 10)}`);
-    for (const f of bf) base.add(`${f.file}\u0000${f.message}`);
-  } catch (e) {
-    return infra((e as Error).message);
-  } finally {
-    if (added) await gitLines(o.repoDir, ["worktree", "remove", "--force", wt!]);
-    if (wt) rmSync(wt, { recursive: true, force: true });
-    if (added) await gitLines(o.repoDir, ["worktree", "prune"]);
+  let base = new Set<string>();
+  let cacheKey: string | undefined;
+  if (o.baseCache) {
+    const rp = await gitLines(o.repoDir, ["rev-parse", safeRef(o.baseRef)]);
+    const sha = rp.lines[0] ?? "";
+    if (rp.ok && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) cacheKey = `${sha}\u0000${[...new Set(adapter.unitsFor(d.files))].sort().join("\u0001")}`;
+  }
+  const cached = cacheKey ? o.baseCache!.get(cacheKey) : undefined;
+  if (cached) {
+    base = cached;
+  } else {
+    let wt: string | undefined;
+    let added = false;
+    try {
+      wt = mkdtempSync(join(tmpdir(), "sundown-base-"));
+      const add = await gitLines(o.repoDir, ["worktree", "add", "--detach", wt, safeRef(o.baseRef)]);
+      if (!add.ok) return infra(`git worktree add failed: ${lastLines(add.output, 5)}`);
+      added = true;
+      const br = await runner(cmd, adapterRun(adapter, wt, timeoutSec));
+      const bf = parseFindings(br.output, wt);
+      if (failedToRun(br, bf)) return infra(`on base: ${br.timedOut ? "timed out" : lastLines(br.output, 10)}`);
+      for (const f of bf) base.add(`${f.file}\u0000${f.message}`);
+      if (cacheKey) o.baseCache!.set(cacheKey, base);
+    } catch (e) {
+      return infra((e as Error).message);
+    } finally {
+      if (added) await gitLines(o.repoDir, ["worktree", "remove", "--force", wt!]);
+      if (wt) rmSync(wt, { recursive: true, force: true });
+      if (added) await gitLines(o.repoDir, ["worktree", "prune"]);
+    }
   }
   const fresh = mine.filter((f) => !base.has(`${f.file}\u0000${f.message}`));
   if (!fresh.length) return { name, passed: true, detail: "no new leftovers" };

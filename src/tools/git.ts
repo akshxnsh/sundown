@@ -21,6 +21,14 @@ export async function headTreeSha(run: GitRun): Promise<string | undefined> {
   return r.code === 0 && SHA_RE.test(sha) ? sha : undefined;
 }
 
+/** Files that differ between two tree shas (renames listed as delete + add), or undefined when a sha is invalid or git fails. */
+export async function diffNameOnly(run: GitRun, from: string, to: string): Promise<string[] | undefined> {
+  if (!SHA_RE.test(from) || !SHA_RE.test(to)) return undefined;
+  const r = await run(["diff", "--name-only", "--no-renames", from, to, "--"]);
+  if (r.code !== 0) return undefined;
+  return r.out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+}
+
 /** True when the working tree has uncommitted changes; unknown counts as dirty. */
 export async function isDirty(run: GitRun): Promise<boolean> {
   const r = await run(["status", "--porcelain"]);

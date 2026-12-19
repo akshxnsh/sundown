@@ -36,6 +36,69 @@ function setup(over: Partial<CourtLoopOpts> = {}) {
   return { opts, events, reasons, order, medic: () => medic };
 }
 
+/** checks123 fake that calls the build-passed hook, then runs behaviour; leftovers is tracked for overlap. */
+function overlap(behaviour: Check, leftovers: Check, over: { hooksSeen?: unknown[] } = {}) {
+  let active = 0;
+  const st = { max: 0 };
+  const track = async <T>(fn: () => T): Promise<T> => {
+    active++;
+    st.max = Math.max(st.max, active);
+    try { await wait(15); return fn(); } finally { active--; }
+  };
+  const checks123: CourtLoopOpts["checks123"] = async (_role, hooks) => {
+    over.hooksSeen?.push(hooks);
+    hooks?.onBuildPassed?.();
+    await track(() => 0);
+    return [ok("boundaries"), ok("build"), behaviour];
+  };
+  const leftoversFn = () => track(() => leftovers);
+  return { st, checks123, leftoversFn };
+}
+const behaviourBad: Check = { name: "behaviour", passed: false, detail: "failing tests: TestA" };
+const leftBad: Check = { name: "leftovers", passed: false, detail: "a.go:3 unused helper oldHelper" };
+
+test("behaviour and leftovers overlap by default; courtParallel 1 never overlaps; same Check arrays", async () => {
+  const run = async (courtParallel: number) => {
+    const f = overlap(behaviourBad, leftBad);
+    const s = setup({ checks123: f.checks123, leftovers: f.leftoversFn, courtParallel, maxRetries: 0 });
+    return { v: await runCourtLoop(s.opts), max: f.st.max };
+  };
+  const par = await run(2);
+  const ser = await run(1);
+  assert.equal(par.max, 2);
+  assert.equal(ser.max, 1);
+  assert.deepEqual(par.v.checks, ser.v.checks);
+  assert.deepEqual(par.v.checks.map((c) => c.name), ["boundaries", "build", "behaviour", "leftovers", "flagGone", "sonar"]);
+});
+
+test("both failures reach the Surgeon in one round, behaviour before leftovers", async () => {
+  const f = overlap(behaviourBad, leftBad);
+  const s = setup({ checks123: f.checks123, leftovers: f.leftoversFn, maxRetries: 1 });
+  await runCourtLoop(s.opts);
+  const reason = s.reasons[1]!;
+  assert.ok(reason.includes("TestA") && reason.includes("oldHelper"));
+  assert.ok(reason.indexOf("TestA") < reason.indexOf("oldHelper"));
+  assert.equal(s.medic(), 2, "Test Medic still runs on a behaviour failure");
+});
+
+test("a contention timeout is infra, never a pass, and is retried alone", async () => {
+  const hooksSeen: unknown[] = [];
+  let n = 0;
+  const timeoutBehaviour: Check = { name: "behaviour", passed: false, infra: true, detail: "touched units: timed out" };
+  const f = overlap(timeoutBehaviour, ok("leftovers"), { hooksSeen });
+  const checks123: CourtLoopOpts["checks123"] = async (role, hooks) => {
+    const r = await f.checks123(role, hooks);
+    return ++n === 1 ? r : [ok("boundaries"), ok("build"), ok("behaviour")];
+  };
+  const s = setup({ checks123, leftovers: f.leftoversFn });
+  const v = await runCourtLoop(s.opts);
+  assert.deepEqual(s.events.filter((e) => e.event === "infra_retry").map((e) => e.data.check), ["behaviour"]);
+  assert.equal(v.outcome, "ready");
+  assert.notEqual((hooksSeen[0] as { parallel?: boolean }).parallel, undefined);
+  assert.equal(hooksSeen[1], undefined, "the retry runs without overlap");
+  assert.equal(s.medic(), 0, "infra never triggers Test Medic");
+});
+
 test("checks pass + sonar green -> ready", async () => {
   const s = setup();
   const v = await runCourtLoop(s.opts);

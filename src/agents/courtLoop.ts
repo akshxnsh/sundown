@@ -31,6 +31,9 @@ function withSkips(results: Check[], names: Check["name"][]): Check[] {
 
 export interface CourtPr { number: number; url: string; headSha: string }
 
+/** Lets the loop start leftovers while behaviour runs: checks123 calls onBuildPassed once the build has passed. */
+export interface Checks123Hooks { onBuildPassed?: () => void; parallel?: boolean }
+
 export interface CourtLoopOpts {
   flag: string;
   /** Runs Surgeon; attempt 1 gets no reason, later attempts get the send-back reason. */
@@ -38,7 +41,9 @@ export interface CourtLoopOpts {
   /** Runs Test Medic once per flag with the failing check output. */
   testMedic: (failureOutput: string) => Promise<unknown>;
   /** Checks 1 to 3; role says whose changes are being checked. */
-  checks123: (role: "surgeon" | "testMedic") => Promise<Check[]>;
+  checks123: (role: "surgeon" | "testMedic", hooks?: Checks123Hooks) => Promise<Check[]>;
+  /** Heavy checks (behaviour, leftovers) allowed at once; default 2, 1 = fully serial. */
+  courtParallel?: number;
   /** Check 4. */
   leftovers: () => Promise<Check>;
   /** Check 4b: the flag name is gone from the branch. */
@@ -160,18 +165,27 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
     let localRes: Check[] | undefined;
     let leftoversRes: Check | undefined;
     let flagRes: { scope: "all" | "nonTest"; check: Check } | undefined;
+    // Leftovers started alongside behaviour; settles to a value or an error, never rejects.
+    const parallel = (o.courtParallel ?? 2) > 1;
+    const early: { p?: Promise<{ v: Check } | { e: unknown }> } = {};
+    const parallelHooks = (): Checks123Hooks | undefined => parallel
+      ? { parallel: true, onBuildPassed: () => { early.p ??= o.leftovers().then((v) => ({ v }), (e: unknown) => ({ e })); } }
+      : undefined;
     for (let infraTry = 0; ; infraTry++) {
     const localStart = now();
     if (!localRes || localRes.some((c) => !c.passed && c.infra && !c.skipped)) {
-      let local = await o.checks123(skipSurgeon || infraTry > 0 || medicRan ? "testMedic" : "surgeon");
+      // Overlap only on the first pass; an infra retry runs alone.
+      let local = await o.checks123(skipSurgeon || infraTry > 0 || medicRan ? "testMedic" : "surgeon", infraTry === 0 && !leftoversRes ? parallelHooks() : undefined);
       const behaviour = () => local.find((c) => c.name === "behaviour" && !c.passed && !c.infra && !c.skipped);
       if (!medicRan && behaviour()) {
         medicRan = true;
         const failing = behaviour()!;
+        // Let the overlapped leftovers finish before the tree changes; its result is for the old tree.
+        if (early.p) { await early.p; early.p = undefined; }
         await o.testMedic(failing.detail);
         persist(attempt, true, retryReason);
         await repush();
-        local = await o.checks123("testMedic");
+        local = await o.checks123("testMedic", parallelHooks());
         // The tree changed: nothing from before Test Medic's commit counts.
         leftoversRes = undefined;
         flagRes = undefined;
@@ -179,6 +193,12 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
       localRes = withSkips(local, ["behaviour"]);
     }
     const local = localRes;
+    if (early.p) {
+      const r = await early.p;
+      early.p = undefined;
+      if ("e" in r) throw r.e;
+      leftoversRes = r.v;
+    }
 
     // Dependent checks run unless a check they depend on failed; independent ones always run.
     const leftSkip = skipDetail("leftovers", local);

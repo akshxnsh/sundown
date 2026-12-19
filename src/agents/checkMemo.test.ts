@@ -140,6 +140,27 @@ test("Test Medic commit on TypeScript runs the build runner (tsc includes tests)
   assert.equal(r.buildCalls, 2);
 });
 
+test("Test Medic commit that touches a non-test file re-runs the build, even on Go", async () => {
+  const r = await medicScenario(goAdapter, "a.go", "b.go");
+  assert.equal(r.buildCalls, 2);
+});
+
+test("Test Medic commit with an unreadable diff re-runs the build", async () => {
+  const dir = repoWithMedicCommit("a.go");
+  let builds = 0;
+  const runner: Runner = async (cmd) => { if (cmd.join(" ") === goAdapter.buildCommand().join(" ")) builds++; return { exitCode: 0, output: "ok" }; };
+  const real = defaultGitRun(dir);
+  const memo = createCheckMemo({ git: real, log: { write: () => {} } });
+  const failingDiff: GitRun = async (args) => (args[0] === "diff" ? { code: 128, out: "fatal" } : real(args));
+  const base = { repoDir: dir, baseRef: "main", branch: "feat", baselineTests: [], adapter: goAdapter, runner, independent: true, memo, git: failingDiff };
+  await runChecks123({ ...base, role: "testMedic" });
+  put(dir, "a_test.go", "// t\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "Update tests");
+  await runChecks123({ ...base, role: "testMedic" });
+  assert.equal(builds, 2);
+});
+
 test("a Surgeon commit between rounds forces build to re-run, even on Go", async () => {
   const dir = repoWithMedicCommit("a.go");
   let builds = 0;

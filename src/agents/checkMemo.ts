@@ -11,7 +11,7 @@ export interface CheckMemo {
    * `carryForward` reuses a pass from the tree before the latest change (build after a Test Medic commit on a
    * target whose build does not cover tests).
    */
-  run(name: string, command: unknown, fn: () => Promise<Check>, opts?: { carryForward?: boolean }): Promise<Check>;
+  run(name: string, command: unknown, fn: () => Promise<Check>, opts?: { carryForward?: boolean | ((fromTree: string, toTree: string) => Promise<boolean>) }): Promise<Check>;
 }
 
 export function createCheckMemo(o: { git: GitRun; log: { write(event: NewLogEvent): unknown }; flag?: string }): CheckMemo {
@@ -44,7 +44,13 @@ export function createCheckMemo(o: { git: GitRun; log: { write(event: NewLogEven
       if (hit) { reused(name, tree); return hit; }
       if (opts?.carryForward) {
         const old = [...prev.entries()].find(([k]) => k.endsWith(`:${name}:${cmd}`));
-        if (old) { cur.set(key, old[1]); reused(name, tree); return old[1]; }
+        if (old) {
+          let allowed = true;
+          if (typeof opts.carryForward === "function") {
+            try { allowed = await opts.carryForward(old[0].slice(0, old[0].indexOf(":")), tree); } catch { allowed = false; }
+          }
+          if (allowed) { cur.set(key, old[1]); reused(name, tree); return old[1]; }
+        }
       }
       const result = await fn();
       if (result.passed && !result.skipped && !result.infra) cur.set(key, result);
