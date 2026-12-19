@@ -27,6 +27,8 @@ export interface TargetConfig {
   /** Build check command words; falls back to the adapter's. */
   build?: string[];
   buildTimeoutSec?: number;
+  /** Scout holds flags read in more files than this; default 12. */
+  maxReadSiteFiles?: number;
   /** Seconds Court waits for the SonarQube gate; default 600. */
   sonarWaitSec?: number;
   /** SonarQube project key; default `<owner>_<repo>` from `repo`. */
@@ -170,7 +172,7 @@ export function parseYamlSubset(text: string, src = "targets"): Dict {
   return root;
 }
 
-const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline", "build", "buildTimeoutSec", "sonarWaitSec", "sonarProjectKey", "baseBranch", "workDir", "setup", "network", "containerEnv"];
+const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline", "build", "buildTimeoutSec", "maxReadSiteFiles", "sonarWaitSec", "sonarProjectKey", "baseBranch", "workDir", "setup", "network", "containerEnv"];
 const DISCOVERY_KEYS = ["globs", "onByDefault", "ageSource"];
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 const NETWORK_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
@@ -284,6 +286,14 @@ export function parseTargets(text: string, src = "targets"): Targets {
     if (t.baseline !== undefined) cfg.baseline = str(t.baseline, `${where} baseline`, false);
     const build = strList(t.build, `${where} build`);
     if (build.length) cfg.build = build;
+    if (t.maxReadSiteFiles !== undefined && t.maxReadSiteFiles !== "") {
+      const raw = str(t.maxReadSiteFiles, `${where} maxReadSiteFiles`);
+      const n = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n <= 0) {
+        throw new Error(`${where} maxReadSiteFiles must be a positive whole number, got ${JSON.stringify(raw)}`);
+      }
+      cfg.maxReadSiteFiles = n;
+    }
     if (t.buildTimeoutSec !== undefined && t.buildTimeoutSec !== "") {
       const raw = str(t.buildTimeoutSec, `${where} buildTimeoutSec`);
       const n = Number(raw);

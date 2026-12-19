@@ -47,6 +47,32 @@ test("go: passing and failing tests", async () => {
   }
 });
 
+test("no read site: returns at once, runs no test", async () => {
+  const dir = repo({ "internal/a/a.go": "package a // my_flag\n", "README.md": "my_flag\n" });
+  try {
+    const seen: string[][] = [];
+    const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner: fake({ exitCode: 0, output: "" }, seen) });
+    assert.equal(b.usable, false);
+    assert.equal(b.detail, "no read site in this repo");
+    assert.equal(seen.length, 0);
+    assert.equal(b.blastRadius, b.readSites.length + b.units.length);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("blastRadius is read-site files plus units", async () => {
+  const dir = repo(goFiles);
+  try {
+    const out = "--- PASS: TestA (0.00s)\nPASS\n";
+    const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner: fake({ exitCode: 0, output: out }) });
+    assert.equal(b.blastRadius, b.readSites.length + b.units.length);
+    assert.ok(b.blastRadius! > 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("readSites: registry+generated+csv only is empty; one source file counts", async () => {
   const only = repo({ "reg/registry.go": "package reg // my_flag\n", "proto/x.pb.go": "// my_flag\n", "data/flags.csv": "my_flag\n" });
   const one = repo({ "reg/registry.go": "package reg // my_flag\n", "pkg/use.go": "package pkg // my_flag\n", "docs/a.txt": "my_flag\n" });

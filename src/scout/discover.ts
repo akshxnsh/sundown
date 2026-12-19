@@ -11,6 +11,8 @@ export interface Candidate {
   line: number;
   stage?: string;
   ageDays?: number;
+  /** Owning team from the registry entry (Grafana `Owner:`), when present. */
+  owner?: string;
 }
 
 type Detector = (text: string, file: string) => Candidate[];
@@ -54,7 +56,8 @@ const registryGo: Detector = (text, file) => {
       // Offset in body differs from text once kids are collapsed; locate the name in the original span.
       const span = clean.slice(f.start, t.index);
       const at = f.start + (new RegExp(`\\bName:\\s*"${name[1]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`).exec(span)?.index ?? 0);
-      out.push({ name: name[1]!, file, line: lineOf(text, at), stage: stage[1]! });
+      const owner = /\bOwner:\s*([\w.]+)/.exec(body);
+      out.push({ name: name[1]!, file, line: lineOf(text, at), stage: stage[1]!, ...(owner ? { owner: owner[1]! } : {}) });
     }
   }
   return out.sort((a, b) => a.line - b.line);

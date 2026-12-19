@@ -5,7 +5,7 @@ import { adapterFor } from "../targets/config.ts";
 import type { Targets } from "../targets/config.ts";
 import type { QueueEntry } from "../types.ts";
 import { resolveInside, safeFlagName } from "../validate.ts";
-import { recordBaseline } from "./baseline.ts";
+import { filesMentioning, recordBaseline } from "./baseline.ts";
 import { decideFlag } from "./decide.ts";
 import { discoverFlags } from "./discover.ts";
 import type { Candidate } from "./discover.ts";
@@ -19,6 +19,8 @@ export interface ScoutOptions {
   log: ScoutLog;
   discover?: typeof discoverFlags;
   baseline?: typeof recordBaseline;
+  /** Files mentioning a flag (cheap cost estimate); default is one `git grep -l -F` call. */
+  countFiles?: (repoDir: string, flag: string) => number;
   decide?: typeof decideFlag;
   /** Issue text for a flag, or undefined when none is known. */
   readIssue?: (c: Candidate) => string | undefined | Promise<string | undefined>;
@@ -28,6 +30,7 @@ export interface ScoutOptions {
   now?: Date;
 }
 
+const DEFAULT_MAX_READ_SITE_FILES = 12;
 const ISSUE_LINK_RE = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+/;
 
 export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
@@ -44,11 +47,28 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
   const repoDir = resolve(o.baseDir ?? ".", target.localDir);
   const adapter = adapterFor(target);
 
-  // Oldest first; flags of unknown age go last.
-  const candidates = discover({ repoDir, target, now })
-    .map((c, i) => ({ c, i }))
-    .sort((a, b) => (b.c.ageDays ?? -1) - (a.c.ageDays ?? -1) || a.i - b.i)
-    .map((x) => x.c);
+  const countFiles = o.countFiles ?? ((dir: string, flag: string) => filesMentioning(dir, flag).length);
+  const maxFiles = target.maxReadSiteFiles ?? DEFAULT_MAX_READ_SITE_FILES;
+  const fileCount = new Map<string, number>();
+  // Fewest files first (cheap to finish), then oldest; unknown age goes last.
+  const ranked = discover({ repoDir, target, now })
+    .map((c, i) => {
+      let n = 0; // unusable names are held without any work, so they cost nothing
+      try {
+        n = countFiles(repoDir, safeFlagName(c.name));
+      } catch {
+        // keep 0
+      }
+      fileCount.set(c.name, n);
+      return { c, i, n };
+    })
+    .sort((a, b) => a.n - b.n || (b.c.ageDays ?? -1) - (a.c.ageDays ?? -1) || a.i - b.i);
+  const candidates = ranked.map((x) => x.c);
+  o.log.write({
+    agent: "scout",
+    event: "scout_rank",
+    data: { target: o.targetName, flags: ranked.slice(0, 10).map((x) => ({ flag: x.c.name, files: x.n })) },
+  });
 
   const entries: QueueEntry[] = [];
   let queued = 0;
@@ -56,12 +76,19 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
     if (queued >= limit) break;
     const evidence = [`${c.file}:${c.line}`];
     if (c.ageDays !== undefined) evidence.push(`age ${c.ageDays} days`);
+    if (c.owner !== undefined) evidence.push(`owner ${c.owner}`);
+    const owner = c.owner !== undefined ? { owner: c.owner } : {};
     let entry: QueueEntry;
     try {
       try {
         safeFlagName(c.name);
       } catch {
-        entry = { repo: o.targetName, flag: c.name, decision: "held", evidence, baselineTests: [], holdReason: "flag name not supported (namespaced or unusual)" };
+        entry = { repo: o.targetName, flag: c.name, decision: "held", evidence, baselineTests: [], holdReason: "flag name not supported (namespaced or unusual)", ...owner };
+        throw entry;
+      }
+      const files = fileCount.get(c.name) ?? 0;
+      if (files > maxFiles) {
+        entry = { repo: o.targetName, flag: c.name, decision: "held", evidence, baselineTests: [], holdReason: `too large: ${files} files read this flag (limit ${maxFiles})`, ...owner };
         throw entry;
       }
       let base: Awaited<ReturnType<typeof recordBaseline>>;
@@ -83,6 +110,7 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
         evidence,
         baselineTests: base.passing,
         ...(d.decision === "hold" ? { holdReason: d.reason } : {}),
+        ...owner,
       };
     } catch (e) {
       if (e && typeof e === "object" && "holdReason" in e && "decision" in e) {
@@ -90,7 +118,7 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
       } else {
         const msg = e instanceof Error ? e.message : String(e);
         o.log.write({ agent: "scout", event: "candidate_error", flag: c.name, data: { error: msg } });
-        entry = { repo: o.targetName, flag: c.name, decision: "held", evidence, baselineTests: [], holdReason: msg };
+        entry = { repo: o.targetName, flag: c.name, decision: "held", evidence, baselineTests: [], holdReason: msg, ...owner };
       }
     }
     if (entry.decision === "queued") queued++;
