@@ -109,6 +109,7 @@ The aim is the Best tier: every code change goes through Tirion, and nothing can
 2. Court opens a pull request from `sundown/<flag>` into the fork’s own main. The free SonarQube Cloud plan analyses main and pull requests into main, but not bare branches.
 3. On the fork’s main, the SonarQube quality gate is a required status check, so GitHub keeps the merge button locked until it’s green.
 4. Court reads that pull request’s gate result. Red means back to Surgeon with the SonarQube issue keys and messages, in a new Tirion prompt.
+   **Parallel (2026-12-19):** Court pushes and opens the PR right after Surgeon (and again after Test Medic), starts waiting for the gate for that exact head commit, and runs its local checks (build, tests, leftovers, flag gone) while it waits. Both results are combined: all green is ready; any failure sends back once with every failure in one prompt; past the retry limit is held. The one exception: if the build itself fails, Court sends back at once without waiting for Sonar. A Sonar result for any other commit is never accepted, and a gate that never reports is held with the reason logged. The early PR is a draft: marked ready on a ready verdict, closed with the held reason on a held one.
 5. Every send-back is logged with the issue keys, so it shows up in the report and the video.
 
 **Court’s five checks, in order:**

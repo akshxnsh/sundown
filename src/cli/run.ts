@@ -379,6 +379,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
             repo: o.repo,
             base: baseBranch,
             head: branch,
+            draft: true,
             title: `Remove feature flag ${flag}`,
             body: buildPrBody({
               flag, evidence: ctx.entry.evidence, filesChanged: ctx.surgery.filesChanged, linesRemoved: ctx.surgery.linesRemoved,
@@ -394,7 +395,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
     },
     report: async (c) => {
       await reportToPullRequest(
-        { github, repo: o.repo, repoDir, baseBranch, adapter, events: () => (o.log as Partial<RunLogger>).read?.() ?? [] },
+        { github, repo: o.repo, repoDir, baseBranch, adapter, warn: (message) => o.log.write({ agent: "court", event: "pr_report_warning", data: { message } }), events: () => (o.log as Partial<RunLogger>).read?.() ?? [] },
         { entry: c.entry, surgery: c.surgery, verdict: c.verdict },
       );
       c.log.write({ agent: "nightEditor", event: "report", flag: c.entry.flag, data: { outcome: c.verdict.outcome, prUrl: c.verdict.prUrl ?? null } });

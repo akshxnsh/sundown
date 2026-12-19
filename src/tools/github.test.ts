@@ -32,6 +32,38 @@ test("openPullRequest creates when none exists", async () => {
   assert.equal(f.calls[1]![f.calls[1]!.indexOf("--base") + 1], "main");
 });
 
+test("openPullRequest draft adds --draft on create but not on reuse", async () => {
+  const f = fake([() => ({ code: 0, stdout: "[]" }), () => ({ code: 0, stdout: "https://github.com/me/fork/pull/12\n" })]);
+  await createGithub(f.run, { allowedRepos: ["me/fork"] }).openPullRequest({ ...pr, draft: true });
+  assert.ok(f.calls[1]!.includes("--draft"));
+  const g = fake([() => ({ code: 0, stdout: '[{"number":7,"url":"https://github.com/me/fork/pull/7"}]' })]);
+  await createGithub(g.run, { allowedRepos: ["me/fork"] }).openPullRequest({ ...pr, draft: true });
+  assert.equal(g.calls.length, 1);
+  const h = fake([() => ({ code: 0, stdout: "[]" }), () => ({ code: 0, stdout: "https://github.com/me/fork/pull/12\n" })]);
+  await createGithub(h.run, { allowedRepos: ["me/fork"] }).openPullRequest(pr);
+  assert.ok(!h.calls[1]!.includes("--draft"));
+});
+
+test("markReady succeeds, treats already-ready as success, and fails otherwise", async () => {
+  const f = fake([() => ({ code: 0, stdout: "" }), () => ({ code: 1, stdout: "", stderr: "Pull request #7 is already marked as ready" }), () => ({ code: 1, stdout: "", stderr: "boom" })]);
+  const gh = createGithub(f.run, { allowedRepos: ["me/fork"] });
+  await gh.markReady({ repo: "me/fork", number: 7 });
+  await gh.markReady({ repo: "me/fork", number: 7 });
+  await assert.rejects(gh.markReady({ repo: "me/fork", number: 7 }), /boom/);
+  assert.deepEqual(f.calls[0], ["gh", "pr", "ready", "7", "--repo", "me/fork"]);
+});
+
+test("closePullRequest passes the comment; both refuse non-allowlisted repos; no merge method", async () => {
+  const f = fake([() => ({ code: 0, stdout: "" })]);
+  const gh = createGithub(f.run, { allowedRepos: ["me/fork"] });
+  await gh.closePullRequest({ repo: "me/fork", number: 7, comment: "held: why" });
+  assert.deepEqual(f.calls[0], ["gh", "pr", "close", "7", "--repo", "me/fork", "--comment", "held: why"]);
+  await assert.rejects(gh.closePullRequest({ repo: "up/repo", number: 7, comment: "x" }), /allowlist/);
+  await assert.rejects(gh.markReady({ repo: "up/repo", number: 7 }), /allowlist/);
+  assert.equal(f.calls.length, 1);
+  assert.ok(!Object.keys(gh).some((k) => /merge/i.test(k)));
+});
+
 test("openPullRequest refuses non-main base and non-allowlisted repo without calling gh", async () => {
   const f = fake([]);
   const gh = createGithub(f.run, { allowedRepos: ["me/fork"] });

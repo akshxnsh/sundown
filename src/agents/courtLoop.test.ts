@@ -139,7 +139,7 @@ test("infra failure gives held without retry", async () => {
   const v = await runCourtLoop(s.opts);
   assert.equal(v.outcome, "held");
   assert.equal(v.attempt, 1);
-  assert.equal(v.reasonForSurgeon, "SonarQube result unavailable");
+  assert.match(v.reasonForSurgeon!, /SonarQube timed out or was unavailable for head abc123/);
   assert.equal(v.prUrl, pr.url);
   assert.equal(s.reasons.length, 1);
   assert.equal(s.events.filter((e) => e.event === "send_back").length, 0);
@@ -151,9 +151,9 @@ test("logs push, pr_opened, sonar_wait, sonar_result and holds on sonar timeout 
   });
   const v = await runCourtLoop(s.opts);
   assert.equal(v.outcome, "held");
-  assert.equal(v.reasonForSurgeon, "SonarQube result unavailable");
+  assert.match(v.reasonForSurgeon!, /timed out or was unavailable for head abc123.*no gate result/);
   assert.equal(v.prUrl, pr.url);
-  assert.deepEqual(s.events.map((e) => e.event), ["push", "pr_opened", "sonar_wait", "sonar_result"]);
+  assert.deepEqual(s.events.map((e) => e.event), ["push", "pr_opened", "sonar_wait", "sonar_result", "court_timing", "sonar_timeout"]);
   assert.deepEqual(s.events[1].data, { prNumber: 7, prUrl: pr.url });
   assert.deepEqual(s.events[2].data, { headSha: "abc123" });
   assert.deepEqual(s.events[3].data, { status: "PENDING", issueKeys: [], timedOut: true });
@@ -165,7 +165,7 @@ test("UNAVAILABLE sonar gate is held with the unavailable reason", async () => {
   });
   const v = await runCourtLoop(s.opts);
   assert.equal(v.outcome, "held");
-  assert.equal(v.reasonForSurgeon, "SonarQube result unavailable");
+  assert.match(v.reasonForSurgeon!, /unavailable for head abc123.*gate status UNAVAILABLE/);
   assert.equal(v.prUrl, pr.url);
 });
 
