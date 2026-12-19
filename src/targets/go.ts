@@ -45,6 +45,7 @@ export function createGoAdapter(o: GoAdapterOpts = {}): TargetAdapter {
   return {
     name: "go",
     testFileHint: "`_test.go` file or testdata",
+    buildCoversTests: false,
     get containerImage() {
       return process.env.SUNDOWN_GO_DOCKER || o.containerImage;
     },

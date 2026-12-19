@@ -11,6 +11,8 @@ import { runSurgeon } from "../agents/surgeon.ts";
 import { runTestMedic } from "../agents/testMedic.ts";
 import { runCourtLoop, verdictLogData } from "../agents/courtLoop.ts";
 import type { CourtState } from "../agents/courtLoop.ts";
+import { createCheckMemo } from "../agents/checkMemo.ts";
+import { defaultGitRun } from "../tools/git.ts";
 import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, checkTestIntegrity, runChecks123 } from "../agents/court.ts";
 import { writeReason } from "../agents/reason.ts";
 import { defineSundownCrew, handoffLog } from "../crew/crew.ts";
@@ -331,6 +333,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
       let surgeonCommit = deriveSurgeonCommit(repoDir, baseBranch, branch);
       const store = courtStateStore(repoDir, flag, branch);
       const countCall = (agent: "surgeon" | "testMedic") => ctx.log.write({ agent, event: "tirion_call", flag });
+      const memo = createCheckMemo({ git: defaultGitRun(repoDir), log: ctx.log, flag });
       return runCourtLoop({
         flag,
         log: ctx.log,
@@ -362,12 +365,12 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
           countCall("testMedic");
           return runTestMedic({ repoDir, flag, failureOutput, adapter, log: ctx.log });
         },
-        checks123: async () => {
+        checks123: async (role) => {
           const base = { repoDir, baseRef: baseBranch, baselineTests: ctx.entry.baselineTests, adapter, generatedPaths: o.generatedPaths };
           // Boundaries are checked per commit range (Surgeon vs Test Medic commits), then build and behaviour.
           const bb = await checkBranchBoundaries({ repoDir, baseRef: baseBranch, branch, adapter, generatedPaths: o.generatedPaths });
-          if (!bb.check.passed) return [bb.check];
-          const rest = await runChecks123({ ...base, branch: bb.surgeonRef, role: "surgeon" });
+          // Build and behaviour do not depend on boundaries: run them so one send-back carries every problem.
+          const rest = await runChecks123({ ...base, branch: bb.surgeonRef, role, independent: true, memo });
           const out = [bb.check, ...rest.slice(1)];
           // Test Medic commits exist: they must not weaken tests.
           if (bb.surgeonRef !== branch && out.every((c) => c.passed)) {
@@ -375,8 +378,8 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
           }
           return out;
         },
-        leftovers: () => checkLeftovers({ repoDir, baseRef: baseBranch, branch, adapter }),
-        flagGone: () => checkFlagGone({ repoDir, baseRef: baseBranch, branch, flag, generatedPaths: o.generatedPaths, adapter }),
+        leftovers: () => memo.run("leftovers", { base: baseBranch, branch }, () => checkLeftovers({ repoDir, baseRef: baseBranch, branch, adapter })),
+        flagGone: (scope = "all") => memo.run("flagGone", { flag, scope, generatedPaths: o.generatedPaths ?? null }, () => checkFlagGone({ repoDir, baseRef: baseBranch, branch, flag, generatedPaths: o.generatedPaths, adapter, scope })),
         openPr: async () => {
           await github.pushBranch({ repoDir, repo: o.repo, branch: safeRef(branch) });
           const pr = await github.openPullRequest({

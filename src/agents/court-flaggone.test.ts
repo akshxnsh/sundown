@@ -34,6 +34,17 @@ test("clean branch passes", async () => {
   assert.equal(c.passed, true);
 });
 
+test("scope nonTest ignores test files; the full scope still reports them", async () => {
+  const dir = repo({ "a_test.go": "package a\n\nvar x = \"foo_bar\"\n" });
+  assert.equal((await checkFlagGone({ ...o(dir), scope: "nonTest" })).passed, true);
+  assert.equal((await checkFlagGone({ ...o(dir), scope: "all" })).passed, false);
+  assert.equal((await checkFlagGone(o(dir))).passed, false);
+  const src = repo({ "cfg/reg.go": "package a\n\nvar x = \"foo_bar\"\n" });
+  const c = await checkFlagGone({ ...o(src), scope: "nonTest" });
+  assert.equal(c.passed, false);
+  assert.match(c.detail, /cfg\/reg\.go:3/);
+});
+
 test("leftover registration fails with path:line", async () => {
   const c = await checkFlagGone(o(repo({ "cfg/reg.go": "package a\n\nvar x = \"foo_bar\"\n" })));
   assert.equal(c.passed, false);

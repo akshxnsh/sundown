@@ -54,15 +54,15 @@ test("court loop reports a lesson on send_back: first line, sonar keys only", as
     flag: "f",
     surgeon: async () => undefined,
     testMedic: async () => undefined,
-    checks123: async () => (n++ === 0 ? [bad] : [ok]),
+    checks123: async () => (n++ === 1 ? [bad] : [ok]),
     leftovers: async () => ({ name: "leftovers", passed: true, detail: "" }),
     flagGone: async () => ({ name: "flagGone", passed: true, detail: "" }),
     openPr: async () => ({ number: 1, url: "u", headSha: "s" }),
-    sonar: async () => (seen.length === 1 ? sonar : { name: "sonar", passed: true, detail: "" }),
+    sonar: async () => (seen.length === 0 ? sonar : { name: "sonar", passed: true, detail: "" }),
     reason: async () => "fix it",
     onLesson: (c, t) => seen.push([c, t]),
     log: { write: () => undefined },
   });
-  assert.deepEqual(seen[0], ["build", "compile error in a.go"]);
-  assert.deepEqual(seen[1], ["sonar", "SonarQube issues S1, S2"]);
+  assert.deepEqual(seen[0], ["sonar", "SonarQube issues S1, S2"]);
+  assert.deepEqual(seen[1], ["build", "compile error in a.go"]);
 });

@@ -5,7 +5,7 @@ import type { NewLogEvent } from "../log.ts";
 const DETAIL_MAX = 300;
 const REASON_MAX = 1200;
 
-const failedChecks = (checks: Check[]): Check[] => checks.filter((c) => !c.passed);
+const failedChecks = (checks: Check[]): Check[] => checks.filter((c) => !c.passed && !c.skipped);
 
 /** Deterministic reason: one line per failed check, every sonar issue key verbatim. */
 export function fallbackReason(checks: Check[]): string {

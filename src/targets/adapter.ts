@@ -14,6 +14,8 @@ export interface TargetAdapter {
   buildCommand(): string[];
   /** Build check timeout in seconds (from config); court defaults to 300. */
   buildTimeoutSec?: number;
+  /** True when the build command also compiles test files (tsc does, go build does not). Default true when absent. */
+  buildCoversTests?: boolean;
   /** `units` are packages or test files touched; `names` are baseline test names to run. */
   testCommand(o: { units: string[]; names?: string[]; verbose?: boolean }): string[];
   /** Top-level tests that passed in the test command's output. */

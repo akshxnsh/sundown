@@ -14,6 +14,7 @@ import type { ContainerOpts } from "../tools/godocker.ts";
 import type { TargetAdapter } from "../targets/adapter.ts";
 import { goAdapter } from "../targets/go.ts";
 import { isGeneratedPath } from "../targets/glob.ts";
+import type { CheckMemo } from "./checkMemo.ts";
 
 export type Check = CourtVerdict["checks"][number];
 
@@ -325,6 +326,10 @@ export interface Checks123Opts {
   timeoutSec?: number;
   adapter?: TargetAdapter;
   generatedPaths?: string[];
+  /** Dependency mode: build and behaviour run even when boundaries failed (behaviour still needs a passing build). */
+  independent?: boolean;
+  /** Remembers passed build and behaviour results for an unchanged tree. */
+  memo?: CheckMemo;
 }
 
 /** Runs boundaries, build, behaviour in order; stops at the first failure. */
@@ -332,23 +337,28 @@ export async function runChecks123(o: Checks123Opts): Promise<Check[]> {
   const checks: Check[] = [];
   const b = await checkBoundaries(o);
   checks.push(b);
-  if (!b.passed) return checks;
+  if (!b.passed && !o.independent) return checks;
 
-  const bu = await checkBuild({ repoDir: o.repoDir, command: o.buildCommand, timeoutSec: o.timeoutSec, runner: o.runner, adapter: o.adapter });
+  const adapter = o.adapter ?? goAdapter;
+  const buildCmd = o.buildCommand ?? adapter.buildCommand();
+  const runBuild = () => checkBuild({ repoDir: o.repoDir, command: o.buildCommand, timeoutSec: o.timeoutSec, runner: o.runner, adapter: o.adapter });
+  const bu = o.memo
+    ? await o.memo.run("build", buildCmd, runBuild, { carryForward: o.role === "testMedic" && adapter.buildCoversTests === false })
+    : await runBuild();
   checks.push(bu);
   if (!bu.passed) return checks;
 
   const d = await changedFiles(o.repoDir, o.baseRef, o.branch);
-  checks.push(
-    await checkBehaviour({
-      repoDir: o.repoDir,
-      baselineTests: o.baselineTests,
-      units: (o.adapter ?? goAdapter).unitsFor(d.files),
-      runner: o.runner,
-      adapter: o.adapter,
-      timeoutSec: o.timeoutSec,
-    }),
-  );
+  const units = adapter.unitsFor(d.files);
+  const runBehaviour = () => checkBehaviour({
+    repoDir: o.repoDir,
+    baselineTests: o.baselineTests,
+    units,
+    runner: o.runner,
+    adapter: o.adapter,
+    timeoutSec: o.timeoutSec,
+  });
+  checks.push(o.memo ? await o.memo.run("behaviour", { units, baselineTests: o.baselineTests }, runBehaviour) : await runBehaviour());
   return checks;
 }
 
@@ -431,6 +441,8 @@ export async function checkFlagGone(o: {
   generatedPaths?: string[];
   adapter?: TargetAdapter;
   runner?: Runner;
+  /** "nonTest" ignores files the adapter calls test files (cheap early look); default "all". */
+  scope?: "all" | "nonTest";
 }): Promise<Check> {
   const name = "flagGone" as const;
   const adapter = o.adapter ?? goAdapter;
@@ -455,6 +467,7 @@ export async function checkFlagGone(o: {
     if (!m) continue;
     const file = toPosix(m[1]!);
     if (isGeneratedPath(adapter, file, o.generatedPaths) || isDocsLike(file) || CHANGELOG_RE.test(file)) continue;
+    if (o.scope === "nonTest" && adapter.isTestFile(file)) continue;
     hits.push(`${file}:${m[2]}`);
   }
   if (!hits.length) return { name, passed: true, detail: `no references to ${flag}` };
@@ -600,8 +613,9 @@ export function buildPrBody(o: {
 /** Final verdict: ready if all passed; retry with a concrete reason while attempts remain; else held. */
 export function decideVerdict(o: { checks: Check[]; attempt: number; maxRetries?: number }): CourtVerdict {
   const maxRetries = o.maxRetries ?? 2;
-  const failed = o.checks.filter((c) => !c.passed);
-  if (failed.length === 0) return { outcome: "ready", attempt: o.attempt, checks: o.checks };
+  // Skipped checks are not failures of their own: the check they depend on carries the reason.
+  const failed = o.checks.filter((c) => !c.passed && !c.skipped);
+  if (o.checks.every((c) => c.passed)) return { outcome: "ready", attempt: o.attempt, checks: o.checks };
   if (failed.every((c) => c.infra)) {
     return { outcome: "held", attempt: o.attempt, checks: o.checks, reasonForSurgeon: "SonarQube result unavailable" };
   }
