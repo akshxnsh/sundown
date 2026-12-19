@@ -5,7 +5,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GIT_BIN } from "../tools/bins.ts";
-import { courtStateStore, deriveSurgeonCommit, fakeEnv, resetToSurgeonCommit, startRun } from "./run.ts";
+import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, resetToSurgeonCommit, startRun } from "./run.ts";
+import { existsSync, copyFileSync } from "node:fs";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync(GIT_BIN, ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8", windowsHide: true });
@@ -81,4 +82,29 @@ test("fakeEnv runs the real Surgeon over a fixture repo with the fake Tirion", a
   assert.equal(git(repo, "rev-list", "--count", "main..sundown/fake_flag").trim(), "1");
   const steps = readFileSync(effects, "utf8").trim().split("\n").map((l) => (JSON.parse(l) as { step: string }).step);
   assert.deepEqual(steps, ["scout", "surgeon", "court", "report"]);
+});
+
+test("start exits 2 on a failed preflight and creates no run directory", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sundown-preflight-"));
+  const cwd = process.cwd();
+  const envRoot = process.env.SUNDOWN_WORKSPACE_ROOT;
+  const targetsFile = join(root, "sundown.targets.yml");
+  copyFileSync(join(cwd, "sundown.targets.yml"), targetsFile);
+  const logs: string[] = [];
+  const origLog = console.log;
+  process.env.SUNDOWN_WORKSPACE_ROOT = root;
+  process.chdir(root);
+  console.log = (...a: unknown[]) => { logs.push(a.join(" ")); };
+  try {
+    const code = await main(["start", "--target", "grafana-go", "--run-id", "pf-1"], {
+      preflight: async () => [{ name: "docker", ok: false, detail: "docker is not running" }, { name: "sonar", ok: true, detail: "" }],
+    });
+    assert.equal(code, 2);
+  } finally {
+    console.log = origLog;
+    process.chdir(cwd);
+    if (envRoot === undefined) delete process.env.SUNDOWN_WORKSPACE_ROOT; else process.env.SUNDOWN_WORKSPACE_ROOT = envRoot;
+  }
+  assert.deepEqual(JSON.parse(logs.join("\n")), { ok: false, error: "preflight failed: docker: docker is not running" });
+  assert.equal(existsSync(join(root, "runs", "crew", "pf-1")), false);
 });

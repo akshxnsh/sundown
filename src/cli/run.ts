@@ -1,6 +1,9 @@
 // Run entry:
-//   node src/cli/run.ts start --target <name> [--flags N] [--budget USD] [--run-id id] [--schedule "HH:MM"]
+//   node src/cli/run.ts start --target <name> [--flags N] [--budget USD] [--run-id id] [--schedule "HH:MM"] [--skip-preflight]
 //   node src/cli/run.ts resume --run-id id
+// `start` runs the real preflight first (skipped by SUNDOWN_FAKE=1 or --skip-preflight); on failure it prints
+// {"ok":false,"error":"preflight failed: ..."} and exits 2 before creating any run directory: exit 2 from start means "do not retry".
+// `resume` never runs preflight.
 // Never prompts. Prints one JSON line (counts only). Exit code 0 when the run finished (held flags are not failures).
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -22,6 +25,8 @@ import type { CourtContext, FlagOutcome, StepDeps, StepLog, StepTarget } from ".
 import { createRunLog } from "../log.ts";
 import { runScout } from "../scout/scout.ts";
 import { adapterFor, loadTargets, sonarProjectKeyFor } from "../targets/config.ts";
+import { realPreflightDeps, runPreflight } from "./preflight.ts";
+import type { CheckResult } from "./preflight.ts";
 import { fakeAdapter } from "../targets/fake.ts";
 import { runTirion } from "../tools/tirion.ts";
 import { createGithub } from "../tools/github.ts";
@@ -478,10 +483,10 @@ function fakeFromEnv(): RunEnv {
   return fakeEnv({ runsRoot: resolve("runs"), repoDir: resolve(repo), ...(process.env.SUNDOWN_FAKE_EFFECTS ? { effectsFile: resolve(process.env.SUNDOWN_FAKE_EFFECTS) } : {}) });
 }
 
-async function main(): Promise<number> {
+export async function main(argv: string[] = process.argv.slice(2), inject: { preflight?: (target: string, targetsFile: string) => Promise<CheckResult[]> } = {}): Promise<number> {
   const fake = process.env.SUNDOWN_FAKE === "1";
   const { values, positionals } = parseArgs({
-    args: process.argv.slice(2),
+    args: argv,
     options: {
       target: { type: "string" },
       flags: { type: "string" },
@@ -489,6 +494,7 @@ async function main(): Promise<number> {
       "run-id": { type: "string" },
       schedule: { type: "string" },
       "targets-file": { type: "string" },
+      "skip-preflight": { type: "boolean" },
     },
     allowPositionals: true,
     strict: true,
@@ -506,6 +512,14 @@ async function main(): Promise<number> {
     }
     if (values.flags !== undefined && !/^[1-9]\d{0,5}$/.test(values.flags)) throw new Error("invalid --flags");
     if (values.budget !== undefined && !/^\d+(\.\d+)?$/.test(values.budget)) throw new Error("invalid --budget");
+    if (!fake && !values["skip-preflight"]) {
+      const checks = await (inject.preflight ?? ((t, f) => { const targets = loadTargets(f, workspaceRoot()); return runPreflight(realPreflightDeps(targets), { target: t }); }))(values.target, targetsFile);
+      const bad = checks.filter((c) => !c.ok);
+      if (bad.length > 0) {
+        console.log(JSON.stringify({ ok: false, error: `preflight failed: ${bad.map((c) => `${c.name}: ${c.detail}`).join("; ")}` }));
+        return 2;
+      }
+    }
     counts = await startRun(fake ? fakeFromEnv() : cliEnv(values.target, targetsFile), {
       targetName: values.target,
       ...(values.flags !== undefined ? { flags: Number(values.flags) } : {}),
