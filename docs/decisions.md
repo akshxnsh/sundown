@@ -131,3 +131,6 @@ Scout registry parser; odd flag names; Go verbose baseline; baseline `unit:name`
 
 ## Cost of a real flag (trial night 12, Grafana Go target, 2026-12-19)
 3 flags in 1h 44m wall time (15:05 to 16:49 UTC, Scout included) and 8 Tirion calls in total: 1 flag ready (onlyStoreActionSets, about 34 min, 2 Tirion calls, no send-backs), 1 held (inlineLogDetailsNoScrolls, Court hit an infra failure while the PC was offline), 1 held (useSessionStorageForRedirection, Go+TS, behaviour check still failing after 2 send-backs). Roughly 4 Tirion calls and 35 minutes per easy flag including retries; no usage-limit pause occurred.
+
+## Trial night 13 (2026-12-19)
+2 flags, 4 Tirion calls, 31 minutes: `inlineLogDetailsNoScrolls` ready (Grafana PR 7, gate OK, no send-backs); `useSessionStorageForRedirection` (Go + TS, login flow) correctly held after the behaviour check kept failing (TestOAuthLogin_Redirect). Held reasons now appear in the log. Totals so far: 3 ready PRs on real forks (Grafana 4, 6, 7) plus Mattermost 1, all with the SonarQube gate OK and none merged.
