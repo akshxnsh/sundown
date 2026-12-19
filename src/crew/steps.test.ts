@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Budget, NeedsInputError, StepTimeout, runFlags, withTimeLimit, limitFor } from "./steps.ts";
+import { Budget, NeedsInputError, StepTimeout, flagSteps, runFlags, withTimeLimit, limitFor } from "./steps.ts";
+import type { Json } from "./omega.ts";
 import type { StepDeps } from "./steps.ts";
 import type { CourtVerdict, QueueEntry, SurgeryResult } from "../types.ts";
 import type { NewLogEvent } from "../log.ts";
@@ -89,6 +90,64 @@ test("a request for human input holds the flag", async () => {
   assert.equal(out[0]!.status, "held");
   assert.equal(out[0]!.reason, "Tirion asked a question");
   assert.equal(out[1]!.status, "done");
+});
+
+// Fake runWorker: runs steps in order, skipping those already in `results` (the checkpoint).
+async function fakeWorker(steps: ReturnType<typeof flagSteps>, results: Record<string, Json>): Promise<void> {
+  for (const step of steps) {
+    if (step.name in results) continue;
+    results[step.name] = JSON.parse(JSON.stringify(await step.run({ runId: "r", flag: "f", target: "main", results })));
+  }
+}
+
+for (const kind of ["surgeon", "court"] as const) {
+  test(`a held flag stays held after restart (${kind})`, async () => {
+    const s = setup();
+    const ran: string[] = [];
+    const d = deps({
+      runSurgeon: async (o) => {
+        ran.push("surgeon");
+        if (kind === "surgeon") throw new NeedsInputError("Tirion asked a question");
+        return surgery(o.flag);
+      },
+      testFailure: async () => {
+        ran.push("testMedic");
+        return undefined;
+      },
+      runCourtLoop: async () => {
+        ran.push("court");
+        return kind === "court" ? { outcome: "held", attempt: 1, checks: [], reasonForSurgeon: "needs a human" } : ready;
+      },
+      report: async () => {
+        ran.push("report");
+        return { ok: true };
+      },
+    });
+    const args = { target: s.target, entry: entry("f"), log: s.log, deps: d };
+    const results: Record<string, Json> = {};
+    // First process: stop after the step that held.
+    const first = flagSteps(args, {});
+    for (const step of first) {
+      results[step.name] = JSON.parse(JSON.stringify(await step.run({ runId: "r", flag: "f", target: "main", results })));
+      if (step.name === kind) break;
+    }
+    ran.length = 0;
+    // Restart: fresh state, finished steps come from the checkpoint.
+    const state: { heldReason?: string } = {};
+    await fakeWorker(flagSteps(args, state), results);
+    assert.deepEqual(ran, []);
+    assert.equal(state.heldReason, kind === "surgeon" ? "Tirion asked a question" : "needs a human");
+    assert.ok(s.events.some((e) => e.event === "flag_held_restored"));
+  });
+}
+
+test("runFlags reports a restored held flag as held", async () => {
+  const s = setup();
+  const d = deps({ runSurgeon: async () => { throw new NeedsInputError("asked"); } });
+  const out = await runFlags({ target: s.target, entries: [entry("f")], log: s.log, deps: d, runsDir: s.runsDir });
+  const again = await runFlags({ target: s.target, entries: [entry("f")], log: s.log, deps: d, runsDir: s.runsDir });
+  assert.equal(out[0]!.status, "held");
+  assert.deepEqual(again, [{ flag: "f", status: "held", reason: "asked" }]);
 });
 
 test("budget exhaustion stops new flags and logs budget_stop", async () => {
