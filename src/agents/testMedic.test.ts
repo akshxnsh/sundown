@@ -99,10 +99,10 @@ test("reverts non-test changes and logs boundary_breach", async () => {
   const r = await runTestMedic(opts(dir, f, { write: (e) => events.push(e) }));
   assert.equal(readFileSync(join(dir, "internal", "a.go"), "utf8").replace(/\r\n/g, "\n"), "package internal\n");
   assert.equal(existsSync(join(dir, "internal", "new.go")), false);
-  assert.deepEqual(r.filesChanged.sort(), ["internal/a_test.go", "internal/testdata/d.txt"]);
+  assert.deepEqual(r.filesChanged.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), ["internal/a_test.go", "internal/testdata/d.txt"]);
   const breach = events.find((e) => e.event === "boundary_breach");
   assert.ok(breach);
-  assert.deepEqual(breach.data.files.sort(), ["internal/a.go", "internal/new.go"]);
+  assert.deepEqual(breach.data.files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), ["internal/a.go", "internal/new.go"]);
   assert.equal(git(dir, "status", "--porcelain"), "");
 });
 

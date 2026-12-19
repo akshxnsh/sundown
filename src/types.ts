@@ -31,6 +31,7 @@ export interface CourtVerdict {
     passed: boolean;
     detail: string;
     sonarIssueKeys?: string[];
+    skipped?: boolean; // not run because a check it depends on failed; never a pass
     infra?: boolean; // failure is an infrastructure problem, not the surgeon's fault
     sonarStatus?: string; // sonar check only: gate status seen
     timedOut?: boolean; // sonar check only: the wait ran out

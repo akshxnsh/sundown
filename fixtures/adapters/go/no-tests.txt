@@ -1,0 +1,3 @@
+testing: warning: no tests to run
+PASS
+ok  	example.com/pkg/foo	0.004s [no tests to run]

@@ -52,7 +52,7 @@ function runDir(store: RunStore, runId: string): string {
   return resolveInside(store.dir, join(store.dir, safeSessionId(runId)));
 }
 
-function writeAtomic(p: string, data: unknown): void {
+export function writeAtomic(p: string, data: unknown): void {
   const tmp = `${p}.tmp`;
   writeFileSync(tmp, JSON.stringify(data));
   renameSync(tmp, p);

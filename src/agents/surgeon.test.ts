@@ -70,7 +70,7 @@ test("runs the regenerate command and commits its output as Regenerate", async (
   assert.equal(git(dir, "log", "-1", "--format=%s"), "Regenerate");
   assert.equal(git(dir, "show", "--name-only", "--format=", "HEAD"), "internal/gen.txt");
   assert.equal(git(dir, "rev-list", "--count", "main..sundown/ref_iterator"), "2");
-  assert.deepEqual(r.filesChanged.sort(), ["internal/flag.go", "internal/gen.txt"]);
+  assert.deepEqual(r.filesChanged.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), ["internal/flag.go", "internal/gen.txt"]);
 });
 
 test("creates branch, commits, and reports stats", async () => {
@@ -220,7 +220,7 @@ test("build output and tool state are excluded and logged as skip", async () => 
   });
   const r = await runSurgeon({ ...base(dir, f), log: { write: (e: any) => events.push(e) } });
   assert.deepEqual(r.filesChanged, ["internal/flag.go"]);
-  const skipped = events.filter((e) => e.event === "skip").map((e) => e.data.path).sort();
+  const skipped = events.filter((e) => e.event === "skip").map((e) => e.data.path).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   assert.deepEqual(skipped, [".tirion-state", "_build/a.go", "app.exe", "big.bin", "cover.out", "pkg.test"]);
 });
 
@@ -246,7 +246,7 @@ test("prompt has flag, keep-on-path, no-tests and retry reason", async () => {
   assert.match(p, /internal\/flag\.go/);
   assert.match(p, /KEEP the code path that runs when the flag is on/);
   assert.match(p, /Do NOT edit any `_test\.go` file or testdata/);
-  assert.match(p, /fix exactly this: Sonar S1481 unused var/);
+  assert.match(p, /\n\nREVIEWER FEEDBACK \(exact\):\nSonar S1481 unused var\n\n/);
   assert.match(p, /helpers orphan/);
   assert.equal(f.calls[0]!.cwd, dir);
 });

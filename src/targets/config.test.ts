@@ -87,6 +87,15 @@ test("build and buildTimeoutSec are parsed and applied by adapterFor", () => {
   assert.deepEqual(shipped.mattermost!.generatedPaths, []);
 });
 
+test("courtParallel is optional and must be a whole number from 1 to 4", () => {
+  assert.equal(parseTargets(minimal()).t!.courtParallel, undefined);
+  assert.equal(parseTargets(minimal("  courtParallel: 1\n")).t!.courtParallel, 1);
+  assert.equal(parseTargets(minimal("  courtParallel: 4\n")).t!.courtParallel, 4);
+  for (const bad of ["0", "5", "2.5", "-1", "two"]) {
+    assert.throws(() => parseTargets(minimal(`  courtParallel: ${bad}\n`)), /courtParallel/);
+  }
+});
+
 test("baseBranch defaults to main and can be overridden", () => {
   assert.equal(parseTargets(minimal()).t!.baseBranch, "main");
   assert.equal(parseTargets(minimal("  baseBranch: master\n")).t!.baseBranch, "master");

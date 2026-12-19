@@ -41,6 +41,15 @@ Two adapters exist, `go` (`src/targets/go.ts`) and `typescript` (`src/targets/ty
 
 **Add a target:** add an entry to `sundown.targets.yml` with the keys the existing entries use: `repo`, `adapter` (`go` or `typescript`), `localDir` (local clone), `container`, `flagDiscovery` (`globs`, `onByDefault`, `ageSource`), optional `regenerate` and `generatedPaths` (generated files Surgeon must not hand-edit), `build` (command as a list) and `buildTimeoutSec`. Optional keys seen in use: `baseBranch`, `workDir`, `setup`, `network`. A new language needs a new adapter in `src/targets/`.
 
+### Add a language
+
+1. Create `src/targets/<name>.ts` exporting a `TargetAdapter` (interface in `src/targets/adapter.ts`). Copy `go.ts` or `typescript.ts`: path predicates, build/test/dead-code commands as argument arrays, output parsers, `validateUnit`, `unitsFor`.
+2. Register it in `src/targets/index.ts` (the `ADAPTERS` map and an export). The name is what `adapter:` in the config refers to.
+3. Add one entry to `FIXTURES` in `src/targets/conformance.test.ts`: example paths, good units, and sample outputs saved under `fixtures/adapters/<name>/` (`test-output.txt`, `no-tests.txt`).
+4. Add a target entry to `sundown.targets.yml` that uses the new adapter.
+5. Run `node src/cli/targets.ts check [--targets-file path]`. It prints `ok`, `WARN` or `FAIL` per target and exits 1 on a `FAIL`. A missing clone, or a build/regenerate binary missing on the host when the target runs in a container, is only a `WARN`.
+6. Run `node --test src/targets/conformance.test.ts`, then `npm test`.
+
 ## Run
 
 Requires Node 22.18+, Git, Docker, `gh`, and [Tirion](https://www.tirioncode.com/) signed in.
