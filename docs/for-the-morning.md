@@ -4,3 +4,7 @@
 2. **Branch protection** on `main` of `sundown-grafana` and `sundown-mattermost`: require the SonarQube status check once it reports on PRs (needs the check name from a real PR).
 3. **OBS clips**: V1 (before/after diff in PR #1, a Grafana diff of 1 Go file) and V6; asciinema terminal clips (V2 Tirion fixing SonarQube issues, etc.) need a real terminal session; my headless attempt recorded nothing.
 4. **Merge** nothing: Sundown never merges. PR #1 stays open for you.
+
+## Added later today
+5. **README**: written by Tirion (Claude Code listed as the secondary tool). One TODO on line 94: add the exact model name Tirion uses before submitting.
+6. **Clip-ready moments** (for the clips thread): the Grafana PR https://github.com/akshxnsh/sundown-grafana/pull/4 (a real flag removed, with Court's checks in the PR body); `node scripts/plug-test.mjs` printing PASS and `docker run --rm sundown-judge`; Morning Report at `runs/report-trial02/index.html`.
