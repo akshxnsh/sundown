@@ -88,7 +88,7 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
   let queued = 0;
   for (const c of candidates) {
     if (queued >= limit) break;
-    const evidence = [`${c.file}:${c.line}`];
+    const evidence = [`${c.file}:${c.line}`, "on by default"];
     if (c.ageDays !== undefined) evidence.push(`age ${c.ageDays} days`);
     if (c.owner !== undefined) evidence.push(`owner ${c.owner}`);
     const owner = c.owner !== undefined ? { owner: c.owner } : {};

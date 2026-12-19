@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { buildPrBody } from "../agents/court.ts";
 import { GIT_BIN } from "../tools/bins.ts";
+import type { TargetAdapter } from "../targets/adapter.ts";
 import type { createGithub } from "../tools/github.ts";
 import type { CourtVerdict, QueueEntry, SurgeryResult } from "../types.ts";
 import { safeRef } from "../validate.ts";
@@ -15,7 +16,12 @@ export interface PrReportDeps {
   repo: string;
   repoDir: string;
   baseBranch: string;
-  adapter: { isTestFile(path: string): boolean };
+  adapter: TargetAdapter;
+  generatedPaths?: string[];
+  /** `pr.bodyFooter` from the target config. */
+  bodyFooter?: string;
+  /** Run id for the hidden re-run marker. */
+  runId?: string;
   /** Run log events so far (used for the send-back section). */
   events: () => { event: string; flag?: string; data?: unknown }[];
   /** Overridable in tests; default reads `git diff --numstat base...branch`. */
@@ -66,7 +72,8 @@ export async function reportToPullRequest(
   const rows = (d.numstat ?? gitNumstat)(d.repoDir, d.baseBranch, surgery.branch);
   const sonar = verdict.checks.find((k) => k.name === "sonar");
   const sendBacks = sendBackLines(d.events(), entry.flag);
-  let body = buildPrBody({
+  const tail = `\n## What Court sent back\n${sendBacks.length ? sendBacks.join("\n") : "- nothing"}\n${entry.owner ? `\nSuggested reviewer: ${entry.owner}\n` : ""}`;
+  const body = buildPrBody({
     flag: entry.flag,
     evidence: entry.evidence,
     filesChanged: rows.map((r) => `${r.path} (+${r.added} -${r.removed})`),
@@ -77,9 +84,11 @@ export async function reportToPullRequest(
     gate: sonar ? sonar.detail : "no SonarQube result",
     retries: Math.max(0, verdict.attempt - 1),
     tirionSessionId: surgery.tirionSessionId,
+    review: { adapter: d.adapter, changedPaths: rows.map((r) => r.path), ...(d.generatedPaths ? { generatedPaths: d.generatedPaths } : {}) },
+    tail,
+    ...(d.bodyFooter ? { bodyFooter: d.bodyFooter } : {}),
+    ...(d.runId !== undefined ? { runId: d.runId } : {}),
   });
-  body += `\n## What Court sent back\n${sendBacks.length ? sendBacks.join("\n") : "- nothing"}\n`;
-  if (entry.owner) body += `\nSuggested reviewer: ${entry.owner}\n`;
   await d.github.updatePullRequestBody({ ...base, body });
 
   const table = [

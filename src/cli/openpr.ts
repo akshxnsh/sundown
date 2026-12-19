@@ -112,7 +112,11 @@ export async function runOpenPr(argv: string[], deps: OpenPrDeps, print: (line: 
         gate: "pending",
         retries: 0,
         tirionSessionId: "none (Court only)",
-      }) + "\nOpened by Sundown. Not merged: a person merges.\n",
+        review: { adapter, changedPaths: filesChanged },
+        tail: "\nOpened by Sundown. Not merged: a person merges.\n",
+        ...(a.pr.bodyFooter ? { bodyFooter: a.pr.bodyFooter } : {}),
+        runId,
+      }),
   });
   // Extra labels from the target's config; a missing label is skipped with a warning by the github tool.
   if (a.pr.labels.length) await github.addLabels({ repo, number: pr.number, labels: a.pr.labels });

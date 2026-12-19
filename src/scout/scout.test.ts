@@ -57,7 +57,7 @@ test("oldest flags go first; held entries carry holdReason; queue file written",
   assert.equal(q[1]!.holdReason, "still needed");
   assert.equal(q[0]!.holdReason, undefined);
   assert.equal(q[0]!.repo, "t1");
-  assert.deepEqual(q[0]!.evidence, ["x.go:9", "age 900 days"]);
+  assert.deepEqual(q[0]!.evidence, ["x.go:9", "on by default", "age 900 days"]);
   assert.deepEqual(q[0]!.baselineTests, ["Test_oldest"]);
   const saved = JSON.parse(readFileSync(join(runsDir, "2026-12-19", "queue.json"), "utf8"));
   assert.deepEqual(saved, JSON.parse(JSON.stringify(q)));
@@ -82,7 +82,7 @@ test("issue link is added to evidence and issue text reaches decide", async () =
     },
   });
   const q = await runScout(opts as any);
-  assert.deepEqual(q[0]!.evidence, ["x.go:9", "https://github.com/o/n/issues/42", "age 900 days"]);
+  assert.deepEqual(q[0]!.evidence, ["x.go:9", "https://github.com/o/n/issues/42", "on by default", "age 900 days"]);
   assert.match(seen ?? "", /issues\/42/);
 });
 
@@ -131,7 +131,7 @@ test("maxReadSiteFiles from the target overrides the default; limit counts queue
 test("owner is carried into evidence and the entry", async () => {
   const { opts } = setup({ discover: () => [{ ...cands[1]!, owner: "grafanaAuthnzSquad" }] });
   const q = await runScout(opts as any);
-  assert.deepEqual(q[0]!.evidence, ["x.go:9", "age 900 days", "owner grafanaAuthnzSquad"]);
+  assert.deepEqual(q[0]!.evidence, ["x.go:9", "on by default", "age 900 days", "owner grafanaAuthnzSquad"]);
   assert.equal(q[0]!.owner, "grafanaAuthnzSquad");
 });
 

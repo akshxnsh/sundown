@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CourtVerdict } from "../types.ts";
 import type { Sonar } from "../tools/sonar.ts";
-import { safeFlagName, safeRef } from "../validate.ts";
+import { safeFlagName, safeRef, safeSessionId } from "../validate.ts";
 import { isDocsLike } from "../scout/baseline.ts";
 import { parseFileLineCol, trimEndChars } from "../text.ts";
 import { resolveExecutable, TASKKILL_BIN } from "../tools/bins.ts";
@@ -563,8 +563,48 @@ export function buildPrBody(o: {
   gate: string;
   retries: number;
   tirionSessionId: string;
+  /** Raw changed paths plus the adapter; enables the "How to review" facts. */
+  review?: { adapter: TargetAdapter; changedPaths: string[]; generatedPaths?: string[] };
+  /** Text added after the standard sections (and the review section), before the footer and marker. */
+  tail?: string;
+  /** `pr.bodyFooter` from the target config. */
+  bodyFooter?: string;
+  /** Adds the hidden re-run marker as the last line. */
+  runId?: string;
 }): string {
   const list = (xs: string[]) => (xs.length ? xs.map((x) => `- ${x}`).join("\n") : "- none");
+  const out = [
+    ...basePrBodyLines(o, list),
+    ...howToReviewLines(o),
+  ];
+  let text = out.join("\n");
+  if (o.tail) text += o.tail;
+  if (o.bodyFooter) text += `\n${o.bodyFooter}\n`;
+  if (o.runId !== undefined) text += `\n<!-- sundown: flag=${safeFlagName(o.flag)} run=${safeSessionId(o.runId)} -->\n`;
+  return text;
+}
+
+/** Deterministic "## How to review" lines from facts only; empty when there are none. */
+function howToReviewLines(o: { flag: string; evidence: string[]; review?: { adapter: TargetAdapter; changedPaths: string[]; generatedPaths?: string[] } }): string[] {
+  const r = o.review;
+  if (!r) return [];
+  const flagFile = /^(.*):\d+$/.exec(o.evidence[0] ?? "")?.[1];
+  const generated = r.changedPaths.filter((p) => isGeneratedPath(r.adapter, p, r.generatedPaths));
+  const tests = r.changedPaths.filter((p) => r.adapter.isTestFile(p));
+  const sites = r.changedPaths.filter((p) => p !== flagFile && !generated.includes(p) && !tests.includes(p) && !isDocsLike(p) && !r.adapter.isBuildArtifact(p));
+  const units = r.changedPaths.length ? r.adapter.unitsFor(r.changedPaths) : [];
+  const lines: string[] = [];
+  if (sites.length) lines.push(`- Read sites removed: ${sites.length} (${sites.map((s) => `\`${s}\``).join(", ")})`);
+  if (generated.length) lines.push(`- Generated files regenerated: ${generated.map((s) => `\`${s}\``).join(", ")}`);
+  if (tests.length) lines.push(`- Test files changed: ${tests.map((s) => `\`${s}\``).join(", ")}`);
+  if (units.length) lines.push(`- Run the tests: \`${r.adapter.testCommand({ units }).join(" ")}\``);
+  if (o.evidence.some((e) => /\bon by default\b/i.test(e))) {
+    lines.push("- This flag was on by default, so behaviour on the default path is unchanged by construction; the off path is deleted.");
+  }
+  return lines.length ? ["## How to review", "", ...lines, ""] : [];
+}
+
+function basePrBodyLines(o: Parameters<typeof buildPrBody>[0], list: (xs: string[]) => string): string[] {
   return [
     "**Sundown never merges. A person must review this pull request before it is merged.**",
     "",
@@ -594,7 +634,7 @@ export function buildPrBody(o: {
     "## Tirion session",
     o.tirionSessionId,
     "",
-  ].join("\n");
+  ];
 }
 
 /** Final verdict: ready if all passed; retry with a concrete reason while attempts remain; else held. */

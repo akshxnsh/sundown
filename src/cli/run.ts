@@ -56,7 +56,7 @@ export interface RunEnv {
   runsRoot: string;
   scout(o: { targetName: string; limit?: number; log: StepLog }): Promise<QueueEntry[]>;
   /** Builds the step dependencies; the log is the run log. */
-  makeDeps(log: StepLog, o?: { crewDir: string }): StepDeps;
+  makeDeps(log: StepLog, o?: { crewDir: string; runId?: string }): StepDeps;
   /** Optional wrapper around the log the steps write to (tests use it to simulate a kill). */
   wrapLog?(log: StepLog): StepLog;
   target: StepTarget;
@@ -169,7 +169,7 @@ async function work(env: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<Run
   const log = openLog(env, meta);
   const crew = defineSundownCrew();
   const stepLog = handoffLog(env.wrapLog ? env.wrapLog(log) : log, crew);
-  const deps = countingDeps(env.makeDeps(log, { crewDir: crewDir(env, meta.runId) }), log);
+  const deps = countingDeps(env.makeDeps(log, { crewDir: crewDir(env, meta.runId), runId: meta.runId }), log);
   const outcomes = await runFlags({
     target: env.target,
     entries: entries.filter((e) => e.decision === "queued"),
@@ -305,7 +305,7 @@ export function resetToSurgeonCommit(repoDir: string, flag: string, surgeonCommi
   run(["reset", "--hard", surgeonCommit]);
 }
 
-export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; pr?: PrConfig; log: StepLog; crewDir?: string }): StepDeps {
+export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; pr?: PrConfig; log: StepLog; crewDir?: string; runId?: string }): StepDeps {
   const { repoDir, baseBranch, adapter } = o;
   const pr: PrConfig = o.pr ?? { ...DEFAULT_PR, labels: [] };
   const branchPrefix = pr.branchPrefix;
@@ -389,6 +389,9 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
               flag, evidence: ctx.entry.evidence, filesChanged: ctx.surgery.filesChanged, linesRemoved: ctx.surgery.linesRemoved,
               linesAdded: ctx.surgery.linesAdded, testsKept: ctx.entry.baselineTests, testsChanged: [], gate: "pending",
               retries: 0, tirionSessionId: ctx.surgery.tirionSessionId,
+              review: { adapter, changedPaths: ctx.surgery.filesChanged, generatedPaths: o.generatedPaths },
+              ...(o.pr?.bodyFooter ? { bodyFooter: o.pr.bodyFooter } : {}),
+              ...(o.runId !== undefined ? { runId: o.runId } : {}),
             }),
           });
           if (o.pr?.labels.length) await github.addLabels({ repo: o.repo, number: opened.number, labels: o.pr.labels });
@@ -400,7 +403,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
     },
     report: async (c) => {
       await reportToPullRequest(
-        { github, repo: o.repo, repoDir, baseBranch, adapter, warn: (message) => o.log.write({ agent: "court", event: "pr_report_warning", data: { message } }), events: () => (o.log as Partial<RunLogger>).read?.() ?? [] },
+        { github, repo: o.repo, repoDir, baseBranch, adapter, warn: (message) => o.log.write({ agent: "court", event: "pr_report_warning", data: { message } }), generatedPaths: o.generatedPaths, ...(o.pr?.bodyFooter ? { bodyFooter: o.pr.bodyFooter } : {}), ...(o.runId !== undefined ? { runId: o.runId } : {}), events: () => (o.log as Partial<RunLogger>).read?.() ?? [] },
         { entry: c.entry, surgery: c.surgery, verdict: c.verdict },
       );
       c.log.write({ agent: "nightEditor", event: "report", flag: c.entry.flag, data: { outcome: c.verdict.outcome, prUrl: c.verdict.prUrl ?? null } });
@@ -417,7 +420,7 @@ function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
     makeDeps: (log, m) => {
       if (!targetName) throw new Error("no target");
       const t = targets[targetName]!;
-      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: t.baseBranch, generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, sonarProjectKey: sonarProjectKeyFor(t), adapter: adapterFor(t), pr: t.pr, log, ...(m ? { crewDir: m.crewDir } : {}) });
+      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: t.baseBranch, generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, sonarProjectKey: sonarProjectKeyFor(t), adapter: adapterFor(t), pr: t.pr, log, ...(m ? { crewDir: m.crewDir, ...(m.runId !== undefined ? { runId: m.runId } : {}) } : {}) });
     },
     target: { name: targetName ?? "", repoDir: targetName ? resolve(targets[targetName]!.localDir) : "", baseBranch: targetName ? targets[targetName]!.baseBranch : "main" },
     pacer: new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 30 }),
