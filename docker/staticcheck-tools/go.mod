@@ -1,0 +1,3 @@
+module sundown/tools
+
+go 1.27.5
