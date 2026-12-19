@@ -1,0 +1,369 @@
+// Run entry:
+//   node src/cli/run.ts start --target <name> [--flags N] [--budget USD] [--run-id id] [--schedule "HH:MM"]
+//   node src/cli/run.ts resume --run-id id
+// Never prompts. Prints one JSON line (counts only). Exit code 0 when the run finished (held flags are not failures).
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { pathToFileURL } from "node:url";
+import { runSurgeon } from "../agents/surgeon.ts";
+import { runTestMedic } from "../agents/testMedic.ts";
+import { runCourtLoop } from "../agents/courtLoop.ts";
+import { buildPrBody, checkBoundaries, checkLeftovers, checkSonar, runChecks123 } from "../agents/court.ts";
+import { writeReason } from "../agents/reason.ts";
+import { defineSundownCrew, handoffLog } from "../crew/crew.ts";
+import { Pacer, realSleep } from "../crew/pacing.ts";
+import type { Sleep } from "../crew/pacing.ts";
+import { Budget, runFlags, sessionFilePath } from "../crew/steps.ts";
+import type { CourtContext, FlagOutcome, StepDeps, StepLog, StepTarget } from "../crew/steps.ts";
+import { createRunLog } from "../log.ts";
+import { runScout } from "../scout/scout.ts";
+import { adapterFor, loadTargets } from "../targets/config.ts";
+import { createGithub } from "../tools/github.ts";
+import { createSonar } from "../tools/sonar.ts";
+import { GIT_BIN } from "../tools/bins.ts";
+import type { CourtVerdict, QueueEntry } from "../types.ts";
+import { resolveInside, safeFlagName, safeRef, safeSessionId } from "../validate.ts";
+
+const TARGET_KEY_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/;
+const SCHEDULE_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export interface RunCounts {
+  runId: string;
+  queued: number;
+  ready: number;
+  held: number;
+  send_backs: number;
+  limit_pauses: number;
+  tirion_calls: number;
+  /** Flags whose run stopped on an error and can be resumed. */
+  failed: number;
+}
+
+export interface RunLogger extends StepLog {
+  read(): { event: string; flag?: string; data?: unknown }[];
+}
+
+export interface RunEnv {
+  /** Base directory of the run logs and the run stores (default: ./runs). */
+  runsRoot: string;
+  scout(o: { targetName: string; limit?: number; log: StepLog }): Promise<QueueEntry[]>;
+  /** Builds the step dependencies; the log is the run log. */
+  makeDeps(log: StepLog): StepDeps;
+  /** Optional wrapper around the log the steps write to (tests use it to simulate a kill). */
+  wrapLog?(log: StepLog): StepLog;
+  target: StepTarget;
+  pacer?: Pacer;
+  sleep?: Sleep;
+  now?: () => Date;
+  limit?: { sleep?: Sleep; backoffSec?: number[]; maxWaitSec?: number };
+  limitsSec?: Record<string, number>;
+}
+
+export interface StartOpts {
+  targetName: string;
+  flags?: number;
+  budgetUsd?: number;
+  runId?: string;
+  /** Local time "HH:MM" to wait for before starting. */
+  schedule?: string;
+}
+
+interface Meta {
+  runId: string;
+  targetName: string;
+  logPath: string;
+  budgetUsd?: number;
+}
+
+function writeJson(p: string, data: unknown): void {
+  mkdirSync(join(p, ".."), { recursive: true });
+  const tmp = `${p}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data));
+  renameSync(tmp, p);
+}
+
+const crewDir = (env: RunEnv, runId: string) => resolveInside(env.runsRoot, join(env.runsRoot, "crew", safeSessionId(runId)));
+
+/** Milliseconds from `now` to the next local HH:MM (today if still ahead, else tomorrow). */
+export function msUntilLocalTime(hhmm: string, now: Date): number {
+  const m = SCHEDULE_RE.exec(hhmm);
+  if (!m) throw new Error(`invalid --schedule ${JSON.stringify(hhmm)}; use HH:MM`);
+  const at = new Date(now);
+  at.setHours(Number(m[1]), Number(m[2]), 0, 0);
+  if (at.getTime() <= now.getTime()) at.setDate(at.getDate() + 1);
+  return at.getTime() - now.getTime();
+}
+
+/** Waits in-process (in chunks of at most an hour) until the next local HH:MM. */
+export async function waitForSchedule(hhmm: string, env: Pick<RunEnv, "sleep" | "now">): Promise<void> {
+  const now = env.now ?? (() => new Date());
+  const sleep = env.sleep ?? realSleep;
+  const fireAt = now().getTime() + msUntilLocalTime(hhmm, now());
+  for (let left = fireAt - now().getTime(); left > 0; left = fireAt - now().getTime()) {
+    await sleep(Math.min(left, 3_600_000));
+  }
+}
+
+/** Adds a tirion_call event for each surgeon / test medic call and a court_verdict event for each verdict. */
+function countingDeps(deps: StepDeps, log: StepLog): StepDeps {
+  return {
+    ...deps,
+    runSurgeon: async (o) => {
+      log.write({ agent: "surgeon", event: "tirion_call", flag: o.flag });
+      return deps.runSurgeon(o);
+    },
+    ...(deps.runTestMedic
+      ? {
+          runTestMedic: async (o: Parameters<NonNullable<StepDeps["runTestMedic"]>>[0]) => {
+            log.write({ agent: "testMedic", event: "tirion_call", flag: o.flag });
+            return deps.runTestMedic!(o);
+          },
+        }
+      : {}),
+    runCourtLoop: async (ctx) => {
+      const verdict = await deps.runCourtLoop(ctx);
+      log.write({ agent: "court", event: "court_verdict", flag: ctx.entry.flag, data: { outcome: verdict.outcome } });
+      return verdict;
+    },
+  };
+}
+
+function summarize(log: RunLogger, runId: string, entries: QueueEntry[], outcomes: FlagOutcome[]): RunCounts {
+  const events = log.read();
+  const count = (name: string) => events.filter((e) => e.event === name).length;
+  const heldFlags = new Set<string>();
+  for (const e of events) {
+    if (!e.flag) continue;
+    if (e.event === "flag_held") heldFlags.add(e.flag);
+    if (e.event === "court_verdict" && (e.data as { outcome?: string } | undefined)?.outcome === "held") heldFlags.add(e.flag);
+  }
+  const queuedFlags = new Set(entries.filter((e) => e.decision === "queued").map((e) => e.flag));
+  const heldQueued = [...heldFlags].filter((f) => queuedFlags.has(f)).length;
+  const ready = outcomes.filter((o) => o.status === "done" && !heldFlags.has(o.flag)).length;
+  return {
+    runId,
+    queued: queuedFlags.size,
+    ready,
+    held: entries.filter((e) => e.decision === "held").length + heldQueued,
+    send_backs: count("send_back"),
+    limit_pauses: count("limit_pause"),
+    tirion_calls: count("tirion_call"),
+    failed: outcomes.filter((o) => o.status === "failed").length,
+  };
+}
+
+function openLog(env: RunEnv, meta: Meta): RunLogger {
+  return createRunLog(resolve(env.runsRoot, meta.logPath), meta.runId, env.runsRoot) as unknown as RunLogger;
+}
+
+/** Works through the queued flags (one durable run each) and writes the run_summary event. */
+async function work(env: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<RunCounts> {
+  const log = openLog(env, meta);
+  const crew = defineSundownCrew();
+  const stepLog = handoffLog(env.wrapLog ? env.wrapLog(log) : log, crew);
+  const deps = countingDeps(env.makeDeps(log), log);
+  const outcomes = await runFlags({
+    target: env.target,
+    entries: entries.filter((e) => e.decision === "queued"),
+    log: stepLog,
+    deps,
+    runsDir: join(crewDir(env, meta.runId), "flags"),
+    budget: new Budget(meta.budgetUsd ?? Infinity),
+    pacer: env.pacer,
+    limit: env.limit,
+    limitsSec: env.limitsSec,
+  });
+  const counts = summarize(log, meta.runId, entries, outcomes);
+  const { queued, ready, held, send_backs, limit_pauses, tirion_calls } = counts;
+  log.write({ agent: "system", event: "run_summary", data: { queued, ready, held, send_backs, limit_pauses, tirion_calls } });
+  return counts;
+}
+
+export async function startRun(env: RunEnv, o: StartOpts): Promise<RunCounts> {
+  if (!TARGET_KEY_RE.test(o.targetName)) throw new Error(`invalid --target ${JSON.stringify(o.targetName)}`);
+  if (o.flags !== undefined && !(Number.isInteger(o.flags) && o.flags >= 1)) throw new Error("invalid --flags");
+  if (o.budgetUsd !== undefined && !(Number.isFinite(o.budgetUsd) && o.budgetUsd > 0)) throw new Error("invalid --budget");
+  const now = env.now ?? (() => new Date());
+  const runId = safeSessionId(o.runId ?? `run-${o.targetName}-${now().getTime()}`);
+  const dir = crewDir(env, runId);
+  const metaPath = join(dir, "meta.json");
+  if (existsSync(metaPath)) throw new Error(`run ${runId} already exists; use resume --run-id ${runId}`);
+  const day = now().toISOString().slice(0, 10);
+  const meta: Meta = {
+    runId,
+    targetName: o.targetName,
+    logPath: join(day, `${runId}.jsonl`),
+    ...(o.budgetUsd !== undefined ? { budgetUsd: o.budgetUsd } : {}),
+  };
+  writeJson(metaPath, meta);
+  const log = openLog(env, meta);
+  if (o.schedule !== undefined) {
+    await waitForSchedule(o.schedule, env);
+    log.write({ agent: "system", event: "schedule_fire", data: { schedule: o.schedule } });
+  }
+  log.write({ agent: "system", event: "run_start", data: { target: o.targetName } });
+  const entries = await env.scout({ targetName: o.targetName, ...(o.flags !== undefined ? { limit: o.flags } : {}), log });
+  writeJson(join(dir, "queue.json"), entries);
+  return work(env, meta, entries);
+}
+
+export async function resumeRun(env: RunEnv, o: { runId: string }): Promise<RunCounts> {
+  const dir = crewDir(env, o.runId);
+  const metaPath = join(dir, "meta.json");
+  if (!existsSync(metaPath)) throw new Error(`no run ${o.runId} to resume`);
+  const meta = JSON.parse(readFileSync(metaPath, "utf8")) as Meta;
+  const log = openLog(env, meta);
+  log.write({ agent: "system", event: "run_resume", data: { target: meta.targetName } });
+  const queuePath = join(dir, "queue.json");
+  let entries: QueueEntry[];
+  if (existsSync(queuePath)) {
+    entries = JSON.parse(readFileSync(queuePath, "utf8")) as QueueEntry[];
+  } else {
+    // The earlier process stopped before the queue was saved: Scout reads, it does not change anything.
+    entries = await env.scout({ targetName: meta.targetName, log });
+    writeJson(queuePath, entries);
+  }
+  return work(env, meta, entries);
+}
+
+// ---- Real dependencies (used by the CLI only; tests inject fakes) ----
+
+function head(repoDir: string): string {
+  return execFileSync(GIT_BIN, ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8", windowsHide: true }).trim();
+}
+
+export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; adapter: ReturnType<typeof adapterFor>; log: StepLog }): StepDeps {
+  const { repoDir, baseBranch, adapter } = o;
+  const github = createGithub(undefined, { allowedRepos: [o.repo] });
+  const sonarProject = process.env.SONAR_PROJECT_KEY ?? "";
+  const surgeonRun: StepDeps["runSurgeon"] = (a) =>
+    runSurgeon({ repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence, adapter, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag) });
+  return {
+    runSurgeon: surgeonRun,
+    runCourtLoop: async (ctx: CourtContext): Promise<CourtVerdict> => {
+      const flag = safeFlagName(ctx.entry.flag);
+      const branch = ctx.surgery.branch;
+      let surgeonCommit = head(repoDir);
+      const countCall = (agent: "surgeon" | "testMedic") => ctx.log.write({ agent, event: "tirion_call", flag });
+      return runCourtLoop({
+        flag,
+        log: ctx.log,
+        // Attempt 1 is the Surgeon step that already ran; later attempts carry the send-back reason.
+        surgeon: async (retryReason) => {
+          if (retryReason === undefined) return ctx.surgery;
+          countCall("surgeon");
+          const r = await runSurgeon({
+            repoDir, baseBranch, flag, flagFile: ctx.entry.evidence[0] ?? "", evidence: ctx.entry.evidence, retryReason, adapter,
+            log: ctx.log, sessionFile: sessionFilePath(repoDir, flag),
+          });
+          surgeonCommit = head(repoDir);
+          return r;
+        },
+        testMedic: async (failureOutput) => {
+          countCall("testMedic");
+          return runTestMedic({ repoDir, flag, failureOutput, adapter, log: ctx.log });
+        },
+        checks123: async (role) => {
+          const base = { repoDir, baseRef: baseBranch, baselineTests: ctx.entry.baselineTests, adapter, generatedPaths: o.generatedPaths };
+          if (role === "surgeon") return runChecks123({ ...base, branch, role: "surgeon" });
+          const checks = await runChecks123({ ...base, branch: surgeonCommit, role: "surgeon" });
+          const medic = await checkBoundaries({ repoDir, baseRef: surgeonCommit, branch: "HEAD", role: "testMedic", adapter });
+          return [...checks, { ...medic, detail: `testMedic commits: ${medic.detail}` }];
+        },
+        leftovers: () => checkLeftovers({ repoDir, baseRef: baseBranch, branch, adapter }),
+        openPr: async () => {
+          await github.pushBranch({ repoDir, repo: o.repo, branch: safeRef(branch) });
+          const pr = await github.openPullRequest({
+            repo: o.repo,
+            base: "main",
+            head: branch,
+            title: `Remove feature flag ${flag}`,
+            body: buildPrBody({
+              flag, evidence: ctx.entry.evidence, filesChanged: ctx.surgery.filesChanged, linesRemoved: ctx.surgery.linesRemoved,
+              linesAdded: ctx.surgery.linesAdded, testsKept: ctx.entry.baselineTests, testsChanged: [], gate: "pending",
+              retries: 0, tirionSessionId: ctx.surgery.tirionSessionId,
+            }),
+          });
+          return { number: pr.number, url: pr.url, headSha: head(repoDir) };
+        },
+        sonar: (pr) => checkSonar({ sonar: createSonar({ projectKey: sonarProject }), prNumber: pr.number, headSha: pr.headSha }),
+        reason: (checks) => writeReason({ flag, checks, log: ctx.log }),
+      });
+    },
+    report: async (c) => {
+      c.log.write({ agent: "nightEditor", event: "report", flag: c.entry.flag, data: { outcome: c.verdict.outcome, prUrl: c.verdict.prUrl ?? null } });
+      return { flag: c.entry.flag, outcome: c.verdict.outcome, prUrl: c.verdict.prUrl ?? null };
+    },
+  };
+}
+
+function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
+  const targets = loadTargets(targetsFile);
+  return {
+    runsRoot: resolve("runs"),
+    scout: (o) => runScout({ targetName: o.targetName, targets, ...(o.limit !== undefined ? { limit: o.limit } : {}), log: o.log }),
+    makeDeps: (log) => {
+      if (!targetName) throw new Error("no target");
+      const t = targets[targetName]!;
+      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: "main", generatedPaths: t.generatedPaths, adapter: adapterFor(t), log });
+    },
+    target: { name: targetName ?? "", repoDir: targetName ? resolve(targets[targetName]!.localDir) : "", baseBranch: "main" },
+    pacer: new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 30 }),
+  };
+}
+
+async function main(): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: process.argv.slice(2),
+    options: {
+      target: { type: "string" },
+      flags: { type: "string" },
+      budget: { type: "string" },
+      "run-id": { type: "string" },
+      schedule: { type: "string" },
+      "targets-file": { type: "string" },
+    },
+    allowPositionals: true,
+    strict: true,
+  });
+  const cmd = positionals[0];
+  if (positionals.length !== 1 || (cmd !== "start" && cmd !== "resume")) throw new Error("usage: run.ts start|resume ...");
+  const targetsFile = resolve(values["targets-file"] ?? "sundown.targets.yml");
+  let counts: RunCounts;
+  if (cmd === "start") {
+    if (!values.target) throw new Error("missing required --target");
+    if (!TARGET_KEY_RE.test(values.target)) throw new Error(`invalid --target ${JSON.stringify(values.target)}`);
+    const targets = loadTargets(targetsFile);
+    if (!Object.hasOwn(targets, values.target)) throw new Error(`unknown target ${JSON.stringify(values.target)}; known: ${Object.keys(targets).join(", ")}`);
+    if (values.flags !== undefined && !/^[1-9]\d{0,5}$/.test(values.flags)) throw new Error("invalid --flags");
+    if (values.budget !== undefined && !/^\d+(\.\d+)?$/.test(values.budget)) throw new Error("invalid --budget");
+    counts = await startRun(cliEnv(values.target, targetsFile), {
+      targetName: values.target,
+      ...(values.flags !== undefined ? { flags: Number(values.flags) } : {}),
+      ...(values.budget !== undefined ? { budgetUsd: Number(values.budget) } : {}),
+      ...(values["run-id"] !== undefined ? { runId: values["run-id"] } : {}),
+      ...(values.schedule !== undefined ? { schedule: values.schedule } : {}),
+    });
+  } else {
+    if (!values["run-id"]) throw new Error("missing required --run-id");
+    const runId = safeSessionId(values["run-id"]);
+    const metaPath = join(resolve("runs"), "crew", runId, "meta.json");
+    if (!existsSync(metaPath)) throw new Error(`no run ${runId} to resume`);
+    const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { targetName: string };
+    counts = await resumeRun(cliEnv(meta.targetName, targetsFile), { runId });
+  }
+  console.log(JSON.stringify(counts));
+  return counts.failed === 0 ? 0 : 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().then(
+    (code) => process.exit(code),
+    (e) => {
+      console.log(JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+      process.exit(1);
+    },
+  );
+}
