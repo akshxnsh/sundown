@@ -47,6 +47,22 @@ test("adapterFor applies config overrides", () => {
   assert.equal(plain.regenerateCommand(), null);
 });
 
+test("build and buildTimeoutSec are parsed and applied by adapterFor", () => {
+  const cfg = parseTargets(minimal("  build:\n    - go\n    - build\n    - ./pkg/...\n  buildTimeoutSec: 900\n"));
+  assert.deepEqual(cfg.t!.build, ["go", "build", "./pkg/..."]);
+  assert.equal(cfg.t!.buildTimeoutSec, 900);
+  const a = adapterFor(cfg.t!);
+  assert.deepEqual(a.buildCommand(), ["go", "build", "./pkg/..."]);
+  assert.equal(a.buildTimeoutSec, 900);
+  const plain = adapterFor(parseTargets(minimal()).t!);
+  assert.deepEqual(plain.buildCommand(), ["go", "build", "./..."]);
+  assert.equal(plain.buildTimeoutSec, undefined);
+  assert.throws(() => parseTargets(minimal("  buildTimeoutSec: soon\n")), /buildTimeoutSec/);
+  const shipped = loadTargets("sundown.targets.yml");
+  assert.deepEqual(shipped["grafana-ts"]!.build, ["pnpm", "exec", "tsc", "--noEmit"]);
+  assert.equal(shipped.mattermost!.buildTimeoutSec, 900);
+});
+
 test("rejects bad indentation", () => {
   assert.throws(() => parseTargets("t:\n   repo: o/n\n"), /bad indentation/);
   assert.throws(() => parseTargets("t:\n      repo: o/n\n"), /bad indentation/);

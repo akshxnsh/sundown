@@ -187,7 +187,7 @@ export async function checkBuild(o: {
   const name = "build" as const;
   const adapter = o.adapter ?? goAdapter;
   const cmd = o.command ?? adapter.buildCommand();
-  const r = await (o.runner ?? defaultRunner)(cmd, adapterRun(adapter, o.repoDir, o.timeoutSec ?? 300));
+  const r = await (o.runner ?? defaultRunner)(cmd, adapterRun(adapter, o.repoDir, o.timeoutSec ?? adapter.buildTimeoutSec ?? 300));
   if (r.exitCode === 0) return { name, passed: true, detail: `${cmd.join(" ")} ok` };
   const prefix = r.timedOut ? "timed out\n" : "";
   return { name, passed: false, detail: prefix + lastLines(r.output, 40) };

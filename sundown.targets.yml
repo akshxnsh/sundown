@@ -18,6 +18,11 @@ grafana-go:
     - "pkg/services/featuremgmt/toggles_gen.csv"
     - "pkg/services/featuremgmt/toggles-gitlog.csv"
     - "packages/grafana-data/src/types/featureToggles.gen.ts"
+  build:
+    - go
+    - build
+    - ./pkg/...
+  buildTimeoutSec: 900
 
 grafana-ts:
   repo: akshxnsh/sundown-grafana
@@ -38,6 +43,12 @@ grafana-ts:
     - "pkg/services/featuremgmt/toggles_gen.csv"
     - "pkg/services/featuremgmt/toggles-gitlog.csv"
     - "packages/grafana-data/src/types/featureToggles.gen.ts"
+  build:
+    - pnpm
+    - exec
+    - tsc
+    - --noEmit
+  buildTimeoutSec: 900
 
 mattermost:
   repo: akshxnsh/sundown-mattermost
@@ -49,3 +60,8 @@ mattermost:
       - "server/public/model/feature_flags.go"
     onByDefault: SetDefaults sets f.X = true
     ageSource: git log
+  build:
+    - go
+    - build
+    - ./...
+  buildTimeoutSec: 900

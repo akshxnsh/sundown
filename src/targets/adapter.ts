@@ -12,6 +12,8 @@ export interface TargetAdapter {
   /** Build output or tool state that must never be committed. */
   isBuildArtifact(path: string): boolean;
   buildCommand(): string[];
+  /** Build check timeout in seconds (from config); court defaults to 300. */
+  buildTimeoutSec?: number;
   /** `units` are packages or test files touched; `names` are baseline test names to run. */
   testCommand(o: { units: string[]; names?: string[] }): string[];
   /** Top-level tests that passed in the test command's output. */

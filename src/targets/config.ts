@@ -21,6 +21,9 @@ export interface TargetConfig {
   regenerate: string[];
   generatedPaths: string[];
   baseline?: string;
+  /** Build check command words; falls back to the adapter's. */
+  build?: string[];
+  buildTimeoutSec?: number;
 }
 
 export type Targets = Record<string, TargetConfig>;
@@ -150,7 +153,7 @@ export function parseYamlSubset(text: string, src = "targets"): Dict {
   return root;
 }
 
-const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline"];
+const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline", "build", "buildTimeoutSec"];
 const DISCOVERY_KEYS = ["globs", "onByDefault", "ageSource"];
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 
@@ -213,6 +216,16 @@ export function parseTargets(text: string, src = "targets"): Targets {
       generatedPaths: strList(t.generatedPaths, `${where} generatedPaths`),
     };
     if (t.baseline !== undefined) cfg.baseline = str(t.baseline, `${where} baseline`, false);
+    const build = strList(t.build, `${where} build`);
+    if (build.length) cfg.build = build;
+    if (t.buildTimeoutSec !== undefined && t.buildTimeoutSec !== "") {
+      const raw = str(t.buildTimeoutSec, `${where} buildTimeoutSec`);
+      const n = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n <= 0) {
+        throw new Error(`${where} buildTimeoutSec must be a positive whole number, got ${JSON.stringify(raw)}`);
+      }
+      cfg.buildTimeoutSec = n;
+    }
     out[name] = cfg;
   }
   return out;
@@ -226,8 +239,11 @@ export function loadTargets(path: string): Targets {
 export function adapterFor(target: TargetConfig): TargetAdapter {
   const base = getAdapter(target.adapter);
   const regen = target.regenerate.length ? target.regenerate : base.regenerateCommand();
+  const build = target.build?.length ? target.build : null;
   return {
     ...base,
+    buildCommand: build ? () => [...build] : base.buildCommand.bind(base),
+    ...(target.buildTimeoutSec !== undefined ? { buildTimeoutSec: target.buildTimeoutSec } : {}),
     containerImage: target.container || base.containerImage,
     regenerateCommand: () => (regen ? [...regen] : null),
     generatedPaths: [...(base.generatedPaths ?? []), ...target.generatedPaths],
