@@ -40,7 +40,7 @@ function validSessionId(id: unknown): string | undefined {
 }
 
 function git(repoDir: string, args: string[]): string {
-  return execFileSync(GIT_BIN, args, { cwd: repoDir, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  return execFileSync(GIT_BIN, args, { cwd: repoDir, encoding: "utf8", windowsHide: true, maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 }
 
 function gitOk(repoDir: string, args: string[]): boolean {
