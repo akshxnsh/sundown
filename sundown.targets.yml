@@ -18,6 +18,9 @@ grafana-go:
     - "pkg/services/featuremgmt/toggles_gen.csv"
     - "pkg/services/featuremgmt/toggles-gitlog.csv"
     - "packages/grafana-data/src/types/featureToggles.gen.ts"
+    - "packages/grafana-runtime/src/internal/openFeature/openfeature.gen.ts"
+    - "packages/grafana-runtime/src/internal/openFeature/openfeature-types.gen.d.ts"
+    - "docs/sources/setup-grafana/configure-grafana/feature-toggles/index.md"
   build:
     - go
     - build
@@ -43,6 +46,9 @@ grafana-ts:
     - "pkg/services/featuremgmt/toggles_gen.csv"
     - "pkg/services/featuremgmt/toggles-gitlog.csv"
     - "packages/grafana-data/src/types/featureToggles.gen.ts"
+    - "packages/grafana-runtime/src/internal/openFeature/openfeature.gen.ts"
+    - "packages/grafana-runtime/src/internal/openFeature/openfeature-types.gen.d.ts"
+    - "docs/sources/setup-grafana/configure-grafana/feature-toggles/index.md"
   build:
     - pnpm
     - exec

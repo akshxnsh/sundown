@@ -122,3 +122,6 @@ Judging weights: Tirion + SonarQube 25 (issues found and fixed), Omega 25 (clear
 ## First trial run findings (2026-12-19, run trial-night-01, killed by me after flag 1)
 - Real-world bugs found by running on Grafana, all fixed through Tirion: Scout registry parser matched 0 of 62 entries; one dotted flag name crashed the whole Scout run (now held); Go baseline run lacked `-v` so no test counted as passing; baseline entries were bare test names while Court expected `unit:Test`. Flag 1 was held by the Court loop after 2 send-backs ("step court over 1200s"), which is the designed hold behaviour, but I stopped the run to save Tirion usage and fixed the bugs first. Local branches from this run were deleted; nothing was pushed.
 - SonarQube: `akshxnsh_sundown-grafana` has no analysis at all (see docs/for-the-morning.md), so PRs there end "held: SonarQube result unavailable".
+
+## Hand edit: generatedPaths for Grafana (2026-12-19)
+Config only: added the openfeature `.gen.ts`/`.gen.d.ts` files and the feature-toggles docs index to `generatedPaths` of both Grafana targets (they are rewritten by `make gen-feature-toggles`), and bumped the count in `src/targets/config.test.ts` from 5 to 8. Without this the read-site rule saw generated files as read sites.
