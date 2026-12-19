@@ -64,6 +64,15 @@ test("closePullRequest passes the comment; both refuse non-allowlisted repos; no
   assert.ok(!Object.keys(gh).some((k) => /merge/i.test(k)));
 });
 
+test("listOpenSundownBranches filters by the given prefix and defaults to sundown/", async () => {
+  const out = JSON.stringify([{ headRefName: "sundown/a" }, { headRefName: "team/x/b" }, { headRefName: "other" }]);
+  const f = fake([() => ({ code: 0, stdout: out }), () => ({ code: 0, stdout: out }), () => ({ code: 0, stdout: out })]);
+  const gh = createGithub(f.run, { allowedRepos: ["me/fork"] });
+  assert.deepEqual(await gh.listOpenSundownBranches("me/fork"), ["sundown/a"]);
+  assert.deepEqual(await gh.listOpenSundownBranches("me/fork", "team/x/"), ["team/x/b"]);
+  await assert.rejects(gh.listOpenSundownBranches("me/fork", "../x/"), /invalid branch prefix/);
+});
+
 test("openPullRequest refuses non-main base and non-allowlisted repo without calling gh", async () => {
   const f = fake([]);
   const gh = createGithub(f.run, { allowedRepos: ["me/fork"] });

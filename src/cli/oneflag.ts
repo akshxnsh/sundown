@@ -14,7 +14,9 @@ import { GIT_BIN } from "../tools/bins.ts";
 import { createRunLog } from "../log.ts";
 import { getAdapter } from "../targets/index.ts";
 import type { TargetAdapter } from "../targets/index.ts";
-import { adapterFor, loadTargets, sonarProjectKeyFor } from "../targets/config.ts";
+import { adapterFor, DEFAULT_PR, loadTargets, sonarProjectKeyFor } from "../targets/config.ts";
+import type { PrConfig } from "../targets/config.ts";
+import { branchFor } from "../validate.ts";
 
 export const DEFAULT_TARGETS_FILE = "sundown.targets.yml";
 
@@ -45,6 +47,8 @@ export interface OneFlagArgs {
   baseBranch: string;
   /** The target's SonarQube project key; unset without --target. */
   sonarProjectKey?: string;
+  /** The target's `pr` config (defaults without --target). */
+  pr: PrConfig;
 }
 
 export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
@@ -147,6 +151,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
   let resolvedAdapter: TargetAdapter;
   let baseBranch = "main";
   let sonarProjectKey: string | undefined;
+  let pr: PrConfig = { ...DEFAULT_PR, labels: [] };
   if (values.target) {
     const tm = TARGET_KEY_RE.exec(values.target);
     if (!TARGET_KEY_RE.test(values.target) || !tm) throw new Error(`invalid --target ${JSON.stringify(values.target)}`);
@@ -167,6 +172,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
     resolvedAdapter = adapterFor(t);
     baseBranch = t.baseBranch;
     sonarProjectKey = sonarProjectKeyFor(t);
+    pr = t.pr;
   } else {
     if (values.repo === "gitaly") repo = "gitaly";
     else if (values.repo === "mattermost") repo = "mattermost";
@@ -179,6 +185,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
     target,
     resolvedAdapter,
     baseBranch,
+    pr,
     ...(sonarProjectKey ? { sonarProjectKey } : {}),
     flag,
     flagFile,
@@ -207,13 +214,14 @@ async function main(): Promise<number> {
     evidence: a.evidence,
     retryReason: a.retryReason,
     adapter,
+    branchPrefix: a.pr.branchPrefix,
     log: log as { write: (e: any) => unknown },
   });
   if (surgery.noChanges) {
     console.log(JSON.stringify({ ok: false, reason: "no changes", branch: surgery.branch, tirionOk: surgery.tirionOk }));
     return 1;
   }
-  const branch = `sundown/${a.flag}`;
+  const branch = branchFor(a.flag, a.pr.branchPrefix);
   const surgeonCommit = execFileSync(GIT_BIN, ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8", windowsHide: true }).trim();
   let checks: Check[] = await runChecks123({
     repoDir,
@@ -231,6 +239,7 @@ async function main(): Promise<number> {
       flag: a.flag,
       failureOutput: behaviour.detail,
       adapter,
+      branchPrefix: a.pr.branchPrefix,
       log: log as { write: (e: any) => unknown },
     });
     if (!medic.noChanges) {

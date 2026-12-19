@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { goAdapter } from "../targets/go.ts";
 import { buildPrBody, checkSonar, decideVerdict, type Check } from "./court.ts";
 import type { Gate, Sonar } from "../tools/sonar.ts";
 
@@ -63,6 +64,46 @@ test("buildPrBody contains every section", () => {
   for (const s of ["FeatX", "flags.go:10", "a.go", "b.go", "removed: 40", "added: 3", "./a:TestA", "a_test.go", "OK", "sess-1"]) {
     assert.ok(body.includes(s), s);
   }
+});
+
+const base = {
+  flag: "FeatX", evidence: ["flags.go:10"], filesChanged: [], linesRemoved: 1, linesAdded: 0,
+  testsKept: [], testsChanged: [], gate: "OK", retries: 0, tirionSessionId: "s",
+};
+
+test("buildPrBody: no review facts, no section, no marker", () => {
+  const body = buildPrBody(base);
+  assert.ok(!body.includes("How to review"));
+  assert.ok(!body.includes("<!-- sundown:"));
+});
+
+test("buildPrBody: How to review lists only facts that exist", () => {
+  const review = { adapter: goAdapter, changedPaths: ["flags.go", "pkg/use.go", "x.pb.go", "pkg/use_test.go"] };
+  const body = buildPrBody({ ...base, review });
+  assert.match(body, /## How to review\n\n- Read sites removed: 1 \(`pkg\/use\.go`\)/);
+  assert.match(body, /- Generated files regenerated: `x\.pb\.go`/);
+  assert.match(body, /- Test files changed: `pkg\/use_test\.go`/);
+  assert.ok(body.includes(`- Run the tests: \`${goAdapter.testCommand({ units: goAdapter.unitsFor(review.changedPaths) }).join(" ")}\``));
+  assert.ok(!body.includes("on by default"));
+  const only = buildPrBody({ ...base, review: { adapter: goAdapter, changedPaths: ["flags.go"] } });
+  assert.ok(!only.includes("Read sites") && !only.includes("Generated files") && !only.includes("Test files changed"));
+});
+
+test("buildPrBody: on-by-default line needs matching evidence", () => {
+  const line = "This flag was on by default, so behaviour on the default path is unchanged by construction; the off path is deleted.";
+  const review = { adapter: goAdapter, changedPaths: ["flags.go"] };
+  assert.ok(buildPrBody({ ...base, evidence: ["flags.go:10", "on by default"], review }).includes(line));
+  assert.ok(!buildPrBody({ ...base, review }).includes(line));
+});
+
+test("buildPrBody: footer then marker last, marker once, rest unchanged", () => {
+  const plain = buildPrBody(base);
+  const body = buildPrBody({ ...base, bodyFooter: "See docs", runId: "run-12345" });
+  const marker = "<!-- sundown: flag=FeatX run=run-12345 -->";
+  assert.equal(body.split(marker).length, 2);
+  assert.ok(body.endsWith(`See docs\n\n${marker}\n`));
+  assert.ok(body.startsWith(plain));
+  assert.throws(() => buildPrBody({ ...base, flag: "a-b", runId: "run-12345" }));
 });
 
 const pass: Check = { name: "build", passed: true, detail: "ok" };

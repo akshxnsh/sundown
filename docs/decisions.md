@@ -144,3 +144,6 @@ Scout registry parser; odd flag names; Go verbose baseline; baseline `unit:name`
 
 ## 2026-12-20 Merge main into PR 13 (court.ts)
 Conflict in `checkBehaviour` between PR 12 (failure messages, headTailLines) and PR 13 (timedOut flag). Kept both sides unchanged; no new logic.
+
+## 2026-12-20 Merge main into PR 11 (run.ts, config.ts)
+Conflicts in imports, `realDeps` signature/call and `TARGET_KEYS`. Kept both sides (preflight imports + PR config; `courtParallel` + `pr` keys). No new logic.

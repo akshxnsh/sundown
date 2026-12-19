@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { reportToPullRequest, sendBackLines } from "./prReport.ts";
+import { goAdapter } from "../targets/go.ts";
 import type { CourtVerdict, QueueEntry, SurgeryResult } from "../types.ts";
 
 const entry: QueueEntry = { repo: "t", flag: "new_ui", decision: "queued", evidence: ["a.go:1"], baselineTests: ["TestA"], owner: "alice" };
@@ -25,7 +26,7 @@ function setup(events: { event: string; flag?: string; data?: unknown }[] = [], 
   };
   const deps = {
     github, warn: (m: string) => void warnings.push(m), repo: "me/fork", repoDir: "/r", baseBranch: "main",
-    adapter: { isTestFile: (p: string) => p.endsWith("_test.go") },
+    adapter: { ...goAdapter, isTestFile: (p: string) => p.endsWith("_test.go") },
     events: () => events,
     numstat: () => [{ path: "a.go", added: 2, removed: 5 }, { path: "a_test.go", added: 1, removed: 0 }],
   };
@@ -57,6 +58,18 @@ test("ready verdict rewrites body, comments the five checks and labels", async (
   assert.match(comment, /^## Court verdict/);
   assert.equal(comment.split("\n").filter((l) => /^\| (boundaries|build|behaviour|leftovers|sonar) \|/.test(l)).length, 5);
   assert.deepEqual(s.calls[2]!.arg.labels, ["sundown", "needs-human-review"]);
+});
+
+test("report body has How to review, footer and one trailing marker", async () => {
+  const s = setup();
+  const verdict: CourtVerdict = { outcome: "ready", attempt: 1, checks: checks(true), prUrl: "https://github.com/me/fork/pull/7" };
+  await reportToPullRequest({ ...s.deps, bodyFooter: "See docs", runId: "run-90000" }, { entry: { ...entry, evidence: ["a.go:1", "on by default"] }, surgery, verdict });
+  const body: string = s.calls[0]!.arg.body;
+  assert.match(body, /## How to review/);
+  assert.match(body, /- Test files changed: `a_test\.go`/);
+  assert.match(body, /on by default, so behaviour/);
+  assert.match(body, /Suggested reviewer: alice\n\nSee docs\n\n<!-- sundown: flag=new_ui run=run-90000 -->\n$/);
+  assert.equal(body.split("<!-- sundown:").length, 2);
 });
 
 test("held verdict with a PR comments the reason and adds sundown-held", async () => {

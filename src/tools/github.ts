@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { safeBranch } from "../validate.ts";
+import { safeBranch, safeBranchPrefix } from "../validate.ts";
 
 export interface CommandResult { code: number | null; stdout: string; stderr: string }
 export type CommandRunner = (cmd: string[]) => Promise<CommandResult>;
@@ -63,14 +63,15 @@ export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: {
   }
 
   return {
-    /** Head refs (`sundown/*` only) of open PRs on a repo. Read-only; throws when gh fails. */
-    async listOpenSundownBranches(repo: string): Promise<string[]> {
+    /** Head refs (`<prefix>*` only, default `sundown/`) of open PRs on a repo. Read-only; throws when gh fails. */
+    async listOpenSundownBranches(repo: string, branchPrefix: string = "sundown/"): Promise<string[]> {
+      const prefix = safeBranchPrefix(branchPrefix);
       const out = await gh(["pr", "list", "--repo", repo, "--state", "open", "--json", "headRefName", "--limit", "200"]);
       const parsed = JSON.parse(out || "[]") as { headRefName?: unknown }[];
       if (!Array.isArray(parsed)) throw new Error("gh pr list returned unexpected JSON");
       return parsed
         .map((p) => p?.headRefName)
-        .filter((h): h is string => typeof h === "string" && h.startsWith("sundown/"));
+        .filter((h): h is string => typeof h === "string" && h.startsWith(prefix));
     },
 
     /** Replaces the body of an existing PR on an allowlisted repo. */
@@ -190,9 +191,9 @@ export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: {
     },
 
     /** Push a sundown/* branch to origin, only if origin is the allowlisted repo. */
-    async pushBranch(o: { repoDir: string; repo: string; branch: string }): Promise<void> {
+    async pushBranch(o: { repoDir: string; repo: string; branch: string; branchPrefix?: string }): Promise<void> {
       if (!allowed.has(o.repo)) throw new Error(`refusing to push: repo "${o.repo}" is not in the allowlist`);
-      safeBranch(o.branch);
+      safeBranch(o.branch, o.branchPrefix);
       const r = await run(["git", "-C", o.repoDir, "remote", "get-url", "origin"]);
       if (r.code !== 0) throw new Error(`could not read origin url: ${r.stderr.trim()}`);
       const url = r.stdout.trim();
