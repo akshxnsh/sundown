@@ -141,3 +141,6 @@ Scout registry parser; odd flag names; Go verbose baseline; baseline `unit:name`
 
 ## Trial night 13 (2026-12-19)
 2 flags, 4 Tirion calls, 31 minutes: `inlineLogDetailsNoScrolls` ready (Grafana PR 7, gate OK, no send-backs); `useSessionStorageForRedirection` (Go + TS, login flow) correctly held after the behaviour check kept failing (TestOAuthLogin_Redirect). Held reasons now appear in the log. Totals so far: 3 ready PRs on real forks (Grafana 4, 6, 7) plus Mattermost 1, all with the SonarQube gate OK and none merged.
+
+## 2026-12-20 Merge main into PR 13 (court.ts)
+Conflict in `checkBehaviour` between PR 12 (failure messages, headTailLines) and PR 13 (timedOut flag). Kept both sides unchanged; no new logic.

@@ -1,0 +1,7 @@
+PASS packages/foo/src/foo.test.ts
+  foo
+    ✓ adds numbers (3 ms)
+    ✓ handles empty input
+    ✕ rejects bad input (12 ms)
+
+Tests: 1 failed, 2 passed, 3 total

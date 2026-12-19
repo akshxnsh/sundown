@@ -1,6 +1,6 @@
-import test from "node:test";
+﻿import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LimitError, LimitNotCleared, Pacer, isLimitError, withLimitPause } from "./pacing.ts";
@@ -139,4 +139,128 @@ test("a flag whose limit never clears is held and the next flag runs", async () 
     limit: { sleep: c.sleep, backoffSec: [10], maxWaitSec: 25 },
   });
   assert.deepEqual(out, [{ flag: "limited", status: "held", reason: "usage limit did not clear" }, { flag: "other", status: "done" }]);
+});
+
+// ---- shared limit wall ----
+const T0 = 1_000_000;
+function wallClock() {
+  let t = T0;
+  const slept: number[] = [];
+  return {
+    slept,
+    now: () => t,
+    set: (v: number) => { t = v; },
+    sleep: async (ms: number) => {
+      slept.push(ms);
+      const target = t + ms;
+      await Promise.resolve();
+      t = Math.max(t, target);
+    },
+  };
+}
+const wallDir = () => mkdtempSync(join(tmpdir(), "wall-"));
+
+test("a noted limit makes the next call wait on the wall without probing", async () => {
+  const c = wallClock();
+  const events: NewLogEvent[] = [];
+  const p = new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 0, sleep: c.sleep, now: c.now });
+  p.attach({ storeRoot: wallDir(), log: { write: (e) => events.push(e) } });
+  p.noteLimit(T0 + 600_000);
+  let probes = 0;
+  await withLimitPause(async () => { await p.beforeTirionCall(); probes++; return "ok"; }, { log: { write: () => undefined }, wall: p, sleep: c.sleep, now: c.now });
+  assert.deepEqual(c.slept, [600_000]);
+  assert.equal(probes, 1);
+  assert.equal(events.filter((e) => e.event === "limit_wait").length, 1);
+});
+
+test("the total wait cap holds the flag with the limit reason and later flags are held at once", async () => {
+  const c = wallClock();
+  const events: NewLogEvent[] = [];
+  const log = { write: (e: NewLogEvent) => events.push(e) };
+  const p = new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 0, sleep: c.sleep, now: c.now });
+  let calls = 0;
+  const d: StepDeps = {
+    runSurgeon: async () => { calls++; throw new Error("usage limit hit"); },
+    runCourtLoop: async () => ({ outcome: "ready", attempt: 1, checks: [] }),
+    report: async () => ({ ok: true }),
+  };
+  const dir = wallDir();
+  const target = { name: "t", repoDir: dir, baseBranch: "main" };
+  const mk = (flag: string): QueueEntry => ({ repo: "t", flag, decision: "queued", evidence: [`f.go:${flag}`], baselineTests: [] });
+  const out = await runFlags({ target, entries: [mk("a"), mk("b"), mk("c")], log, deps: d, runsDir: join(dir, "runs"), pacer: p, maxTotalWaitSec: 900, limit: { sleep: c.sleep, now: c.now, backoffSec: [600] } as never });
+  assert.deepEqual(out.map((o) => o.reason), ["usage limit did not clear", "usage limit did not clear", "usage limit did not clear"]);
+  assert.equal(calls, 2); // flag a twice (probe after the first wait); b and c never call Tirion
+  assert.ok(events.some((e) => e.event === "limit_wall_exhausted"));
+});
+
+test("the wall is reloaded after a kill: waited out while in the future, ignored once passed, corrupt file ignored", () => {
+  const dir = wallDir();
+  const c = wallClock();
+  const a = new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 0, sleep: c.sleep, now: c.now });
+  a.attach({ storeRoot: dir });
+  a.noteLimit(T0 + 300_000);
+  const b = new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 0, sleep: c.sleep, now: c.now });
+  b.attach({ storeRoot: dir });
+  assert.equal(b.blockedUntil(), T0 + 300_000);
+  assert.equal(b.waitedSec(), 300);
+  c.set(T0 + 400_000);
+  const late = new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 0, sleep: c.sleep, now: c.now });
+  late.attach({ storeRoot: dir });
+  assert.equal(late.blockedUntil(), 0);
+  assert.equal(late.waitedSec(), 300);
+  writeFileSync(join(dir, "limit-wall.json"), "{not json");
+  const bad = new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 0, sleep: c.sleep, now: c.now });
+  bad.attach({ storeRoot: dir });
+  assert.equal(bad.blockedUntil(), 0);
+});
+
+test("a resumed Pacer waits out the remainder of a persisted wall", async () => {
+  const dir = wallDir();
+  const c = wallClock();
+  new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 0, sleep: c.sleep, now: c.now }).attach({ storeRoot: dir });
+  const a = new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 0, sleep: c.sleep, now: c.now });
+  a.attach({ storeRoot: dir });
+  a.noteLimit(T0 + 300_000);
+  c.set(T0 + 100_000);
+  const b = new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 0, sleep: c.sleep, now: c.now });
+  b.attach({ storeRoot: dir });
+  await b.beforeTirionCall();
+  assert.deepEqual(c.slept, [200_000]);
+});
+
+test("only one caller probes when the wall expires with three callers waiting", async () => {
+  const c = wallClock();
+  const p = new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 0, sleep: c.sleep, now: c.now });
+  p.noteLimit(T0 + 60_000);
+  let firstSettled = false;
+  let passedBeforeSettle = 0;
+  const caller = async () => {
+    await p.beforeTirionCall();
+    if (!firstSettled) passedBeforeSettle++;
+    await new Promise((r) => setTimeout(r, 10));
+    firstSettled = true;
+    p.settled();
+  };
+  await Promise.all([caller(), caller(), caller()]);
+  assert.equal(passedBeforeSettle, 1);
+});
+
+test("when the probe hits the limit again, waiting callers wait again", async () => {
+  const c = wallClock();
+  const p = new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 0, sleep: c.sleep, now: c.now });
+  p.noteLimit(T0 + 60_000);
+  const order: string[] = [];
+  const prober = (async () => {
+    await p.beforeTirionCall();
+    order.push("probe");
+    await new Promise((r) => setTimeout(r, 10));
+    p.noteLimit(c.now() + 120_000);
+  })();
+  const waiter = (async () => {
+    await p.beforeTirionCall();
+    order.push(`waiter@${c.now() - T0}`);
+    p.settled();
+  })();
+  await Promise.all([prober, waiter]);
+  assert.deepEqual(order, ["probe", "waiter@180000"]);
 });

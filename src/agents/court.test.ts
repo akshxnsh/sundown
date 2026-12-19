@@ -209,7 +209,7 @@ test("behaviour failure lists test names first, then the first message of each (
 
 test("touchedPackages maps go files to unique package dirs", () => {
   assert.deepEqual(
-    touchedPackages(["a/b/x.go", "a/b/y_test.go", "main.go", "README.md", "c/z.go"]).sort(),
+    touchedPackages(["a/b/x.go", "a/b/y_test.go", "main.go", "README.md", "c/z.go"]).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
     [".", "./a/b", "./c"],
   );
 });

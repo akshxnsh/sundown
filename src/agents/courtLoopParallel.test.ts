@@ -36,6 +36,69 @@ function setup(over: Partial<CourtLoopOpts> = {}) {
   return { opts, events, reasons, order, medic: () => medic };
 }
 
+/** checks123 fake that calls the build-passed hook, then runs behaviour; leftovers is tracked for overlap. */
+function overlap(behaviour: Check, leftovers: Check, over: { hooksSeen?: unknown[] } = {}) {
+  let active = 0;
+  const st = { max: 0 };
+  const track = async <T>(fn: () => T): Promise<T> => {
+    active++;
+    st.max = Math.max(st.max, active);
+    try { await wait(15); return fn(); } finally { active--; }
+  };
+  const checks123: CourtLoopOpts["checks123"] = async (_role, hooks) => {
+    over.hooksSeen?.push(hooks);
+    hooks?.onBuildPassed?.();
+    await track(() => 0);
+    return [ok("boundaries"), ok("build"), behaviour];
+  };
+  const leftoversFn = () => track(() => leftovers);
+  return { st, checks123, leftoversFn };
+}
+const behaviourBad: Check = { name: "behaviour", passed: false, detail: "failing tests: TestA" };
+const leftBad: Check = { name: "leftovers", passed: false, detail: "a.go:3 unused helper oldHelper" };
+
+test("behaviour and leftovers overlap by default; courtParallel 1 never overlaps; same Check arrays", async () => {
+  const run = async (courtParallel: number) => {
+    const f = overlap(behaviourBad, leftBad);
+    const s = setup({ checks123: f.checks123, leftovers: f.leftoversFn, courtParallel, maxRetries: 0 });
+    return { v: await runCourtLoop(s.opts), max: f.st.max };
+  };
+  const par = await run(2);
+  const ser = await run(1);
+  assert.equal(par.max, 2);
+  assert.equal(ser.max, 1);
+  assert.deepEqual(par.v.checks, ser.v.checks);
+  assert.deepEqual(par.v.checks.map((c) => c.name), ["boundaries", "build", "behaviour", "leftovers", "flagGone", "sonar"]);
+});
+
+test("both failures reach the Surgeon in one round, behaviour before leftovers", async () => {
+  const f = overlap(behaviourBad, leftBad);
+  const s = setup({ checks123: f.checks123, leftovers: f.leftoversFn, maxRetries: 1 });
+  await runCourtLoop(s.opts);
+  const reason = s.reasons[1]!;
+  assert.ok(reason.includes("TestA") && reason.includes("oldHelper"));
+  assert.ok(reason.indexOf("TestA") < reason.indexOf("oldHelper"));
+  assert.equal(s.medic(), 2, "Test Medic still runs on a behaviour failure");
+});
+
+test("a contention timeout is infra, never a pass, and is retried alone", async () => {
+  const hooksSeen: unknown[] = [];
+  let n = 0;
+  const timeoutBehaviour: Check = { name: "behaviour", passed: false, infra: true, detail: "touched units: timed out" };
+  const f = overlap(timeoutBehaviour, ok("leftovers"), { hooksSeen });
+  const checks123: CourtLoopOpts["checks123"] = async (role, hooks) => {
+    const r = await f.checks123(role, hooks);
+    return ++n === 1 ? r : [ok("boundaries"), ok("build"), ok("behaviour")];
+  };
+  const s = setup({ checks123, leftovers: f.leftoversFn });
+  const v = await runCourtLoop(s.opts);
+  assert.deepEqual(s.events.filter((e) => e.event === "infra_retry").map((e) => e.data.check), ["behaviour"]);
+  assert.equal(v.outcome, "ready");
+  assert.notEqual((hooksSeen[0] as { parallel?: boolean }).parallel, undefined);
+  assert.equal(hooksSeen[1], undefined, "the retry runs without overlap");
+  assert.equal(s.medic(), 0, "infra never triggers Test Medic");
+});
+
 test("checks pass + sonar green -> ready", async () => {
   const s = setup();
   const v = await runCourtLoop(s.opts);
@@ -103,7 +166,7 @@ test("sonar starts before local checks; verdict waits for sonar even when checks
   const v = await runCourtLoop(s.opts);
   assert.deepEqual(s.order, ["openPr", "sonarStart", "checks123Start", "checks123End", "sonarEnd"]);
   assert.equal(v.outcome, "held");
-  assert.deepEqual(v.checks.map((c) => c.name), ["boundaries", "sonar"]);
+  assert.deepEqual(v.checks.map((c) => c.name), ["boundaries", "leftovers", "flagGone", "sonar"]);
 });
 
 test("real parallelism: 200ms checks + 200ms sonar finish well under 380ms", async () => {
@@ -273,38 +336,113 @@ test("resume still skips surgeon/medic and pushes + starts sonar before the chec
   assert.deepEqual(s.order, ["openPr", "sonarStart", "checks123"]);
 });
 
-// Build failure sends back at once and never waits for Sonar.
+// A build failure skips only what depends on it; Sonar still runs and is part of the send-back.
 const buildBad = (): Check[] => [ok("boundaries"), { name: "build", passed: false, detail: "main.go:9: undefined: foo" }];
-const never = () => new Promise<Check>(() => {});
 
-test("build fails -> immediate retry, sonar never awaited, no sonar in checks or reason", async () => {
+test("build fails -> dependents skipped, independents and sonar still run, one send-back", async () => {
   let calls = 0;
+  let leftoverCalls = 0;
+  const flagScopes: (string | undefined)[] = [];
   const s = setup({
     checks123: async () => (++calls === 1 ? buildBad() : good()),
-    sonar: async (p) => (p.headSha === "sha1" ? never() : ok("sonar")),
+    leftovers: async () => { leftoverCalls++; return ok("leftovers"); },
+    flagGone: async (scope) => { flagScopes.push(scope); return ok("flagGone"); },
+    sonar: async (p) => (p.headSha === "sha1" ? red : ok("sonar")),
     openPr: (() => { let n = 0; return async () => pr(`sha${++n}`); })(),
   });
   const v = await runCourtLoop(s.opts);
   assert.equal(v.outcome, "ready");
   assert.equal(v.attempt, 2);
   assert.match(s.reasons[1]!, /undefined: foo/);
-  assert.doesNotMatch(s.reasons[1]!, /sonar|AX-/i);
-  const sk = s.events.find((e) => e.event === "sonar_skipped");
-  assert.deepEqual(sk.data, { attempt: 1, headSha: "sha1", reason: "build failed" });
-  const t = s.events.find((e) => e.event === "court_timing");
-  assert.equal(t.data.waitedMs, 0);
-  assert.equal(t.data.sonarMs, 0);
-  assert.ok(t.data.savedMs >= 0);
+  assert.match(s.reasons[1]!, /AX-1/);
+  assert.doesNotMatch(s.reasons[1]!, /skipped/);
+  assert.equal(s.events.filter((e) => e.event === "send_back").length, 1);
+  assert.equal(s.events.filter((e) => e.event === "sonar_skipped").length, 0);
+  assert.equal(leftoverCalls, 1, "leftovers skipped in round 1");
+  assert.deepEqual(flagScopes, ["nonTest", "all"]);
 });
 
-test("build fails on every attempt -> held after the retry limit without sonar", async () => {
-  const s = setup({ checks123: async () => buildBad(), sonar: never });
+test("build fails: Check list shows `skipped (build failed)`, never passed", async () => {
+  const s = setup({ maxRetries: 0, checks123: async () => buildBad() });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.outcome, "held");
+  assert.deepEqual(v.checks.map((c) => c.name), ["boundaries", "build", "behaviour", "leftovers", "flagGone", "sonar"]);
+  for (const n of ["behaviour", "leftovers"]) {
+    const c = v.checks.find((x) => x.name === n)!;
+    assert.equal(c.passed, false);
+    assert.equal(c.skipped, true);
+    assert.equal(c.detail, "skipped (build failed)");
+  }
+  assert.equal(v.checks.find((c) => c.name === "flagGone")!.passed, true);
+  assert.equal(v.checks.find((c) => c.name === "sonar")!.passed, true);
+});
+
+test("build fails + flag still in non-test code + sonar red -> ONE round reports all", async () => {
+  const flagBad: Check = { name: "flagGone", passed: false, detail: "still references f: a.go:1" };
+  let calls = 0;
+  const s = setup({
+    checks123: async () => (++calls === 1 ? buildBad() : good()),
+    flagGone: async (scope) => (scope === "nonTest" && calls === 1 ? flagBad : ok("flagGone")),
+    sonar: async (p) => (p.headSha === "sha1" ? red : ok("sonar")),
+    openPr: (() => { let n = 0; return async () => pr(`sha${++n}`); })(),
+  });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.attempt, 2);
+  assert.match(s.reasons[1]!, /undefined: foo/);
+  assert.match(s.reasons[1]!, /still references f/);
+  assert.match(s.reasons[1]!, /AX-1/);
+  assert.equal(s.events.filter((e) => e.event === "send_back").length, 1);
+});
+
+test("build fails on every attempt -> held after the retry limit", async () => {
+  const s = setup({ checks123: async () => buildBad() });
   const v = await runCourtLoop(s.opts);
   assert.equal(v.outcome, "held");
   assert.equal(v.attempt, 3);
-  assert.deepEqual(v.checks.map((c) => c.name), ["boundaries", "build"]);
-  assert.equal(s.events.filter((e) => e.event === "sonar_skipped").length, 3);
   assert.equal(s.events.filter((e) => e.event === "send_back").length, 2);
+});
+
+test("sonar infra failure then success does not call checks (build/test) again", async () => {
+  let checkCalls = 0;
+  let leftoverCalls = 0;
+  let flagCalls = 0;
+  let sonarCalls = 0;
+  const s = setup({
+    checks123: async () => { checkCalls++; return good(); },
+    leftovers: async () => { leftoverCalls++; return ok("leftovers"); },
+    flagGone: async () => { flagCalls++; return ok("flagGone"); },
+    sonar: async () => (++sonarCalls === 1 ? { name: "sonar", passed: false, infra: true, detail: "net down" } : ok("sonar")),
+  });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.outcome, "ready");
+  assert.equal(sonarCalls, 2);
+  assert.deepEqual([checkCalls, leftoverCalls, flagCalls], [1, 1, 1]);
+});
+
+test("a failed or skipped result is never reused: build infra retry re-runs checks, dependents run after", async () => {
+  let c = 0;
+  let leftoverCalls = 0;
+  const s = setup({
+    checks123: async () => (++c === 1 ? [ok("boundaries"), { name: "build", passed: false, infra: true, detail: "docker down" }] : good()),
+    leftovers: async () => { leftoverCalls++; return ok("leftovers"); },
+  });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.outcome, "ready");
+  assert.equal(c, 2);
+  assert.equal(leftoverCalls, 1, "skipped leftovers ran once the build was fine");
+  assert.ok(v.checks.every((x) => x.passed && !x.skipped));
+});
+
+test("nonTest flagGone pass is re-run in full scope once the rest is green", async () => {
+  let c = 0;
+  const scopes: (string | undefined)[] = [];
+  const s = setup({
+    checks123: async () => (++c === 1 ? [ok("boundaries"), { name: "build", passed: false, infra: true, detail: "docker down" }] : good()),
+    flagGone: async (scope) => { scopes.push(scope); return ok("flagGone"); },
+  });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.outcome, "ready");
+  assert.deepEqual(scopes, ["nonTest", "all"]);
 });
 
 test("build infra failure is still retried then held", async () => {

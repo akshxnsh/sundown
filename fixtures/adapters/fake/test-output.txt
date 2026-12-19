@@ -1,0 +1,1 @@
+fake adapter output: nothing is parsed

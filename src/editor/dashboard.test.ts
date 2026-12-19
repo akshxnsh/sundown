@@ -94,7 +94,7 @@ test("CLI writes the md, html and index files", () => {
     const out = JSON.parse(r.stdout.trim().split("\n").pop()!);
     assert.equal(out.ok, true);
     assert.equal(out.files.length, 3);
-    assert.deepEqual(readdirSync(join(dir, "report")).sort(), ["2026-01-01.html", "2026-01-01.md", "index.html"]);
+    assert.deepEqual(readdirSync(join(dir, "report")).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), ["2026-01-01.html", "2026-01-01.md", "index.html"]);
     assert.match(readFileSync(join(dir, "report", "index.html"), "utf8"), /href="2026-01-01\.html"/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
