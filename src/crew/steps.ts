@@ -21,7 +21,7 @@ export interface StepTarget {
 }
 
 /** Fixed per-step limits in seconds. */
-export const STEP_LIMITS_SEC: Record<string, number> = { surgeon: 900, testMedic: 600, court: 1200 };
+export const STEP_LIMITS_SEC: Record<string, number> = { surgeon: 900, testMedic: 600, court: 2700 };
 export const DEFAULT_STEP_LIMIT_SEC = 300;
 
 export function limitFor(stepName: string, overrides?: Record<string, number>): number {
@@ -114,6 +114,8 @@ export interface CourtContext {
   entry: QueueEntry;
   log: StepLog;
   surgery: SurgeryResult;
+  /** Court calls this once the PR is open so a later step timeout keeps the PR url. */
+  onPr?: (pr: { number: number; url: string }) => void;
 }
 
 export interface StepDeps {
@@ -202,8 +204,8 @@ export async function testMedicStep(a: StepArgs, surgery: SurgeryResult, timer: 
   return tirionCall(a, timer, () => run({ repoDir: a.target.repoDir, flag: safeFlagName(a.entry.flag), failureOutput, log: a.log }));
 }
 
-export async function courtStep(a: StepArgs, surgery: SurgeryResult, timer: PausableTimer = { pause() {}, resume() {} }): Promise<Json> {
-  const ctx: CourtContext = { target: a.target, entry: a.entry, log: a.log, surgery };
+export async function courtStep(a: StepArgs, surgery: SurgeryResult, timer: PausableTimer = { pause() {}, resume() {} }, onPr?: CourtContext["onPr"]): Promise<Json> {
+  const ctx: CourtContext = { target: a.target, entry: a.entry, log: a.log, surgery, ...(onPr ? { onPr } : {}) };
   const verdict = await tirionCall(a, timer, () => a.deps.runCourtLoop(ctx));
   return verdict as unknown as Json;
 }
@@ -221,6 +223,7 @@ export interface FlagOutcome {
 
 interface FlagState {
   heldReason?: string;
+  prUrl?: string;
 }
 
 function holdReasonOf(e: unknown): string | undefined {
@@ -241,8 +244,8 @@ export function flagSteps(a: StepArgs, state: FlagState = {}): Step[] {
         const reason = holdReasonOf(e);
         if (reason === undefined) throw e;
         state.heldReason = reason;
-        a.log.write({ agent: "system", event: "flag_held", flag: a.entry.flag, data: { step: name, reason } });
-        return { held: true, reason };
+        a.log.write({ agent: "system", event: "flag_held", flag: a.entry.flag, data: { step: name, reason, ...(state.prUrl ? { prUrl: state.prUrl } : {}) } });
+        return { held: true, reason, ...(state.prUrl ? { prUrl: state.prUrl } : {}) };
       }
     },
   });
@@ -252,7 +255,7 @@ export function flagSteps(a: StepArgs, state: FlagState = {}): Step[] {
     guarded("surgeon", (t) => surgeonStep(a, t)),
     guarded("testMedic", (t, r) => testMedicStep(a, surgeryOf(r), t)),
     guarded("court", async (t, r) => {
-      const verdict = (await courtStep(a, surgeryOf(r), t)) as unknown as CourtVerdict;
+      const verdict = (await courtStep(a, surgeryOf(r), t, (pr) => { state.prUrl = pr.url; })) as unknown as CourtVerdict;
       if (verdict.outcome === "held") state.heldReason = verdict.reasonForSurgeon ?? "court held the flag";
       return verdict as unknown as Json;
     }),

@@ -31,6 +31,8 @@ export interface CourtVerdict {
     detail: string;
     sonarIssueKeys?: string[];
     infra?: boolean; // failure is an infrastructure problem, not the surgeon's fault
+    sonarStatus?: string; // sonar check only: gate status seen
+    timedOut?: boolean; // sonar check only: the wait ran out
   }[];
   prUrl?: string;
   reasonForSurgeon?: string;

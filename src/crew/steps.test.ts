@@ -38,7 +38,7 @@ function deps(over: Partial<StepDeps> = {}): StepDeps & { reported: string[] } {
 test("limits per step", () => {
   assert.equal(limitFor("surgeon"), 900);
   assert.equal(limitFor("testMedic"), 600);
-  assert.equal(limitFor("court"), 1200);
+  assert.equal(limitFor("court"), 2700);
   assert.equal(limitFor("report"), 300);
 });
 
@@ -62,6 +62,20 @@ test("a step timeout holds the flag and the next flag still runs", async () => {
   ]);
   assert.deepEqual(d.reported, ["fast"]);
   assert.ok(s.events.some((e) => e.event === "flag_held" && e.flag === "slow"));
+});
+
+test("a court timeout after the pr opened still logs the pr url", async () => {
+  const s = setup();
+  const d = deps({
+    runCourtLoop: async (ctx) => {
+      ctx.onPr?.({ number: 7, url: "https://example.test/pr/7" });
+      return new Promise<CourtVerdict>(() => undefined);
+    },
+  });
+  const out = await runFlags({ target: s.target, entries: [entry("f")], log: s.log, deps: d, runsDir: s.runsDir, limitsSec: { court: 0.05 } });
+  assert.equal(out[0]!.status, "held");
+  const held = s.events.find((e) => e.event === "flag_held")!;
+  assert.equal((held.data as any).prUrl, "https://example.test/pr/7");
 });
 
 test("a request for human input holds the flag", async () => {

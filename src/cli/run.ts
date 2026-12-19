@@ -236,7 +236,7 @@ function head(repoDir: string): string {
   return execFileSync(GIT_BIN, ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8", windowsHide: true }).trim();
 }
 
-export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; adapter: ReturnType<typeof adapterFor>; log: StepLog }): StepDeps {
+export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; adapter: ReturnType<typeof adapterFor>; log: StepLog }): StepDeps {
   const { repoDir, baseBranch, adapter } = o;
   const github = createGithub(undefined, { allowedRepos: [o.repo] });
   const sonarProject = process.env.SONAR_PROJECT_KEY ?? "";
@@ -252,6 +252,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
       return runCourtLoop({
         flag,
         log: ctx.log,
+        ...(ctx.onPr ? { onPr: ctx.onPr } : {}),
         // Attempt 1 is the Surgeon step that already ran; later attempts carry the send-back reason.
         surgeon: async (retryReason) => {
           if (retryReason === undefined) return ctx.surgery;
@@ -290,7 +291,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
           });
           return { number: pr.number, url: pr.url, headSha: head(repoDir) };
         },
-        sonar: (pr) => checkSonar({ sonar: createSonar({ projectKey: sonarProject }), prNumber: pr.number, headSha: pr.headSha }),
+        sonar: (pr) => checkSonar({ sonar: createSonar({ projectKey: sonarProject }), prNumber: pr.number, headSha: pr.headSha, timeoutSec: o.sonarWaitSec }),
         reason: (checks) => writeReason({ flag, checks, log: ctx.log }),
       });
     },
@@ -309,7 +310,7 @@ function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
     makeDeps: (log) => {
       if (!targetName) throw new Error("no target");
       const t = targets[targetName]!;
-      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: "main", generatedPaths: t.generatedPaths, adapter: adapterFor(t), log });
+      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: "main", generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, adapter: adapterFor(t), log });
     },
     target: { name: targetName ?? "", repoDir: targetName ? resolve(targets[targetName]!.localDir) : "", baseBranch: "main" },
     pacer: new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 30 }),

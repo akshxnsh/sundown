@@ -24,6 +24,8 @@ export interface TargetConfig {
   /** Build check command words; falls back to the adapter's. */
   build?: string[];
   buildTimeoutSec?: number;
+  /** Seconds Court waits for the SonarQube gate; default 600. */
+  sonarWaitSec?: number;
 }
 
 export type Targets = Record<string, TargetConfig>;
@@ -153,7 +155,7 @@ export function parseYamlSubset(text: string, src = "targets"): Dict {
   return root;
 }
 
-const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline", "build", "buildTimeoutSec"];
+const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline", "build", "buildTimeoutSec", "sonarWaitSec"];
 const DISCOVERY_KEYS = ["globs", "onByDefault", "ageSource"];
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 
@@ -225,6 +227,14 @@ export function parseTargets(text: string, src = "targets"): Targets {
         throw new Error(`${where} buildTimeoutSec must be a positive whole number, got ${JSON.stringify(raw)}`);
       }
       cfg.buildTimeoutSec = n;
+    }
+    if (t.sonarWaitSec !== undefined && t.sonarWaitSec !== "") {
+      const raw = str(t.sonarWaitSec, `${where} sonarWaitSec`);
+      const n = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n <= 0) {
+        throw new Error(`${where} sonarWaitSec must be a positive whole number, got ${JSON.stringify(raw)}`);
+      }
+      cfg.sonarWaitSec = n;
     }
     out[name] = cfg;
   }

@@ -22,6 +22,8 @@ export interface CourtLoopOpts {
   sonar: (pr: CourtPr) => Promise<Check>;
   /** Writes the specific send-back reason. */
   reason: (checks: Check[]) => Promise<string>;
+  /** Called once the PR is open. */
+  onPr?: (pr: CourtPr) => void;
   log: { write(event: NewLogEvent): unknown };
   maxRetries?: number;
 }
@@ -49,7 +51,14 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
       if (checks.every((c) => c.passed)) {
         const pr = await o.openPr();
         prUrl = pr.url;
-        checks = [...checks, await o.sonar(pr)];
+        o.onPr?.(pr);
+        const ev = (event: string, data: Record<string, unknown>) => o.log.write({ agent: "court", event, flag: o.flag, data } as NewLogEvent);
+        ev("push", { attempt });
+        ev("pr_opened", { prNumber: pr.number, prUrl: pr.url });
+        ev("sonar_wait", { headSha: pr.headSha });
+        const sonar = await o.sonar(pr);
+        ev("sonar_result", { status: sonar.sonarStatus ?? (sonar.passed ? "OK" : "ERROR"), issueKeys: sonar.sonarIssueKeys ?? [], timedOut: sonar.timedOut ?? false });
+        checks = [...checks, sonar];
       }
     }
 
@@ -60,7 +69,7 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
         attempt,
         checks,
         ...(prUrl ? { prUrl } : {}),
-        reasonForSurgeon: infra.map((c) => c.detail).join("\n"),
+        reasonForSurgeon: infra.map((c) => (c.name === "sonar" ? "SonarQube result unavailable" : c.detail)).join("\n"),
       };
     }
 

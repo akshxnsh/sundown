@@ -418,11 +418,15 @@ export async function checkLeftovers(o: {
   return { name, passed: false, detail: lines.join("\n") + more };
 }
 
+/** Default SonarQube wait when no timeout is given (per-target sonarWaitSec overrides). */
+export const DEFAULT_SONAR_WAIT_SEC = 600;
+
 /** Check 5: SonarQube gate on the PR. Only an OK gate passes; PENDING after timeout holds the flag. */
 export async function checkSonar(o: { sonar: Sonar; prNumber: number; headSha: string; timeoutSec?: number }): Promise<Check> {
   const name = "sonar" as const;
-  const gate = await o.sonar.waitForGate(o.prNumber, { headSha: o.headSha, timeoutSec: o.timeoutSec });
-  if (gate.status === "OK") return { name, passed: true, detail: "quality gate OK" };
+  const gate = await o.sonar.waitForGate(o.prNumber, { headSha: o.headSha, timeoutSec: o.timeoutSec ?? DEFAULT_SONAR_WAIT_SEC });
+  const seen = { sonarStatus: gate.status, ...(gate.timedOut ? { timedOut: true } : {}) };
+  if (gate.status === "OK") return { name, passed: true, detail: "quality gate OK", ...seen };
   if (gate.status === "ERROR") {
     const failed = gate.conditions.filter((c) => c.status !== "OK");
     const issues = await o.sonar.getPullRequestIssues(o.prNumber);
@@ -431,10 +435,10 @@ export async function checkSonar(o: { sonar: Sonar; prNumber: number; headSha: s
       ...failed.map((c) => `condition ${c.metric}: ${c.status}${c.actual !== undefined ? ` (actual ${c.actual})` : ""}`),
       ...issues.map((i) => `${i.key}: ${i.message}`),
     ];
-    return { name, passed: false, detail: lines.join("\n"), sonarIssueKeys: issues.map((i) => i.key) };
+    return { name, passed: false, detail: lines.join("\n"), sonarIssueKeys: issues.map((i) => i.key), ...seen };
   }
   // PENDING, UNAVAILABLE and NONE are not the surgeon's fault.
-  return { name, passed: false, infra: true, detail: gate.status === "PENDING" ? "no gate result" : `gate status ${gate.status}: no gate result` };
+  return { name, passed: false, infra: true, detail: gate.status === "PENDING" ? "no gate result" : `gate status ${gate.status}: no gate result`, ...seen };
 }
 
 /** Markdown PR description (see docs/PLAN.md "Trust and verification"). */
