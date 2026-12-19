@@ -86,7 +86,16 @@ export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: {
       const url = r.stdout.trim();
       const okUrls = [`https://github.com/${o.repo}`, `https://github.com/${o.repo}.git`, `git@github.com:${o.repo}`, `git@github.com:${o.repo}.git`];
       if (!okUrls.includes(url)) throw new Error(`refusing to push: origin "${url}" does not match allowlisted repo "${o.repo}"`);
-      const p = await run(["git", "-C", o.repoDir, "push", "--force-with-lease", "origin", o.branch]);
+      // The remote branch may exist from an earlier run; learn its sha so the lease is not "stale info".
+      let remoteSha = "";
+      const fetched = await run(["git", "-C", o.repoDir, "fetch", "origin", o.branch]);
+      if (fetched.code === 0) {
+        const rev = await run(["git", "-C", o.repoDir, "rev-parse", "FETCH_HEAD"]);
+        if (rev.code === 0 && /^[0-9a-f]{40,64}$/i.test(rev.stdout.trim())) remoteSha = rev.stdout.trim();
+      }
+      const p = remoteSha
+        ? await run(["git", "-C", o.repoDir, "push", `--force-with-lease=${o.branch}:${remoteSha}`, "origin", o.branch])
+        : await run(["git", "-C", o.repoDir, "push", "-u", "origin", o.branch]);
       if (p.code !== 0) throw new Error(`git push failed (${p.code}): ${p.stderr.trim()}`);
     },
 

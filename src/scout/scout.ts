@@ -66,7 +66,7 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
       }
       let base: Awaited<ReturnType<typeof recordBaseline>>;
       try {
-        base = await baseline({ repoDir, flag: c.name, flagFile: c.file, adapter });
+        base = await baseline({ repoDir, flag: c.name, flagFile: c.file, adapter, generatedPaths: target.generatedPaths });
       } catch (e) {
         base = { units: [], passing: [], failing: [], usable: false, readSites: [], detail: `baseline failed: ${e instanceof Error ? e.message : String(e)}` };
       }

@@ -55,13 +55,28 @@ test("getPrChecks accepts exit code 8 with JSON, rejects otherwise", async () =>
   await assert.rejects(gh.getPrChecks("me/fork", 3), /nope/);
 });
 
-test("pushBranch pushes with force-with-lease when origin matches", async () => {
+test("pushBranch fetches the existing remote branch and leases on its sha", async () => {
+  const sha = "a".repeat(40);
   const f = fake([
     () => ({ code: 0, stdout: "https://github.com/me/fork.git\n" }),
     () => ({ code: 0, stdout: "" }),
+    () => ({ code: 0, stdout: `${sha}\n` }),
+    () => ({ code: 0, stdout: "" }),
   ]);
   await createGithub(f.run, { allowedRepos: ["me/fork"] }).pushBranch({ repoDir: "/r", repo: "me/fork", branch: "sundown/x" });
-  assert.deepEqual(f.calls[1], ["git", "-C", "/r", "push", "--force-with-lease", "origin", "sundown/x"]);
+  assert.deepEqual(f.calls[1], ["git", "-C", "/r", "fetch", "origin", "sundown/x"]);
+  assert.deepEqual(f.calls[3], ["git", "-C", "/r", "push", `--force-with-lease=sundown/x:${sha}`, "origin", "sundown/x"]);
+});
+
+test("pushBranch does a plain -u push when the remote branch does not exist", async () => {
+  const f = fake([
+    () => ({ code: 0, stdout: "https://github.com/me/fork.git\n" }),
+    () => ({ code: 128, stdout: "", stderr: "fatal: couldn't find remote ref sundown/x" }),
+    () => ({ code: 0, stdout: "" }),
+  ]);
+  await createGithub(f.run, { allowedRepos: ["me/fork"] }).pushBranch({ repoDir: "/r", repo: "me/fork", branch: "sundown/x" });
+  assert.equal(f.calls.length, 3);
+  assert.deepEqual(f.calls[2], ["git", "-C", "/r", "push", "-u", "origin", "sundown/x"]);
 });
 
 test("pushBranch refuses wrong remote and wrong branch", async () => {

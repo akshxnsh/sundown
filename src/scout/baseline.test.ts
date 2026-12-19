@@ -62,6 +62,19 @@ test("readSites: registry+generated+csv only is empty; one source file counts", 
   }
 });
 
+test("readSites: files matching configured generatedPaths are not read sites", async () => {
+  const d = repo({ "reg/registry.go": "package reg // my_flag\n", "pkg/toggles_gen.go": "package pkg // my_flag\n", "data/flags.csv": "my_flag\n" });
+  try {
+    const r = fake({ exitCode: 0, output: "" });
+    const a = await recordBaseline({ repoDir: d, flag: "my_flag", flagFile: "reg/registry.go", adapter: goAdapter, runner: r });
+    assert.deepEqual(a.readSites, ["pkg/toggles_gen.go"]);
+    const b = await recordBaseline({ repoDir: d, flag: "my_flag", flagFile: "reg/registry.go", adapter: goAdapter, generatedPaths: ["pkg/*_gen.go"], runner: r });
+    assert.deepEqual(b.readSites, []);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
 test("go: baseline runs verbose so PASS lines appear", async () => {
   const dir = repo(goFiles);
   try {

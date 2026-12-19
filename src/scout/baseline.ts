@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import type { TargetAdapter } from "../targets/adapter.ts";
 import { adapterRun, defaultRunner } from "../agents/court.ts";
 import type { Runner } from "../agents/court.ts";
+import { isGeneratedPath } from "../targets/glob.ts";
 import { GIT_BIN } from "../tools/bins.ts";
 import { resolveInside, safeFlagName } from "../validate.ts";
 
@@ -45,6 +46,8 @@ export async function recordBaseline(o: {
   flag: string;
   flagFile: string;
   adapter: TargetAdapter;
+  /** The target's configured generatedPaths globs. */
+  generatedPaths?: string[];
   runner?: Runner;
   timeoutSec?: number;
 }): Promise<Baseline> {
@@ -53,7 +56,7 @@ export async function recordBaseline(o: {
   const flagFile = o.flagFile.replace(/\\/g, "/");
   const mentions = filesMentioning(o.repoDir, flag).map((f) => f.replace(/\\/g, "/"));
   const files = [...new Set([...mentions, flagFile])];
-  const readSites = [...new Set(mentions)].filter((f) => f !== flagFile && !o.adapter.isGeneratedFile(f) && !isDocsLike(f));
+  const readSites = [...new Set(mentions)].filter((f) => f !== flagFile && !isGeneratedPath(o.adapter, f, o.generatedPaths) && !isDocsLike(f));
   const units = [...new Set(o.adapter.unitsFor(files))];
   const none = (detail: string): Baseline => ({ units, passing: [], failing: [], usable: false, detail, readSites });
   if (!units.length) return none("no tests reference this flag");
