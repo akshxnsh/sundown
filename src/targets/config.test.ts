@@ -26,7 +26,11 @@ test("loads the shipped sundown.targets.yml", () => {
   assert.equal(t["grafana-ts"]!.adapter, "typescript");
   assert.equal(t["grafana-ts"]!.container, "node:22");
   const m = t.mattermost!;
-  assert.equal(m.container, "");
+  assert.equal(m.container, "sundown-go-target:1.27");
+  assert.equal(m.baseBranch, "master");
+  assert.equal(m.workDir, "server");
+  assert.equal(m.network, "container:sundown-pg");
+  assert.equal(t["grafana-go"]!.baseBranch, "main");
   assert.equal(m.flagDiscovery.onByDefault, "SetDefaults sets f.X = true");
   assert.equal(m.flagDiscovery.ageSource, "git log");
   assert.deepEqual(m.flagDiscovery.globs, ["server/public/model/feature_flags.go"]);
@@ -60,7 +64,41 @@ test("build and buildTimeoutSec are parsed and applied by adapterFor", () => {
   assert.throws(() => parseTargets(minimal("  buildTimeoutSec: soon\n")), /buildTimeoutSec/);
   const shipped = loadTargets("sundown.targets.yml");
   assert.deepEqual(shipped["grafana-ts"]!.build, ["pnpm", "exec", "tsc", "--noEmit"]);
-  assert.equal(shipped.mattermost!.buildTimeoutSec, 900);
+  assert.equal(shipped.mattermost!.buildTimeoutSec, 1200);
+  assert.deepEqual(shipped.mattermost!.build, ["go", "build", "./channels/..."]);
+  assert.deepEqual(shipped.mattermost!.generatedPaths, []);
+});
+
+test("baseBranch defaults to main and can be overridden", () => {
+  assert.equal(parseTargets(minimal()).t!.baseBranch, "main");
+  assert.equal(parseTargets(minimal("  baseBranch: master\n")).t!.baseBranch, "master");
+  assert.throws(() => parseTargets(minimal("  baseBranch: a..b\n")), /baseBranch/);
+});
+
+test("workDir, setup, network and containerEnv are parsed and validated", () => {
+  const t = parseTargets(minimal("  workDir: server/\n  setup: go work init && go work use .\n  network: container:sundown-pg\n  containerEnv:\n    A_B: x y\n")).t!;
+  assert.equal(t.workDir, "server");
+  assert.equal(t.setup, "go work init && go work use .");
+  assert.equal(t.network, "container:sundown-pg");
+  assert.deepEqual(t.containerEnv, { A_B: "x y" });
+  const plain = parseTargets(minimal()).t!;
+  assert.equal(plain.workDir, undefined);
+  assert.equal(plain.network, undefined);
+  assert.deepEqual(parseTargets(minimal("  setup:\n    - go\n    - work\n")).t!.setup, ["go", "work"]);
+  for (const bad of ["../x", "/abs", "a/../b", "a b", "a;b", "C:\\x"]) {
+    assert.throws(() => parseTargets(minimal(`  workDir: "${bad.replace(/\\/g, "\\\\")}"\n`)), /workDir/, bad);
+  }
+  assert.throws(() => parseTargets(minimal("  network: \"x; rm\"\n")), /network/);
+  assert.throws(() => parseTargets(minimal("  containerEnv:\n    A-B: x\n")), /containerEnv/);
+});
+
+test("adapterFor wraps go commands for workDir/setup and passes network and env", () => {
+  const a = adapterFor(parseTargets(minimal("  container: golang:9\n  workDir: server\n  setup: go work init\n  network: container:pg\n  containerEnv:\n    K: v\n  build:\n    - go\n    - build\n    - ./channels/...\n")).t!);
+  assert.deepEqual(a.buildCommand(), ["sh", "-c", "cd 'server' && { ( go work init ) || [ -f go.work ]; } && 'go' 'build' './channels/...'"]);
+  assert.equal(a.containerOpts?.network, "container:pg");
+  assert.equal(a.containerOpts?.env?.K, "v");
+  assert.ok(a.containerOpts?.env?.GITALY_TESTING_GIT_BINARY);
+  assert.deepEqual(a.unitsFor(["server/channels/app/x.go", "other/y.go"]), ["./channels/app"]);
 });
 
 test("rejects bad indentation", () => {

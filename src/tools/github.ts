@@ -26,7 +26,8 @@ export interface PullRequestRef { number: number; url: string; created: boolean 
 export interface PrCheck { name: string; state: string }
 export interface PrStatus { mergeable: string; mergeStateStatus: string }
 
-export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: { allowedRepos: string[] }) {
+export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: { allowedRepos: string[]; baseBranch?: string }) {
+  const baseBranch = opts?.baseBranch ?? "main";
   const allowed = new Set(opts?.allowedRepos ?? []);
 
   async function gh(args: string[]): Promise<string> {
@@ -38,7 +39,7 @@ export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: {
   return {
     /** Idempotent: reuse an open PR for `head`, else create one. Never targets anything but main on an allowlisted repo. */
     async openPullRequest(o: { repo: string; base: string; head: string; title: string; body: string }): Promise<PullRequestRef> {
-      if (o.base !== "main") throw new Error(`refusing to open PR: base must be "main", got "${o.base}"`);
+      if (o.base !== baseBranch) throw new Error(`refusing to open PR: base must be "${baseBranch}", got "${o.base}"`);
       if (!allowed.has(o.repo)) throw new Error(`refusing to open PR: repo "${o.repo}" is not in the allowlist`);
 
       const listed = JSON.parse(

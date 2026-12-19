@@ -23,6 +23,24 @@ test("unitsFor maps go files to unique package dirs", () => {
   );
 });
 
+test("workDir maps units relative to it and ignores files outside", () => {
+  const a = createGoAdapter({ workDir: "server" });
+  assert.deepEqual(
+    a.unitsFor(["server/channels/app/x.go", "server/channels/app/x_test.go", "server/main.go", "webapp/y.go", "serverx/z.go", "server\\public\\model\\f.go"]).sort(),
+    [".", "./channels/app", "./public/model"],
+  );
+});
+
+test("workDir and setup wrap build and test in one sh -c string", () => {
+  const a = createGoAdapter({ workDir: "server", setup: "go work init && go work use . ./public", build: ["go", "build", "./channels/..."] });
+  const setup = "{ ( go work init && go work use . ./public ) || [ -f go.work ]; }";
+  assert.deepEqual(a.buildCommand(), ["sh", "-c", `cd 'server' && ${setup} && 'go' 'build' './channels/...'`]);
+  assert.deepEqual(a.testCommand({ units: ["./a"], names: ["T'x"] }), ["sh", "-c", `cd 'server' && ${setup} && 'go' 'test' './a' '-v' '-count=1' '-run' '^(T'\\''x)$'`]);
+  const l = createGoAdapter({ workDir: "server", setup: ["go", "work", "init"] });
+  assert.equal(l.buildCommand()[2], "cd 'server' && { ( 'go' 'work' 'init' ) || [ -f go.work ]; } && 'go' 'build' './...'");
+  assert.deepEqual(createGoAdapter({ workDir: "server" }).buildCommand(), ["sh", "-c", "cd 'server' && 'go' 'build' './...'"]);
+});
+
 test("isTestFile and isGeneratedFile", () => {
   for (const p of ["a/x_test.go", "testdata/x.txt", "a/testdata/x.txt", "a\\x_test.go"]) assert.equal(goAdapter.isTestFile(p), true, p);
   for (const p of ["a/x.go", "a/mytestdata/x.txt", "README.md"]) assert.equal(goAdapter.isTestFile(p), false, p);

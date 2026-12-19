@@ -1,4 +1,5 @@
 // Go target adapter.
+import { shQuote } from "../tools/godocker.ts";
 import { safePackagePath } from "../validate.ts";
 import type { TargetAdapter } from "./adapter.ts";
 
@@ -8,10 +9,31 @@ const eachLine = (output: string) => output.replace(/\r\n/g, "\n").split("\n");
 export interface GoAdapterOpts {
   containerImage?: string;
   regenerateCommand?: string[] | null;
+  /** Repo-relative Go module dir; commands run there and units are relative to it. */
+  workDir?: string;
+  /** Run in workDir before each command: a shell string or one argv list. */
+  setup?: string | string[];
+  /** Build command words (relative to workDir); default `go build ./...`. */
+  build?: string[];
+}
+
+/**
+ * One `sh -c` script: `cd <workDir> && <setup> && <cmd>`, every argument quoted.
+ * A failing setup is ignored when go.work exists (e.g. `go work init` run twice).
+ */
+export function wrapCommand(workDir: string, setup: string | string[] | undefined, cmd: string[]): string[] {
+  const parts: string[] = [];
+  if (workDir) parts.push(`cd ${shQuote(workDir)}`);
+  const s = Array.isArray(setup) ? setup.map(shQuote).join(" ") : setup;
+  if (s) parts.push(`{ ( ${s} ) || [ -f go.work ]; }`);
+  parts.push(cmd.map(shQuote).join(" "));
+  return ["sh", "-c", parts.join(" && ")];
 }
 
 export function createGoAdapter(o: GoAdapterOpts = {}): TargetAdapter {
   const regen = o.regenerateCommand ?? null;
+  const workDir = (o.workDir ?? "").replace(/^\.?\/+|\/+$/g, "");
+  const wrap = (cmd: string[]): string[] => (workDir || o.setup ? wrapCommand(workDir, o.setup, cmd) : cmd);
   return {
     name: "go",
     testFileHint: "`_test.go` file or testdata",
@@ -33,11 +55,11 @@ export function createGoAdapter(o: GoAdapterOpts = {}): TargetAdapter {
       const name = toPosix(path).split("/").pop()!;
       return /\.(exe|test|out)$/.test(name);
     },
-    buildCommand: () => ["go", "build", "./..."],
+    buildCommand: () => wrap(o.build?.length ? [...o.build] : ["go", "build", "./..."]),
     testCommand({ units, names, verbose }) {
-      if (names?.length) return ["go", "test", ...units, "-v", "-count=1", "-run", `^(${names.join("|")})$`];
-      if (verbose) return ["go", "test", ...units, "-v", "-count=1"];
-      return ["go", "test", ...units];
+      if (names?.length) return wrap(["go", "test", ...units, "-v", "-count=1", "-run", `^(${names.join("|")})$`]);
+      if (verbose) return wrap(["go", "test", ...units, "-v", "-count=1"]);
+      return wrap(["go", "test", ...units]);
     },
     parseTestResults(output) {
       const out = new Set<string>();
@@ -60,7 +82,11 @@ export function createGoAdapter(o: GoAdapterOpts = {}): TargetAdapter {
     unitsFor(changed) {
       const set = new Set<string>();
       for (const f of changed) {
-        const p = toPosix(f);
+        let p = toPosix(f);
+        if (workDir) {
+          if (!p.startsWith(`${workDir}/`)) continue; // outside the module
+          p = p.slice(workDir.length + 1);
+        }
         if (!p.endsWith(".go")) continue;
         const i = p.lastIndexOf("/");
         set.add(i < 0 ? "." : `./${p.slice(0, i)}`);
@@ -69,7 +95,7 @@ export function createGoAdapter(o: GoAdapterOpts = {}): TargetAdapter {
     },
     forceFlagOnTests: (flag) =>
       `In tests, a flag is forced on with the featureflag test helpers, for example featureflag.IsEnabled(ctx, ${flag}) after featureflag.ContextWithFeatureFlag(ctx, ${flag}, true).`,
-    deadCodeCommand: (units) => ["staticcheck", "-checks", "U1000", ...units],
+    deadCodeCommand: (units) => wrap(["staticcheck", "-checks", "U1000", ...units]),
     regenerateCommand: () => regen,
   };
 }

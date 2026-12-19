@@ -59,7 +59,7 @@ export async function runOpenPr(argv: string[], deps: OpenPrDeps, print: (line: 
   const day = deps.now().toISOString().slice(0, 10);
   const log = createRunLog(resolve(deps.runsRoot, day, `${runId}.jsonl`), runId, deps.runsRoot);
   const branch = `sundown/${a.flag}`;
-  const base = { repoDir: a.repoDir, baseRef: "main", branch, adapter };
+  const base = { repoDir: a.repoDir, baseRef: a.baseBranch, branch, adapter };
 
   // Boundaries per commit range, so the Test Medic commit (test files only) is not a surgeon breach.
   const bb = await deps.checkBranchBoundaries(base);
@@ -76,11 +76,11 @@ export async function runOpenPr(argv: string[], deps: OpenPrDeps, print: (line: 
   }
 
   const repo = a.repo;
-  const github = createGithub(deps.run, { allowedRepos: [repo] });
+  const github = createGithub(deps.run, { allowedRepos: [repo], baseBranch: a.baseBranch });
   await github.pushBranch({ repoDir: a.repoDir, repo, branch });
   log.write({ agent: "court", event: "push", flag: a.flag, data: { branch } });
 
-  const numstat = (await git(deps.run, a.repoDir, ["diff", "--numstat", `main...${branch}`])).split(/\r?\n/).filter(Boolean);
+  const numstat = (await git(deps.run, a.repoDir, ["diff", "--numstat", `${a.baseBranch}...${branch}`])).split(/\r?\n/).filter(Boolean);
   let linesAdded = 0;
   let linesRemoved = 0;
   const filesChanged: string[] = [];
@@ -94,7 +94,7 @@ export async function runOpenPr(argv: string[], deps: OpenPrDeps, print: (line: 
 
   const pr = await github.openPullRequest({
     repo,
-    base: "main",
+    base: a.baseBranch,
     head: branch,
     title: `Remove feature flag ${a.flag}`,
     body:

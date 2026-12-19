@@ -40,6 +40,14 @@ test("openPullRequest refuses non-main base and non-allowlisted repo without cal
   assert.equal(f.calls.length, 0);
 });
 
+test("openPullRequest follows the configured base branch", async () => {
+  const f = fake([() => ({ code: 0, stdout: "[]" }), () => ({ code: 0, stdout: "https://github.com/me/fork/pull/9\n" })]);
+  const gh = createGithub(f.run, { allowedRepos: ["me/fork"], baseBranch: "master" });
+  await gh.openPullRequest({ ...pr, base: "master" });
+  assert.equal(f.calls[1]![f.calls[1]!.indexOf("--base") + 1], "master");
+  await assert.rejects(gh.openPullRequest(pr), /base must be "master"/);
+});
+
 test("openPullRequest surfaces gh failures", async () => {
   const f = fake([() => ({ code: 1, stdout: "", stderr: "boom" })]);
   await assert.rejects(createGithub(f.run, { allowedRepos: ["me/fork"] }).openPullRequest(pr), /boom/);

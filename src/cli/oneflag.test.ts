@@ -52,6 +52,9 @@ test("--target uses the target's adapter and repo", () => {
   assert.equal(a.resolvedAdapter.containerImage, "node:22");
   assert.deepEqual(a.resolvedAdapter.regenerateCommand(), ["make", "gen-feature-toggles"]);
   assert.equal(parseOneFlagArgs([...noRepo, "--target", "mattermost", "--adapter", "go"]).repo, "akshxnsh/sundown-mattermost");
+  assert.equal(a.baseBranch, "main");
+  assert.equal(parseOneFlagArgs(base).baseBranch, "main");
+  assert.equal(parseOneFlagArgs([...noRepo, "--target", "mattermost"]).baseBranch, "master");
   assert.throws(() => parseOneFlagArgs([...noRepo, "--target", "nope"]), /unknown target/);
   assert.throws(() => parseOneFlagArgs([...noRepo, "--target", "mattermost", "--adapter", "typescript"]), /conflicts/);
 });

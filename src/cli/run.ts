@@ -238,7 +238,7 @@ function head(repoDir: string): string {
 
 export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; adapter: ReturnType<typeof adapterFor>; log: StepLog }): StepDeps {
   const { repoDir, baseBranch, adapter } = o;
-  const github = createGithub(undefined, { allowedRepos: [o.repo] });
+  const github = createGithub(undefined, { allowedRepos: [o.repo], baseBranch });
   const sonarProject = process.env.SONAR_PROJECT_KEY ?? "";
   const surgeonRun: StepDeps["runSurgeon"] = (a) =>
     runSurgeon({ repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence, adapter, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag) });
@@ -280,7 +280,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
           await github.pushBranch({ repoDir, repo: o.repo, branch: safeRef(branch) });
           const pr = await github.openPullRequest({
             repo: o.repo,
-            base: "main",
+            base: baseBranch,
             head: branch,
             title: `Remove feature flag ${flag}`,
             body: buildPrBody({
@@ -310,9 +310,9 @@ function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
     makeDeps: (log) => {
       if (!targetName) throw new Error("no target");
       const t = targets[targetName]!;
-      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: "main", generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, adapter: adapterFor(t), log });
+      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: t.baseBranch, generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, adapter: adapterFor(t), log });
     },
-    target: { name: targetName ?? "", repoDir: targetName ? resolve(targets[targetName]!.localDir) : "", baseBranch: "main" },
+    target: { name: targetName ?? "", repoDir: targetName ? resolve(targets[targetName]!.localDir) : "", baseBranch: targetName ? targets[targetName]!.baseBranch : "main" },
     pacer: new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 30 }),
   };
 }

@@ -2,6 +2,8 @@
 // nested maps by 2-space indentation, `- item` lists, quoted and plain scalars, `#` comments.
 import { readFileSync } from "node:fs";
 import type { TargetAdapter } from "./adapter.ts";
+import { safeRef } from "../validate.ts";
+import { createGoAdapter } from "./go.ts";
 import { adapterNames, getAdapter } from "./index.ts";
 
 export interface FlagDiscovery {
@@ -26,6 +28,16 @@ export interface TargetConfig {
   buildTimeoutSec?: number;
   /** Seconds Court waits for the SonarQube gate; default 600. */
   sonarWaitSec?: number;
+  /** Branch PRs target and branches start from; default "main". */
+  baseBranch: string;
+  /** Repo-relative directory commands run in (e.g. a Go module subdir); "" = repo root. */
+  workDir?: string;
+  /** Run in workDir before every container command: a shell string, or one argv list. */
+  setup?: string | string[];
+  /** docker --network value. */
+  network?: string;
+  /** Extra container environment. */
+  containerEnv?: Record<string, string>;
 }
 
 export type Targets = Record<string, TargetConfig>;
@@ -155,9 +167,23 @@ export function parseYamlSubset(text: string, src = "targets"): Dict {
   return root;
 }
 
-const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline", "build", "buildTimeoutSec", "sonarWaitSec"];
+const TARGET_KEYS = ["repo", "adapter", "localDir", "container", "flagDiscovery", "regenerate", "generatedPaths", "baseline", "build", "buildTimeoutSec", "sonarWaitSec", "baseBranch", "workDir", "setup", "network", "containerEnv"];
 const DISCOVERY_KEYS = ["globs", "onByDefault", "ageSource"];
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
+const NETWORK_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const WORKDIR_SEG_RE = /^[\w.-]+$/;
+
+/** Repo-relative directory without `..`, absolute or odd characters; "" is the root. */
+export function safeWorkDir(v: string, where: string): string {
+  const p = v.replace(/\/+$/, "");
+  if (p === "") return "";
+  const segs = p.split("/");
+  if (segs.some((s) => s === "." || s === ".." || !WORKDIR_SEG_RE.test(s))) {
+    throw new Error(`${where} must be a relative directory inside the repo, got ${JSON.stringify(v)}`);
+  }
+  return segs.join("/");
+}
 
 function str(v: Value | undefined, where: string, required = true): string {
   if (v === undefined) {
@@ -216,7 +242,42 @@ export function parseTargets(text: string, src = "targets"): Targets {
       },
       regenerate: strList(t.regenerate, `${where} regenerate`),
       generatedPaths: strList(t.generatedPaths, `${where} generatedPaths`),
+      baseBranch: "main",
     };
+    if (t.baseBranch !== undefined && t.baseBranch !== "") {
+      const b = str(t.baseBranch, `${where} baseBranch`);
+      try { cfg.baseBranch = safeRef(b); } catch { throw new Error(`${where} baseBranch is not a safe git ref: ${JSON.stringify(b)}`); }
+    }
+    if (t.workDir !== undefined) {
+      const w = safeWorkDir(str(t.workDir, `${where} workDir`, false), `${where} workDir`);
+      if (w) cfg.workDir = w;
+    }
+    if (t.setup !== undefined && t.setup !== "") {
+      if (typeof t.setup === "string") {
+        if (/[\0\r\n]/.test(t.setup)) throw new Error(`${where} setup must be a single line`);
+        cfg.setup = t.setup;
+      } else {
+        const words = strList(t.setup, `${where} setup`);
+        if (words.some((w) => /[\0\r\n]/.test(w))) throw new Error(`${where} setup items must be single-line`);
+        cfg.setup = words;
+      }
+    }
+    if (t.network !== undefined && t.network !== "") {
+      const n = str(t.network, `${where} network`);
+      if (!NETWORK_RE.test(n)) throw new Error(`${where} network has unsafe characters: ${JSON.stringify(n)}`);
+      cfg.network = n;
+    }
+    if (t.containerEnv !== undefined && t.containerEnv !== "") {
+      const envd = dict(t.containerEnv, `${where} containerEnv`);
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(envd)) {
+        if (!ENV_KEY_RE.test(k)) throw new Error(`${where} containerEnv key ${JSON.stringify(k)} is not a safe name`);
+        const val = str(v, `${where} containerEnv.${k}`, false);
+        if (/[\0\r\n]/.test(val)) throw new Error(`${where} containerEnv.${k} must be a single line`);
+        env[k] = val;
+      }
+      if (Object.keys(env).length) cfg.containerEnv = env;
+    }
     if (t.baseline !== undefined) cfg.baseline = str(t.baseline, `${where} baseline`, false);
     const build = strList(t.build, `${where} build`);
     if (build.length) cfg.build = build;
@@ -247,12 +308,20 @@ export function loadTargets(path: string): Targets {
 
 /** The target's adapter with container, regenerate command and generated paths taken from config. */
 export function adapterFor(target: TargetConfig): TargetAdapter {
-  const base = getAdapter(target.adapter);
-  const regen = target.regenerate.length ? target.regenerate : base.regenerateCommand();
   const build = target.build?.length ? target.build : null;
+  const wrapped = target.adapter === "go" && (!!target.workDir || target.setup !== undefined);
+  const base = wrapped
+    ? createGoAdapter({ workDir: target.workDir ?? "", ...(target.setup !== undefined ? { setup: target.setup } : {}), ...(build ? { build } : {}) })
+    : getAdapter(target.adapter);
+  const regen = target.regenerate.length ? target.regenerate : base.regenerateCommand();
+  const env = { ...(base.containerOpts?.env ?? {}), ...(target.containerEnv ?? {}) };
+  const containerOpts = (base.containerOpts || target.network || target.containerEnv)
+    ? { ...base.containerOpts, ...(Object.keys(env).length ? { env } : {}), ...(target.network ? { network: target.network } : {}) }
+    : undefined;
   return {
     ...base,
-    buildCommand: build ? () => [...build] : base.buildCommand.bind(base),
+    ...(containerOpts ? { containerOpts } : {}),
+    buildCommand: build && !wrapped ? () => [...build] : base.buildCommand.bind(base),
     ...(target.buildTimeoutSec !== undefined ? { buildTimeoutSec: target.buildTimeoutSec } : {}),
     containerImage: target.container || base.containerImage,
     regenerateCommand: () => (regen ? [...regen] : null),

@@ -41,6 +41,8 @@ export interface OneFlagArgs {
   /** Set by --target; the adapter with config overrides applied. */
   target?: string;
   resolvedAdapter: TargetAdapter;
+  /** The target's baseBranch; "main" without --target. */
+  baseBranch: string;
 }
 
 export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
@@ -141,6 +143,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
   let repo: string;
   let target: string | undefined;
   let resolvedAdapter: TargetAdapter;
+  let baseBranch = "main";
   if (values.target) {
     const tm = TARGET_KEY_RE.exec(values.target);
     if (!TARGET_KEY_RE.test(values.target) || !tm) throw new Error(`invalid --target ${JSON.stringify(values.target)}`);
@@ -159,6 +162,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
     target = targetKey;
     repo = t.repo;
     resolvedAdapter = adapterFor(t);
+    baseBranch = t.baseBranch;
   } else {
     if (values.repo === "gitaly") repo = "gitaly";
     else if (values.repo === "mattermost") repo = "mattermost";
@@ -170,6 +174,7 @@ export function parseOneFlagArgs(argv: string[]): OneFlagArgs {
     repo,
     target,
     resolvedAdapter,
+    baseBranch,
     flag,
     flagFile,
     evidence: [evidence],
@@ -191,7 +196,7 @@ async function main(): Promise<number> {
 
   const surgery = await runSurgeon({
     repoDir,
-    baseBranch: "main",
+    baseBranch: a.baseBranch,
     flag: a.flag,
     flagFile: a.flagFile,
     evidence: a.evidence,
@@ -207,7 +212,7 @@ async function main(): Promise<number> {
   const surgeonCommit = execFileSync(GIT_BIN, ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8", windowsHide: true }).trim();
   let checks: Check[] = await runChecks123({
     repoDir,
-    baseRef: "main",
+    baseRef: a.baseBranch,
     branch,
     role: "surgeon",
     baselineTests: a.baseline,
@@ -225,12 +230,12 @@ async function main(): Promise<number> {
     });
     if (!medic.noChanges) {
       // Surgeon commits: non-test files only. Test Medic commits: test files only.
-      const bb = await checkBranchBoundaries({ repoDir, baseRef: "main", branch, adapter });
+      const bb = await checkBranchBoundaries({ repoDir, baseRef: a.baseBranch, branch, adapter });
       checks = [bb.check];
       if (bb.check.passed) {
         const rest = await runChecks123({
           repoDir,
-          baseRef: "main",
+          baseRef: a.baseBranch,
           branch: bb.surgeonRef,
           role: "surgeon",
           baselineTests: a.baseline,

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
-import { dockerGoCommand } from "./godocker.ts";
+import { dockerCommand, dockerGoCommand } from "./godocker.ts";
 
 const cwd = tmpdir();
 
@@ -16,6 +16,15 @@ test("builds docker argv with quoted go command", () => {
     argv.at(-1),
     "git config --global --add safe.directory /src; 'go' 'test' './pkg' '-run' '^(A|B)$'",
   );
+});
+
+test("dockerCommand adds --network and validates it", () => {
+  const argv = dockerCommand({ image: "golang:1.27", network: "container:sundown-pg" }, cwd, ["go", "build"]);
+  const i = argv.indexOf("--network");
+  assert.equal(argv[i + 1], "container:sundown-pg");
+  assert.ok(i < argv.indexOf("golang:1.27"));
+  assert.ok(!dockerCommand({ image: "golang:1.27" }, cwd, ["go"]).includes("--network"));
+  assert.throws(() => dockerCommand({ image: "golang:1.27", network: "x; rm" }, cwd, ["go"]), /invalid docker network/);
 });
 
 test("escapes single quotes in args", () => {

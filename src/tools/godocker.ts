@@ -3,6 +3,7 @@ import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
 const IMAGE_RE = /^[a-z0-9][a-z0-9._/:-]*$/;
+const NETWORK_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
 
 /** POSIX single-quote a string for `sh -c`. */
 export function shQuote(s: string): string {
@@ -23,6 +24,8 @@ export interface ContainerOpts {
   env?: Record<string, string>;
   /** `-v` mounts, "source:target". */
   volumes?: string[];
+  /** docker `--network` value, e.g. "container:sundown-pg". */
+  network?: string;
 }
 
 /** Pure: builds the docker argv (argv[0] is the bare `docker` name) that runs `cmd` in a container with cwd mounted at /src. */
@@ -30,11 +33,13 @@ export function dockerCommand(c: ContainerOpts, cwd: string, cmd: string[]): str
   if (!IMAGE_RE.test(c.image)) throw new Error(`invalid docker image: ${JSON.stringify(c.image)}`);
   if (!isAbsolute(cwd) || !isDirectory(cwd)) throw new Error(`cwd must be an existing absolute directory: ${cwd}`);
   if (cmd.length === 0) throw new Error("empty command");
+  if (c.network !== undefined && !NETWORK_RE.test(c.network)) throw new Error(`invalid docker network: ${JSON.stringify(c.network)}`);
   const script = `git config --global --add safe.directory /src; ${cmd.map(shQuote).join(" ")}`;
   const envArgs = Object.entries(c.env ?? {}).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
   const volArgs = (c.volumes ?? []).flatMap((v) => ["-v", v]);
   return [
     "docker", "run", "--rm",
+    ...(c.network ? ["--network", c.network] : []),
     ...envArgs,
     "-v", `${cwd}:/src`,
     ...volArgs,

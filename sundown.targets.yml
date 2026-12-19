@@ -60,7 +60,11 @@ mattermost:
   repo: akshxnsh/sundown-mattermost
   adapter: go
   localDir: ../Sundown-targets/mattermost
-  container:
+  container: sundown-go-target:1.27
+  baseBranch: master
+  workDir: server
+  setup: go work init && go work use . ./public
+  network: container:sundown-pg
   flagDiscovery:
     globs:
       - "server/public/model/feature_flags.go"
@@ -69,5 +73,5 @@ mattermost:
   build:
     - go
     - build
-    - ./...
-  buildTimeoutSec: 900
+    - ./channels/...
+  buildTimeoutSec: 1200
