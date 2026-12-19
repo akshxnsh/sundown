@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import type { TargetAdapter } from "./adapter.ts";
 import { safeRef } from "../validate.ts";
+import { trimEndChars } from "../text.ts";
 import { createGoAdapter } from "./go.ts";
 import { adapterNames, getAdapter } from "./index.ts";
 
@@ -178,7 +179,7 @@ const WORKDIR_SEG_RE = /^[\w.-]+$/;
 
 /** Repo-relative directory without `..`, absolute or odd characters; "" is the root. */
 export function safeWorkDir(v: string, where: string): string {
-  const p = v.replace(/\/+$/, "");
+  const p = trimEndChars(v, "/");
   if (p === "") return "";
   const segs = p.split("/");
   if (segs.some((s) => s === "." || s === ".." || !WORKDIR_SEG_RE.test(s))) {

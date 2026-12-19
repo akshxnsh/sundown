@@ -7,6 +7,7 @@ import { buildFacts, readLogLines } from "../editor/facts.ts";
 import { renderChecked } from "../editor/report.ts";
 import { esc, markdownToHtml, renderDashboard } from "../editor/dashboard.ts";
 import { resolveInside } from "../validate.ts";
+import { stripLogTags } from "../text.ts";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -37,11 +38,11 @@ function indexHtml(outDir: string): string {
   const nights = readdirSync(outDir)
     .filter((f) => f.endsWith(".md") && DATE_RE.test(f.slice(0, -3)))
     .map((f) => f.slice(0, -3))
-    .sort()
+    .sort((a, b) => a.localeCompare(b))
     .reverse();
   const items = nights.map((d) => {
     const top = readFileSync(join(outDir, `${d}.md`), "utf8").split("\n").find((l) => l.startsWith("Overnight:")) ?? "";
-    return `<li><a href="${esc(d)}.html">${esc(d)}</a> ${esc(top.replace(/\s*\[log [^\]]*\]/g, ""))}</li>`;
+    return `<li><a href="${esc(d)}.html">${esc(d)}</a> ${esc(stripLogTags(top))}</li>`;
   });
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Nights</title></head><body>

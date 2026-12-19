@@ -115,7 +115,7 @@ function expandGlobs(repoDir: string, globs: string[]): string[] {
     }
     for (const f of all) if (matchesGlob(f, [g])) files.add(f);
   }
-  return [...files].sort();
+  return [...files].sort((a, b) => a.localeCompare(b));
 }
 
 function splitCsv(line: string): string[] {

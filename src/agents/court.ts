@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { CourtVerdict } from "../types.ts";
 import type { Sonar } from "../tools/sonar.ts";
 import { safeRef } from "../validate.ts";
+import { parseFileLineCol, trimEndChars } from "../text.ts";
 import { resolveExecutable, TASKKILL_BIN } from "../tools/bins.ts";
 import { dockerCommand } from "../tools/godocker.ts";
 import type { ContainerOpts } from "../tools/godocker.ts";
@@ -353,14 +354,14 @@ export async function runChecks123(o: Checks123Opts): Promise<Check[]> {
 interface Finding { file: string; line: string; message: string }
 
 function parseFindings(output: string, repoDir: string): Finding[] {
-  const root = toPosix(repoDir).replace(/\/+$/, "") + "/";
+  const root = trimEndChars(toPosix(repoDir), "/") + "/";
   const out: Finding[] = [];
   for (const raw of output.split(/\r?\n/)) {
-    const m = /^(.+?):(\d+):(\d+):\s*(.*)$/.exec(raw.trim());
+    const m = parseFileLineCol(raw.trim());
     if (!m) continue;
-    let file = toPosix(m[1]!).replace(/^\.\//, "");
+    let file = toPosix(m.file).replace(/^\.\//, "");
     if (file.startsWith(root)) file = file.slice(root.length);
-    out.push({ file, line: m[2]!, message: m[4]!.trim() });
+    out.push({ file, line: m.line, message: m.message.trim() });
   }
   return out;
 }

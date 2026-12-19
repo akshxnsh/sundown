@@ -179,7 +179,9 @@ export async function scoutStep(a: StepArgs): Promise<Json> {
   return { flag, repo: a.entry.repo, decision: a.entry.decision, evidence: a.entry.evidence };
 }
 
-export async function surgeonStep(a: StepArgs, timer: PausableTimer = { pause() {}, resume() {} }): Promise<Json> {
+const NOOP_TIMER: PausableTimer = { pause() {}, resume() {} };
+
+export async function surgeonStep(a: StepArgs, timer: PausableTimer = NOOP_TIMER): Promise<Json> {
   const flag = safeFlagName(a.entry.flag);
   const resumeSessionId = savedSessionId(a.target.repoDir, flag);
   const result = await tirionCall(a, timer, () =>
@@ -196,7 +198,7 @@ export async function surgeonStep(a: StepArgs, timer: PausableTimer = { pause() 
   return result as unknown as Json; // the whole SurgeryResult, tirionSessionId included
 }
 
-export async function testMedicStep(a: StepArgs, surgery: SurgeryResult, timer: PausableTimer = { pause() {}, resume() {} }): Promise<Json> {
+export async function testMedicStep(a: StepArgs, surgery: SurgeryResult, timer: PausableTimer = NOOP_TIMER): Promise<Json> {
   const ctx: CourtContext = { target: a.target, entry: a.entry, log: a.log, surgery };
   const failureOutput = await a.deps.testFailure?.(ctx);
   if (!failureOutput || !a.deps.runTestMedic) return { skipped: true };
@@ -204,7 +206,7 @@ export async function testMedicStep(a: StepArgs, surgery: SurgeryResult, timer: 
   return tirionCall(a, timer, () => run({ repoDir: a.target.repoDir, flag: safeFlagName(a.entry.flag), failureOutput, log: a.log }));
 }
 
-export async function courtStep(a: StepArgs, surgery: SurgeryResult, timer: PausableTimer = { pause() {}, resume() {} }, onPr?: CourtContext["onPr"]): Promise<Json> {
+export async function courtStep(a: StepArgs, surgery: SurgeryResult, timer: PausableTimer = NOOP_TIMER, onPr?: CourtContext["onPr"]): Promise<Json> {
   const ctx: CourtContext = { target: a.target, entry: a.entry, log: a.log, surgery, ...(onPr ? { onPr } : {}) };
   const verdict = await tirionCall(a, timer, () => a.deps.runCourtLoop(ctx));
   return verdict as unknown as Json;

@@ -117,7 +117,7 @@ export async function runWorker(opts: {
   const ids = readdirSync(store.dir, { withFileTypes: true })
     .filter((e) => e.isDirectory() && existsSync(join(store.dir, e.name, "run.json")))
     .map((e) => e.name)
-    .sort();
+    .sort((a, b) => a.localeCompare(b));
   for (const id of ids) {
     if (signal?.aborted) return;
     const rec = load(store, id);

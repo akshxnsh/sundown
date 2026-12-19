@@ -2,6 +2,7 @@
 import type { LogEvent } from "../types.ts";
 import type { NewLogEvent } from "../log.ts";
 import type { FlagFacts, NightFacts } from "./facts.ts";
+import { trimEndChars } from "../text.ts";
 
 /** One optional model-written line per flag name. */
 export type Prose = Record<string, string>;
@@ -187,7 +188,7 @@ export function checkClaims(markdown: string, facts: NightFacts): { ok: boolean;
 
   let rest = markdown;
   for (const m of rest.match(/https?:\/\/[^\s)>\]]+/g) ?? []) {
-    const url = m.replace(/[.,;]+$/, "");
+    const url = trimEndChars(m, ".,;");
     if (!urls.has(url)) miss(url);
   }
   rest = rest.replace(/https?:\/\/[^\s)>\]]+/g, " ");
