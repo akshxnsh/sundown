@@ -64,6 +64,8 @@ export interface RunEnv {
   now?: () => Date;
   limit?: { sleep?: Sleep; backoffSec?: number[]; maxWaitSec?: number };
   limitsSec?: Record<string, number>;
+  /** Hard cap on total seconds waited on the shared usage-limit wall in one run (default 21600). */
+  maxTotalWaitSec?: number;
 }
 
 export interface StartOpts {
@@ -179,6 +181,8 @@ async function work(env: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<Run
     pacer: env.pacer,
     limit: env.limit,
     limitsSec: env.limitsSec,
+    retryHeld: true,
+    ...(env.maxTotalWaitSec !== undefined ? { maxTotalWaitSec: env.maxTotalWaitSec } : {}),
   });
   const counts = summarize(log, meta.runId, entries, outcomes);
   const { queued, ready, held, send_backs, limit_pauses, tirion_calls } = counts;

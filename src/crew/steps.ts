@@ -169,7 +169,7 @@ function tirionCall<T>(a: StepArgs, timer: PausableTimer, fn: () => Promise<T>):
       await a.pacer?.beforeTirionCall();
       return fn();
     },
-    { log: a.log, flag: a.entry.flag, timer, ...a.limit },
+    { log: a.log, flag: a.entry.flag, timer, ...(a.pacer ? { wall: a.pacer } : {}), ...a.limit },
   );
 }
 
@@ -221,11 +221,45 @@ export interface FlagOutcome {
   flag: string;
   status: FlagStatus;
   reason?: string;
+  /** The hold facts isRetryableHold decides from. */
+  hold?: HoldInfo;
+  /** Reasons of the earlier holds when this flag was retried and held again. */
+  earlierReasons?: string[];
+}
+
+/** What is known about a held flag. */
+export interface HoldInfo {
+  reason: string;
+  prUrl?: string;
+  /** The Court verdict, when the hold came from Court (its checks carry the structured infra markers). */
+  verdict?: CourtVerdict;
 }
 
 interface FlagState {
   heldReason?: string;
   prUrl?: string;
+  verdict?: CourtVerdict;
+  earlierReason?: string;
+}
+
+const MISSING_FLAG_RE = /missing flag|flag (is )?missing|no such flag|flag not found/i;
+const STEP_TIMEOUT_RE = /^step (surgeon|testMedic) over \d+(\.\d+)?s$/;
+
+/**
+ * True when a hold came only from infrastructure or the usage limit, so one more identical run may clear it.
+ * Structured Court checks decide first; exact strings are the fallback. Any real failure, a ready verdict,
+ * a missing flag or an open PR is never retried.
+ */
+export function isRetryableHold(hold: HoldInfo): boolean {
+  if (hold.prUrl || hold.verdict?.prUrl) return false;
+  const v = hold.verdict;
+  if (v) {
+    if (v.outcome !== "held") return false;
+    const failed = v.checks.filter((c) => !c.passed);
+    if (failed.length > 0) return failed.every((c) => c.infra === true);
+  }
+  if (MISSING_FLAG_RE.test(hold.reason)) return false;
+  return hold.reason === "usage limit did not clear" || STEP_TIMEOUT_RE.test(hold.reason);
 }
 
 function holdReasonOf(e: unknown): string | undefined {
@@ -235,12 +269,13 @@ function holdReasonOf(e: unknown): string | undefined {
 }
 
 /** Finds a held result among checkpointed step results (a step's `held: true` or Court's `outcome: "held"`). */
-export function heldFromResults(results: Record<string, Json>): { reason: string; prUrl?: string } | undefined {
+export function heldFromResults(results: Record<string, Json>): { reason: string; prUrl?: string; verdict?: CourtVerdict } | undefined {
   for (const v of Object.values(results)) {
     if (!v || typeof v !== "object" || Array.isArray(v)) continue;
     if (v.held !== true && v.outcome !== "held") continue;
     const reason = typeof v.reason === "string" ? v.reason : typeof v.reasonForSurgeon === "string" ? v.reasonForSurgeon : "flag held";
-    return { reason, ...(typeof v.prUrl === "string" ? { prUrl: v.prUrl } : {}) };
+    const verdict = v.outcome === "held" && Array.isArray(v.checks) ? (v as unknown as CourtVerdict) : undefined;
+    return { reason, ...(typeof v.prUrl === "string" ? { prUrl: v.prUrl } : {}), ...(verdict ? { verdict } : {}) };
   }
   return undefined;
 }
@@ -255,6 +290,7 @@ export function flagSteps(a: StepArgs, state: FlagState = {}): Step[] {
         if (held) {
           state.heldReason = held.reason;
           if (held.prUrl) state.prUrl = held.prUrl;
+          if (held.verdict) state.verdict = held.verdict;
           a.log.write({ agent: "system", event: "flag_held_restored", flag: a.entry.flag, data: { step: name, reason: held.reason, ...(held.prUrl ? { prUrl: held.prUrl } : {}) } });
         }
       }
@@ -265,7 +301,7 @@ export function flagSteps(a: StepArgs, state: FlagState = {}): Step[] {
         const reason = holdReasonOf(e);
         if (reason === undefined) throw e;
         state.heldReason = reason;
-        a.log.write({ agent: "system", event: "flag_held", flag: a.entry.flag, data: { step: name, reason, ...(state.prUrl ? { prUrl: state.prUrl } : {}) } });
+        a.log.write({ agent: "system", event: "flag_held", flag: a.entry.flag, data: { step: name, reason, ...(state.earlierReason ? { earlierReason: state.earlierReason } : {}), ...(state.prUrl ? { prUrl: state.prUrl } : {}) } });
         return { held: true, reason, ...(state.prUrl ? { prUrl: state.prUrl } : {}) };
       }
     },
@@ -277,7 +313,11 @@ export function flagSteps(a: StepArgs, state: FlagState = {}): Step[] {
     guarded("testMedic", (t, r) => testMedicStep(a, surgeryOf(r), t)),
     guarded("court", async (t, r) => {
       const verdict = (await courtStep(a, surgeryOf(r), t, (pr) => { state.prUrl = pr.url; })) as unknown as CourtVerdict;
-      if (verdict.outcome === "held") state.heldReason = verdict.reasonForSurgeon ?? "court held the flag";
+      if (verdict.outcome === "held") {
+        state.heldReason = verdict.reasonForSurgeon ?? "court held the flag";
+        state.verdict = verdict;
+        if (verdict.prUrl) state.prUrl = verdict.prUrl;
+      }
       return verdict as unknown as Json;
     }),
     guarded("report", (_t, r) => reportStep(a, surgeryOf(r), r.court as unknown as CourtVerdict)),
@@ -295,22 +335,16 @@ export interface RunFlagsOpts {
   pacer?: Pacer;
   limit?: StepArgs["limit"];
   limitsSec?: Record<string, number>;
+  /** Hard cap on total seconds waited on the shared usage-limit wall in this run. */
+  maxTotalWaitSec?: number;
+  /** Run one end-of-queue retry pass over flags held only for infrastructure or the usage limit. */
+  retryHeld?: boolean;
 }
 
-/** Runs flags one after another; a held or failed flag never stops the loop, an exhausted budget does. */
-export async function runFlags(o: RunFlagsOpts): Promise<FlagOutcome[]> {
-  const budget = o.budget ?? new Budget();
-  const log = budgetLog(o.log, budget);
-  const outcomes: FlagOutcome[] = [];
-  for (const entry of o.entries) {
-    if (budget.exhausted()) {
-      log.write({ agent: "system", event: "budget_stop", data: { capUsd: budget.capUsd, remaining: budget.remaining() } });
-      break;
-    }
-    if (outcomes.length > 0) await o.pacer?.betweenFlags();
+/** Runs one flag as a durable Omega run (resumable) and reports how it ended. */
+async function runOne(o: RunFlagsOpts, log: StepLog, entry: QueueEntry, runId: string, earlierReason?: string): Promise<FlagOutcome> {
     const flag = safeFlagName(entry.flag);
-    const runId = `run-flag-${flag}`;
-    const state: FlagState = {};
+    const state: FlagState = earlierReason ? { earlierReason } : {};
     const args: StepArgs = { target: o.target, entry, log, deps: o.deps, pacer: o.pacer, limit: o.limit, limitsSec: o.limitsSec };
     const store = createRunStore(join(o.runsDir, runId));
     await submitFlagRun({ runId, flag, target: o.target.baseBranch }, store);
@@ -320,13 +354,55 @@ export async function runFlags(o: RunFlagsOpts): Promise<FlagOutcome[]> {
       const held = heldFromResults(stepResults(runId, store));
       if (held) {
         state.heldReason = held.reason;
+        if (held.prUrl) state.prUrl = held.prUrl;
+        if (held.verdict) state.verdict = held.verdict;
         log.write({ agent: "system", event: "flag_held_restored", flag, data: { reason: held.reason, ...(held.prUrl ? { prUrl: held.prUrl } : {}) } });
       }
     }
     const done = existsSync(join(store.dir, runId, "run.json")) && JSON.parse(readFileSync(join(store.dir, runId, "run.json"), "utf8")).done === true;
-    if (state.heldReason) outcomes.push({ flag, status: "held", reason: state.heldReason });
-    else if (done) outcomes.push({ flag, status: "done" });
-    else outcomes.push({ flag, status: "failed" });
+    if (state.heldReason) {
+      const hold: HoldInfo = { reason: state.heldReason, ...(state.prUrl ? { prUrl: state.prUrl } : {}), ...(state.verdict ? { verdict: state.verdict } : {}) };
+      const out: FlagOutcome = { flag, status: "held", reason: state.heldReason, ...(earlierReason ? { earlierReasons: [earlierReason] } : {}) };
+      Object.defineProperty(out, "hold", { value: hold, enumerable: false }); // internal: keeps outcome shape stable
+      return out;
+    }
+    return { flag, status: done ? "done" : "failed" };
+}
+
+/** Runs flags one after another; a held or failed flag never stops the loop, an exhausted budget does. */
+export async function runFlags(o: RunFlagsOpts): Promise<FlagOutcome[]> {
+  const budget = o.budget ?? new Budget();
+  const log = budgetLog(o.log, budget);
+  const outcomes: FlagOutcome[] = [];
+  o.pacer?.attach({ storeRoot: o.runsDir, log, ...(o.maxTotalWaitSec !== undefined ? { maxTotalWaitSec: o.maxTotalWaitSec } : {}) });
+  const budgetStop = (): boolean => {
+    if (!budget.exhausted()) return false;
+    log.write({ agent: "system", event: "budget_stop", data: { capUsd: budget.capUsd, remaining: budget.remaining() } });
+    return true;
+  };
+  for (const entry of o.entries) {
+    if (budgetStop()) break;
+    if (outcomes.length > 0) await o.pacer?.betweenFlags();
+    const flag = safeFlagName(entry.flag);
+    outcomes.push(await runOne(o, log, entry, `run-flag-${flag}`));
+  }
+  if (!o.retryHeld) return outcomes;
+
+  // One retry pass. Each retry has a fixed run id, so a kill and resume continues it and never starts a second one.
+  const retryable = outcomes
+    .map((out, i) => ({ out, i }))
+    .filter(({ out }) => out.status === "held" && out.hold !== undefined && isRetryableHold(out.hold));
+  if (retryable.length === 0) return outcomes;
+  log.write({ agent: "system", event: "retry_pass_start", data: { flags: retryable.map((r) => r.out.flag), count: retryable.length } });
+  let first = true;
+  for (const { out, i } of retryable) {
+    if (budgetStop()) break;
+    if (!first) await o.pacer?.betweenFlags();
+    first = false;
+    const entry = o.entries.find((e) => e.flag === out.flag)!;
+    const runId = `run-flag-${out.flag}-retry1`;
+    log.write({ agent: "system", event: "retry_flag", flag: out.flag, data: { runId, earlierReason: out.reason ?? "" } });
+    outcomes[i] = await runOne(o, log, entry, runId, out.reason);
   }
   return outcomes;
 }
