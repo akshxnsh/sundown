@@ -13,20 +13,23 @@ const checks = (sonarPassed: boolean): CourtVerdict["checks"] => [
   { name: "sonar", passed: sonarPassed, detail: sonarPassed ? "quality gate OK" : "quality gate ERROR\nAX-1: bad" },
 ];
 
-function setup(events: { event: string; flag?: string; data?: unknown }[] = []) {
+function setup(events: { event: string; flag?: string; data?: unknown }[] = [], fail = false) {
+  const warnings: string[] = [];
   const calls: { fn: string; arg: any }[] = [];
   const github = {
     updatePullRequestBody: async (a: any) => void calls.push({ fn: "body", arg: a }),
     commentOnPullRequest: async (a: any) => void calls.push({ fn: "comment", arg: a }),
     addLabels: async (a: any) => void calls.push({ fn: "labels", arg: a }),
+    markReady: async (a: any) => { calls.push({ fn: "ready", arg: a }); if (fail) throw new Error("ready boom"); },
+    closePullRequest: async (a: any) => { calls.push({ fn: "close", arg: a }); if (fail) throw new Error("close boom"); },
   };
   const deps = {
-    github, repo: "me/fork", repoDir: "/r", baseBranch: "main",
+    github, warn: (m: string) => void warnings.push(m), repo: "me/fork", repoDir: "/r", baseBranch: "main",
     adapter: { isTestFile: (p: string) => p.endsWith("_test.go") },
     events: () => events,
     numstat: () => [{ path: "a.go", added: 2, removed: 5 }, { path: "a_test.go", added: 1, removed: 0 }],
   };
-  return { calls, deps };
+  return { calls, deps, warnings };
 }
 
 test("ready verdict rewrites body, comments the five checks and labels", async () => {
@@ -37,7 +40,8 @@ test("ready verdict rewrites body, comments the five checks and labels", async (
   ]);
   const verdict: CourtVerdict = { outcome: "ready", attempt: 2, checks: checks(true), prUrl: "https://github.com/me/fork/pull/7" };
   await reportToPullRequest(s.deps, { entry, surgery, verdict });
-  assert.deepEqual(s.calls.map((c) => c.fn), ["body", "comment", "labels"]);
+  assert.deepEqual(s.calls.map((c) => c.fn), ["body", "comment", "labels", "ready"]);
+  assert.equal(s.calls[3]!.arg.number, 7);
   const body: string = s.calls[0]!.arg.body;
   assert.equal(s.calls[0]!.arg.number, 7);
   assert.match(body, /Lines removed: 5, lines added: 3/);
@@ -59,10 +63,30 @@ test("held verdict with a PR comments the reason and adds sundown-held", async (
   const s = setup();
   const verdict: CourtVerdict = { outcome: "held", attempt: 3, checks: checks(false), prUrl: "https://github.com/me/fork/pull/8", reasonForSurgeon: "SonarQube result unavailable" };
   await reportToPullRequest(s.deps, { entry: { ...entry, owner: undefined as never }, surgery, verdict });
-  assert.deepEqual(s.calls.map((c) => c.fn), ["body", "comment", "labels", "comment", "labels"]);
+  assert.deepEqual(s.calls.map((c) => c.fn), ["body", "comment", "labels", "comment", "labels", "close"]);
+  assert.match(s.calls[5]!.arg.comment, /SonarQube result unavailable/);
+  assert.match(s.calls[5]!.arg.comment, /closed this PR automatically/);
+  assert.match(s.calls[5]!.arg.comment, /branch is kept/);
   assert.match(s.calls[3]!.arg.body, /SonarQube result unavailable/);
   assert.deepEqual(s.calls[4]!.arg.labels, ["sundown-held"]);
   assert.doesNotMatch(s.calls[0]!.arg.body, /Suggested reviewer/);
+});
+
+test("held with empty reason summarises failed checks in the close comment", async () => {
+  const s = setup();
+  const verdict: CourtVerdict = { outcome: "held", attempt: 3, checks: checks(false), prUrl: "https://github.com/me/fork/pull/8" };
+  await reportToPullRequest(s.deps, { entry, surgery, verdict });
+  assert.match(s.calls.at(-1)!.arg.comment, /sonar: quality gate ERROR/);
+});
+
+test("markReady or close throwing does not crash the report; it warns", async () => {
+  const s = setup([], true);
+  const url = "https://github.com/me/fork/pull/8";
+  const r1 = await reportToPullRequest(s.deps, { entry, surgery, verdict: { outcome: "ready", attempt: 1, checks: checks(true), prUrl: url } });
+  const r2 = await reportToPullRequest(s.deps, { entry, surgery, verdict: { outcome: "held", attempt: 1, checks: checks(false), prUrl: url, reasonForSurgeon: "x" } });
+  assert.equal(r1.updated, true);
+  assert.equal(r2.updated, true);
+  assert.equal(s.warnings.length, 2);
 });
 
 test("held verdict without a PR makes no github calls", async () => {

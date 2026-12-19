@@ -1,4 +1,4 @@
-// Writes the real Court result onto a pull request: body, "Court verdict" comment and labels. Never merges or closes.
+// Writes the real Court result onto a pull request: body, "Court verdict" comment and labels. Ready: marks the draft PR ready. Held: comments, labels, then closes it (branch kept). Never merges.
 import { execFileSync } from "node:child_process";
 import { buildPrBody } from "../agents/court.ts";
 import { GIT_BIN } from "../tools/bins.ts";
@@ -9,7 +9,9 @@ import { safeRef } from "../validate.ts";
 export interface NumstatRow { path: string; added: number; removed: number }
 
 export interface PrReportDeps {
-  github: Pick<ReturnType<typeof createGithub>, "updatePullRequestBody" | "commentOnPullRequest" | "addLabels">;
+  github: Pick<ReturnType<typeof createGithub>, "updatePullRequestBody" | "commentOnPullRequest" | "addLabels" | "markReady" | "closePullRequest">;
+  /** Records a non-fatal problem (default: ignored). */
+  warn?: (message: string) => void;
   repo: string;
   repoDir: string;
   baseBranch: string;
@@ -95,6 +97,19 @@ export async function reportToPullRequest(
   if (verdict.outcome === "held") {
     await d.github.commentOnPullRequest({ ...base, body: `Held: ${verdict.reasonForSurgeon ?? "Court held this flag."}` });
     await d.github.addLabels({ ...base, labels: ["sundown-held"] });
+    const failed = verdict.checks.filter((k) => !k.passed).map((k) => `${k.name}: ${oneLine(k.detail, 80)}`).join('; ');
+    const why = verdict.reasonForSurgeon?.trim() || failed || "Court held this flag.";
+    try {
+      await d.github.closePullRequest({ ...base, comment: `Sundown closed this PR automatically because Court held it: ${why}\nThe branch is kept.` });
+    } catch (e) {
+      d.warn?.(`could not close PR ${prNumber}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  } else if (verdict.outcome === "ready") {
+    try {
+      await d.github.markReady(base);
+    } catch (e) {
+      d.warn?.(`could not mark PR ${prNumber} ready: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
   return { updated: true };
 }

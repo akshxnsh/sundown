@@ -81,6 +81,22 @@ export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: {
       await withBodyFile(o.body, (f) => ["pr", "comment", String(o.number), "--repo", o.repo, "--body-file", f]);
     },
 
+    /** Marks a draft PR ready for review; an already-ready PR counts as success. */
+    async markReady(o: { repo: string; number: number }): Promise<void> {
+      requireAllowed(o.repo, "mark PR ready");
+      requireNumber(o.number);
+      const r = await run(["gh", "pr", "ready", String(o.number), "--repo", o.repo]);
+      if (r.code === 0 || /already/i.test(r.stderr + r.stdout)) return;
+      throw new Error(`gh pr ready failed (${r.code}): ${r.stderr.trim()}`);
+    },
+
+    /** Closes a PR with a comment (the branch is kept). There is deliberately no merge method. */
+    async closePullRequest(o: { repo: string; number: number; comment: string }): Promise<void> {
+      requireAllowed(o.repo, "close PR");
+      requireNumber(o.number);
+      await gh(["pr", "close", String(o.number), "--repo", o.repo, "--comment", o.comment]);
+    },
+
     /** Adds existing labels; a label that does not exist is skipped with a warning (labels are never created). */
     async addLabels(o: { repo: string; number: number; labels: string[] }): Promise<void> {
       requireAllowed(o.repo, "label PR");
@@ -98,7 +114,7 @@ export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: {
     },
 
     /** Idempotent: reuse an open PR for `head`, else create one. Never targets anything but main on an allowlisted repo. */
-    async openPullRequest(o: { repo: string; base: string; head: string; title: string; body: string }): Promise<PullRequestRef> {
+    async openPullRequest(o: { repo: string; base: string; head: string; title: string; body: string; draft?: boolean }): Promise<PullRequestRef> {
       if (o.base !== baseBranch) throw new Error(`refusing to open PR: base must be "${baseBranch}", got "${o.base}"`);
       if (!allowed.has(o.repo)) throw new Error(`refusing to open PR: repo "${o.repo}" is not in the allowlist`);
 
@@ -115,6 +131,8 @@ export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: {
         const out = await gh([
           "pr", "create", "--repo", o.repo, "--base", o.base, "--head", o.head,
           "--title", o.title, "--body-file", bodyFile,
+          // Draft only for a newly created PR; a reused PR keeps its state.
+          ...(o.draft ? ["--draft"] : []),
         ]);
         const url = out.trim().split(/\s+/).pop() ?? "";
         const m = /\/pull\/(\d+)/.exec(url);
