@@ -108,3 +108,32 @@ test("start exits 2 on a failed preflight and creates no run directory", async (
   assert.deepEqual(JSON.parse(logs.join("\n")), { ok: false, error: "preflight failed: docker: docker is not running" });
   assert.equal(existsSync(join(root, "runs", "crew", "pf-1")), false);
 });
+
+test("start survives an ensureLabels failure (warning only)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sundown-labels-"));
+  const cwd = process.cwd();
+  const envRoot = process.env.SUNDOWN_WORKSPACE_ROOT;
+  copyFileSync(join(cwd, "sundown.targets.yml"), join(root, "sundown.targets.yml"));
+  const errs: string[] = [];
+  const origErr = console.error;
+  let called = 0;
+  process.env.SUNDOWN_WORKSPACE_ROOT = root;
+  process.chdir(root);
+  console.error = (...a: unknown[]) => { errs.push(a.join(" ")); };
+  try {
+    // An invalid run id makes startRun throw right after the labels step; that error must not be the labels failure.
+    await assert.rejects(
+      main(["start", "--target", "grafana-go", "--run-id", "../bad"], {
+        preflight: async () => [{ name: "docker", ok: true, detail: "" }],
+        ensureLabels: async () => { called++; throw new Error("labels boom"); },
+      }),
+      (e: Error) => !/labels boom/.test(e.message),
+    );
+  } finally {
+    console.error = origErr;
+    process.chdir(cwd);
+    if (envRoot === undefined) delete process.env.SUNDOWN_WORKSPACE_ROOT; else process.env.SUNDOWN_WORKSPACE_ROOT = envRoot;
+  }
+  assert.equal(called, 1);
+  assert.ok(errs.some((l) => /labels_warning: labels boom/.test(l)));
+});

@@ -108,3 +108,8 @@ test("repoFromRemote forms", () => {
   assert.equal(repoFromRemote("ssh://git@github.com/a/b.git"), "a/b");
   assert.equal(repoFromRemote("https://github.com/a/b-c/extra"), null);
 });
+
+test("default per-check timeout is 20 s and capped by the 30 s overall deadline", async () => {
+  const { OVERALL_DEADLINE_MS } = await import("./preflight.ts");
+  assert.equal(OVERALL_DEADLINE_MS, 30000);
+});

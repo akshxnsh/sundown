@@ -483,7 +483,7 @@ function fakeFromEnv(): RunEnv {
   return fakeEnv({ runsRoot: resolve("runs"), repoDir: resolve(repo), ...(process.env.SUNDOWN_FAKE_EFFECTS ? { effectsFile: resolve(process.env.SUNDOWN_FAKE_EFFECTS) } : {}) });
 }
 
-export async function main(argv: string[] = process.argv.slice(2), inject: { preflight?: (target: string, targetsFile: string) => Promise<CheckResult[]> } = {}): Promise<number> {
+export async function main(argv: string[] = process.argv.slice(2), inject: { preflight?: (target: string, targetsFile: string) => Promise<CheckResult[]>; ensureLabels?: (repo: string) => Promise<{ created: string[]; failed: { name: string; error: string }[] }> } = {}): Promise<number> {
   const fake = process.env.SUNDOWN_FAKE === "1";
   const { values, positionals } = parseArgs({
     args: argv,
@@ -518,6 +518,16 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
       if (bad.length > 0) {
         console.log(JSON.stringify({ ok: false, error: `preflight failed: ${bad.map((c) => `${c.name}: ${c.detail}`).join("; ")}` }));
         return 2;
+      }
+    }
+    if (!fake) {
+      // Best effort: a labels failure is only a warning.
+      try {
+        const t = loadTargets(targetsFile, workspaceRoot())[values.target]!;
+        const r = await (inject.ensureLabels ?? ((repo) => createGithub(undefined, { allowedRepos: [repo] }).ensureLabels({ repo })))(t.repo);
+        for (const f of r.failed) console.error(`labels_warning: could not create label ${f.name}: ${f.error}`);
+      } catch (e) {
+        console.error(`labels_warning: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
     counts = await startRun(fake ? fakeFromEnv() : cliEnv(values.target, targetsFile), {

@@ -25,6 +25,8 @@ export interface CheckResult { name: string; ok: boolean; detail: string }
 const ok = (detail = ""): { ok: boolean; detail: string } => ({ ok: true, detail });
 const fail = (detail: string): { ok: boolean; detail: string } => ({ ok: false, detail });
 const TIMEOUT = Symbol("timeout");
+/** Checks run concurrently, so no check may outlive this overall deadline. */
+export const OVERALL_DEADLINE_MS = 30000;
 
 /** owner/name from an https or ssh GitHub remote URL, else null. */
 export function repoFromRemote(url: string): string | null {
@@ -102,12 +104,13 @@ async function withTimeout(name: string, ms: number, run: () => Promise<{ ok: bo
 export async function runPreflight(deps: PreflightDeps, opts: { target: string; timeoutMs?: number }): Promise<CheckResult[]> {
   const t = deps.target(opts.target);
   if (!t) throw new Error(`unknown target ${JSON.stringify(opts.target)}`);
-  const ms = opts.timeoutMs ?? 10000;
+  const ms = opts.timeoutMs ?? 20000;
+  const each = Math.min(ms, OVERALL_DEADLINE_MS);
   const results = await Promise.all([
-    withTimeout("sonar", ms, () => checkSonar(deps)),
-    withTimeout("docker", ms, () => checkDocker(deps, t.container)),
-    withTimeout("clone", ms, () => checkClone(deps, t)),
-    withTimeout("tirion", ms, () => checkTirion(deps)),
+    withTimeout("sonar", each, () => checkSonar(deps)),
+    withTimeout("docker", each, () => checkDocker(deps, t.container)),
+    withTimeout("clone", each, () => checkClone(deps, t)),
+    withTimeout("tirion", each, () => checkTirion(deps)),
   ]);
   const token = deps.env.SONAR_TOKEN;
   return token ? results.map((r) => ({ ...r, detail: r.detail.split(token).join("***") })) : results;
