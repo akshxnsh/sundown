@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildPrBody, checkBranchBoundaries, checkLeftovers, checkSonar, decideVerdict, runChecks123 } from "../agents/court.ts";
 import type { Check } from "../agents/court.ts";
+import { verdictLogData } from "../agents/courtLoop.ts";
 import { createRunLog } from "../log.ts";
 import { createGithub, defaultCommandRunner } from "../tools/github.ts";
 import type { CommandRunner } from "../tools/github.ts";
@@ -117,7 +118,7 @@ export async function runOpenPr(argv: string[], deps: OpenPrDeps, print: (line: 
   const projectKey = a.sonarProjectKey ?? `akshxnsh_${repo.split("/")[1]}`;
   const sonar = await checkSonar({ sonar: deps.makeSonar({ organization, projectKey }), prNumber: pr.number, headSha });
   const verdict = decideVerdict({ checks: [...checks, sonar], attempt: 1 });
-  log.write({ agent: "court", event: "court_verdict", flag: a.flag, data: { outcome: verdict.outcome, sonar: short(sonar) } });
+  log.write({ agent: "court", event: "court_verdict", flag: a.flag, data: { ...verdictLogData(verdict), sonar: short(sonar) } });
 
   print(JSON.stringify({
     prNumber: pr.number,

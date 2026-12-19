@@ -146,6 +146,7 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
         case "court_verdict":
           if (d.outcome === "ready" || d.outcome === "held") {
             outcome = d.outcome;
+            if (d.outcome === "held" && typeof d.reason === "string" && d.reason) holdReason = d.reason;
             evidence.push({ line: l.line });
           }
           break;

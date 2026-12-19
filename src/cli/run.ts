@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { runSurgeon } from "../agents/surgeon.ts";
 import { runTestMedic } from "../agents/testMedic.ts";
-import { runCourtLoop } from "../agents/courtLoop.ts";
+import { runCourtLoop, verdictLogData } from "../agents/courtLoop.ts";
 import type { CourtState } from "../agents/courtLoop.ts";
 import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, checkTestIntegrity, runChecks123 } from "../agents/court.ts";
 import { writeReason } from "../agents/reason.ts";
@@ -129,7 +129,7 @@ function countingDeps(deps: StepDeps, log: StepLog): StepDeps {
       : {}),
     runCourtLoop: async (ctx) => {
       const verdict = await deps.runCourtLoop(ctx);
-      log.write({ agent: "court", event: "court_verdict", flag: ctx.entry.flag, data: { outcome: verdict.outcome } });
+      log.write({ agent: "court", event: "court_verdict", flag: ctx.entry.flag, data: verdictLogData(verdict) });
       return verdict;
     },
   };

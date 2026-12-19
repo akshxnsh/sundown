@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runCourtLoop } from "./courtLoop.ts";
+import { runCourtLoop, verdictLogData } from "./courtLoop.ts";
 import type { CourtLoopOpts } from "./courtLoop.ts";
 import { fallbackReason } from "./reason.ts";
 import type { Check } from "./court.ts";
@@ -94,8 +94,48 @@ test("three failures give held", async () => {
   assert.equal(s.events.filter((e) => e.event === "send_back").length, 2);
 });
 
+test("infra check is retried after a wait and passes on the second run", async () => {
+  let n = 0;
+  const sleeps: number[] = [];
+  const s = setup({
+    sleep: async (ms) => { sleeps.push(ms); },
+    leftovers: async () => (++n === 1 ? { name: "leftovers", passed: false, infra: true, detail: "docker down" } : ok("leftovers")),
+  });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.outcome, "ready");
+  assert.deepEqual(sleeps, [60_000]);
+  assert.deepEqual(s.events.filter((e) => e.event === "infra_retry").map((e) => e.data.check), ["leftovers"]);
+  assert.equal(s.reasons.length, 1, "surgeon not rerun");
+});
+
+test("persistent infra failure retries twice then holds", async () => {
+  let n = 0;
+  const s = setup({ sleep: async () => {}, leftovers: async () => { n++; return { name: "leftovers", passed: false, infra: true, detail: "network down" }; } });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.outcome, "held");
+  assert.equal(n, 3);
+  assert.equal(s.events.filter((e) => e.event === "infra_retry").length, 2);
+});
+
+test("sonar timeout is not retried", async () => {
+  let n = 0;
+  const s = setup({ sleep: async () => {}, sonar: async () => { n++; return { name: "sonar", passed: false, infra: true, timedOut: true, detail: "no gate result" }; } });
+  const v = await runCourtLoop(s.opts);
+  assert.equal(v.outcome, "held");
+  assert.equal(n, 1);
+  assert.equal(s.events.filter((e) => e.event === "infra_retry").length, 0);
+});
+
+test("verdictLogData carries reason, attempt and failedChecks", () => {
+  const d = verdictLogData({ outcome: "held", attempt: 3, checks: [ok("build"), { name: "leftovers", passed: false, detail: "x".repeat(300) }] });
+  assert.deepEqual(d.failedChecks, ["leftovers"]);
+  assert.equal(d.attempt, 3);
+  assert.equal(d.reason, `leftovers: ${"x".repeat(200)}`);
+  assert.equal(verdictLogData({ outcome: "held", attempt: 1, checks: [], reasonForSurgeon: "why" }).reason, "why");
+});
+
 test("infra failure gives held without retry", async () => {
-  const s = setup({ sonar: async () => ({ name: "sonar", passed: false, infra: true, detail: "no gate result" }) });
+  const s = setup({ sleep: async () => {}, sonar: async () => ({ name: "sonar", passed: false, infra: true, timedOut: true, detail: "no gate result" }) });
   const v = await runCourtLoop(s.opts);
   assert.equal(v.outcome, "held");
   assert.equal(v.attempt, 1);

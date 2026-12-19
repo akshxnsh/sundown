@@ -115,6 +115,13 @@ test("handoffs, tirion calls by role and restored holds come from their events",
   assert.deepEqual(f.sonar, { sendBacksWithKeys: 1, keysFound: ["K9"], keysFixed: [] });
 });
 
+test("court_verdict reason becomes the held reason", () => {
+  const f = buildFacts([
+    { ts: "2026-01-01T00:00:00.000Z", runId: "r", agent: "court", event: "court_verdict", flag: "z", data: { outcome: "held", reason: "leftovers: dead helper", attempt: 3, failedChecks: ["leftovers"] } } as LogEvent,
+  ]);
+  assert.equal(f.flags[0]!.holdReason, "leftovers: dead helper");
+});
+
 test("readLogLines keeps 1-based line numbers and skips blank lines", () => {
   const dir = mkdtempSync(join(tmpdir(), "facts-"));
   try {
