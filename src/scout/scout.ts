@@ -68,7 +68,7 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
       try {
         base = await baseline({ repoDir, flag: c.name, flagFile: c.file, adapter });
       } catch (e) {
-        base = { units: [], passing: [], failing: [], usable: false, detail: `baseline failed: ${e instanceof Error ? e.message : String(e)}` };
+        base = { units: [], passing: [], failing: [], usable: false, readSites: [], detail: `baseline failed: ${e instanceof Error ? e.message : String(e)}` };
       }
       const issueText = await readIssue(c);
       const d = await decide({ candidate: c, baseline: base, ...(issueText !== undefined ? { issueText } : {}), log: o.log });

@@ -47,6 +47,21 @@ test("go: passing and failing tests", async () => {
   }
 });
 
+test("readSites: registry+generated+csv only is empty; one source file counts", async () => {
+  const only = repo({ "reg/registry.go": "package reg // my_flag\n", "proto/x.pb.go": "// my_flag\n", "data/flags.csv": "my_flag\n" });
+  const one = repo({ "reg/registry.go": "package reg // my_flag\n", "pkg/use.go": "package pkg // my_flag\n", "docs/a.txt": "my_flag\n" });
+  try {
+    const r = fake({ exitCode: 0, output: "" });
+    const a = await recordBaseline({ repoDir: only, flag: "my_flag", flagFile: "reg/registry.go", adapter: goAdapter, runner: r });
+    assert.deepEqual(a.readSites, []);
+    const b = await recordBaseline({ repoDir: one, flag: "my_flag", flagFile: "reg/registry.go", adapter: goAdapter, runner: r });
+    assert.deepEqual(b.readSites, ["pkg/use.go"]);
+  } finally {
+    rmSync(only, { recursive: true, force: true });
+    rmSync(one, { recursive: true, force: true });
+  }
+});
+
 test("go: baseline runs verbose so PASS lines appear", async () => {
   const dir = repo(goFiles);
   try {

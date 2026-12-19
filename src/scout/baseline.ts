@@ -12,6 +12,14 @@ export interface Baseline {
   failing: string[];
   usable: boolean;
   detail: string;
+  /** Files mentioning the flag, minus its definition file, generated files and docs-like files. */
+  readSites: string[];
+}
+
+const DOCS_LIKE_RE = /\.(md|mdx|csv|json)$/i;
+
+function isDocsLike(p: string): boolean {
+  return DOCS_LIKE_RE.test(p) || p.startsWith("docs/") || p.includes("/docs/");
 }
 
 const MAX_UNITS = 6;
@@ -42,9 +50,12 @@ export async function recordBaseline(o: {
 }): Promise<Baseline> {
   const flag = safeFlagName(o.flag);
   resolveInside(o.repoDir, o.flagFile);
-  const files = [...new Set([...filesMentioning(o.repoDir, flag), o.flagFile.replace(/\\/g, "/")])];
+  const flagFile = o.flagFile.replace(/\\/g, "/");
+  const mentions = filesMentioning(o.repoDir, flag).map((f) => f.replace(/\\/g, "/"));
+  const files = [...new Set([...mentions, flagFile])];
+  const readSites = [...new Set(mentions)].filter((f) => f !== flagFile && !o.adapter.isGeneratedFile(f) && !isDocsLike(f));
   const units = [...new Set(o.adapter.unitsFor(files))];
-  const none = (detail: string): Baseline => ({ units, passing: [], failing: [], usable: false, detail });
+  const none = (detail: string): Baseline => ({ units, passing: [], failing: [], usable: false, detail, readSites });
   if (!units.length) return none("no tests reference this flag");
   for (const u of units) o.adapter.validateUnit(u);
 
@@ -67,7 +78,7 @@ export async function recordBaseline(o: {
   const uniqPassing = [...new Set(passingAll)];
   const passing = uniqPassing.slice(0, MAX_PASSING);
   const failingU = [...new Set(failing)];
-  const result = (usable: boolean, detail: string): Baseline => ({ units, passing, failing: failingU, usable, detail: detail + note });
+  const result = (usable: boolean, detail: string): Baseline => ({ units, passing, failing: failingU, usable, detail: detail + note, readSites });
   if (timedOut) return result(false, "the test run timed out");
   if (!withTests) return result(false, "no tests ran for the units that mention the flag");
   if (!passing.length) return result(false, "no test passed in the baseline run");

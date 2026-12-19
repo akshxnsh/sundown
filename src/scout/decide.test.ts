@@ -36,6 +36,14 @@ test("rule holds: baseline, age, stage", async () => {
   assert.equal(a.events.filter((e) => e.event === "decision").length, 4);
 });
 
+test("rule holds: no read site outside registry, generated and docs-like files", async () => {
+  const a = mk();
+  const r = await decideFlag({ candidate: cand, baseline: { ...okBase, readSites: [] }, askModel: async () => { throw new Error("no model"); }, issueText: "x", log: a.log });
+  assert.deepEqual(r, { decision: "hold", reason: "no read site in this repo; plugins outside it may still read the flag", source: "rule" });
+  const ok = await decideFlag({ candidate: cand, baseline: { ...okBase, readSites: ["pkg/use.go"] }, log: a.log });
+  assert.equal(ok.decision, "remove");
+});
+
 test("no issue text: remove by rule, no model call", async () => {
   const a = mk();
   let called = false;

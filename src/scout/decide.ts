@@ -46,7 +46,7 @@ function parseAnswer(text: string): Decision {
 
 export async function decideFlag(o: {
   candidate: Candidate;
-  baseline: { usable: boolean; detail: string };
+  baseline: { usable: boolean; detail: string; readSites?: string[] };
   issueText?: string;
   minAgeDays?: number;
   askModel?: (prompt: string) => Promise<string>;
@@ -63,6 +63,9 @@ export async function decideFlag(o: {
   const hold = (reason: string) => finish({ decision: "hold", reason, source: "rule" });
 
   if (!o.baseline.usable) return hold(`baseline not usable: ${o.baseline.detail}`);
+  if (o.baseline.readSites !== undefined && o.baseline.readSites.length === 0) {
+    return hold("no read site in this repo; plugins outside it may still read the flag");
+  }
   if (c.ageDays !== undefined && c.ageDays < minAge) return hold(`too new: ${c.ageDays} days old, minimum ${minAge}`);
   if (c.stage !== undefined && c.stage !== "GeneralAvailability") return hold(`stage is ${c.stage}, not GeneralAvailability`);
 
