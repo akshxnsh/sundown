@@ -5,6 +5,48 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { LogEvent } from "../types.ts";
 import { safeSessionId } from "../validate.ts";
+import { LimitError, isLimitError } from "../crew/pacing.ts";
+
+const LIMIT_EXTRA_RE = /hit your limit|resets? (at )?\d|usage limit|5-hour limit|weekly limit/i;
+const STDERR_KEEP = 2048;
+
+/** First line of the text that looks like a usage-limit message, if any. */
+function findLimitLine(text: string): string | undefined {
+  for (const line of text.split(/\r?\n/)) {
+    if (isLimitError(line) || LIMIT_EXTRA_RE.test(line)) return line.trim().slice(0, 300);
+  }
+  return undefined;
+}
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** Reads "resets 3pm" or "resets Dec 19, 3:00 PM" style text (local time); undefined if unsure. */
+export function parseResetAt(text: string, now: Date): Date | undefined {
+  const m = /resets?\s+(?:at\s+)?(?:([a-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)\b/i.exec(text);
+  if (!m) return undefined;
+  let hour = Number(m[3]);
+  const minute = m[4] === undefined ? 0 : Number(m[4]);
+  if (hour < 1 || hour > 12 || minute > 59) return undefined;
+  hour = (hour % 12) + (m[5]!.toLowerCase() === "pm" ? 12 : 0);
+  if (m[1] !== undefined) {
+    const month = MONTHS.indexOf(m[1].toLowerCase());
+    const day = Number(m[2]);
+    if (month < 0 || day < 1 || day > 31) return undefined;
+    let d = new Date(now.getFullYear(), month, day, hour, minute, 0, 0);
+    if (d.getMonth() !== month) return undefined;
+    if (d.getTime() <= now.getTime()) d = new Date(now.getFullYear() + 1, month, day, hour, minute, 0, 0);
+    return d;
+  }
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0, 0);
+  if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
+  return d;
+}
+
+/** Build a LimitError from a limited result, with the reset time when the text states one. */
+export function limitErrorFrom(result: Pick<TirionResult, "limitLine">, now: Date = new Date()): LimitError {
+  const line = result.limitLine ?? "";
+  return new LimitError(line ? `usage limit hit: ${line}` : "usage limit hit", parseResetAt(line, now));
+}
 
 export interface TirionOpts {
   prompt: string;
@@ -26,6 +68,9 @@ export interface TirionResult {
   finalText: string;
   attempts: number;
   outcomeStatus: string | undefined; // run_outcome status, undefined if none seen
+  limited: boolean; // usage limit hit (final text or stderr); callers must pause, not retry
+  limitLine?: string; // the matched line
+  stderrTail: string; // last 2 KB of stderr
   ok: boolean; // exit 0 and run_outcome completed; callers must still verify by diff/tests
 }
 
@@ -34,6 +79,7 @@ interface Attempt {
   sessionId?: string;
   finalText: string;
   outcomeStatus?: string;
+  stderrTail: string;
 }
 
 /** Reject empty, option-like or NUL-containing working directories. */
@@ -59,7 +105,7 @@ function runOnce(o: TirionOpts, prompt: string, resumeId: string | undefined, ti
   if (resumeId) args.push("--resume", safeSessionId(resumeId));
 
   return new Promise((resolve) => {
-    const out: Attempt = { exitCode: null, sessionId: resumeId, finalText: "" };
+    const out: Attempt = { exitCode: null, sessionId: resumeId, finalText: "", stderrTail: "" };
     let buf = "";
     let firstLine = true;
     let run = ""; // current contiguous run of text_delta chunks
@@ -110,7 +156,10 @@ function runOnce(o: TirionOpts, prompt: string, resumeId: string | undefined, ti
         buf = buf.slice(i + 1);
       }
     });
-    child.stderr.resume();
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      out.stderrTail = (out.stderrTail + chunk).slice(-STDERR_KEEP);
+    });
     child.on("error", () => finish(-1)); // e.g. binary not found
     child.on("close", (code) => finish(code));
   });
@@ -129,11 +178,18 @@ export async function runTirion(opts: TirionOpts): Promise<TirionResult> {
   let prompt = opts.prompt;
   let attempts = 0;
   let last: Attempt;
+  let limited: string | undefined;
   for (;;) {
     attempts++;
     last = await runOnce(opts, prompt, sessionId, timeoutSec);
     sessionId = last.sessionId ?? sessionId;
     const failed = last.exitCode !== 0 || last.outcomeStatus !== "completed";
+    const limitLine = findLimitLine(last.finalText) ?? findLimitLine(last.stderrTail);
+    if (limitLine) {
+      limited = limitLine;
+      opts.log?.write({ ...base, event: "tirion_limited", data: { line: limitLine, attempt: attempts } });
+      break;
+    }
     if (!failed || !sessionId || attempts > maxRetries) break;
     opts.log?.write({ ...base, event: "tirion_retry", data: { attempt: attempts + 1, sessionId, exitCode: last.exitCode } });
     prompt = "Continue the task. Reply when done.";
@@ -145,7 +201,10 @@ export async function runTirion(opts: TirionOpts): Promise<TirionResult> {
     finalText: last.finalText,
     attempts,
     outcomeStatus: last.outcomeStatus,
-    ok: last.exitCode === 0 && last.outcomeStatus === "completed",
+    limited: limited !== undefined,
+    ...(limited !== undefined ? { limitLine: limited } : {}),
+    stderrTail: last.stderrTail,
+    ok: limited === undefined && last.exitCode === 0 && last.outcomeStatus === "completed",
   };
   opts.log?.write({
     ...base,

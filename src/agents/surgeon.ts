@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { resolveInside, safeBranch, safeFlagName, safeRef, safeSessionId } from "../validate.ts";
 import type { SurgeryResult } from "../types.ts";
 import { GIT_BIN } from "../tools/bins.ts";
-import { runTirion as defaultRunTirion } from "../tools/tirion.ts";
+import { limitErrorFrom, runTirion as defaultRunTirion } from "../tools/tirion.ts";
 import type { TirionOpts, TirionResult } from "../tools/tirion.ts";
 import type { TargetAdapter } from "../targets/adapter.ts";
 import { goAdapter } from "../targets/go.ts";
@@ -163,6 +163,7 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
       writeFileSync(sessionFile, JSON.stringify({ sessionId: id }));
     },
   });
+  if (result.limited) throw limitErrorFrom(result); // before any git add/commit: no half edit is committed
   const tirionSessionId = validSessionId(result.sessionId) ?? resumeSessionId ?? "unknown";
 
   // 4. Verify with git, not Tirion's word.

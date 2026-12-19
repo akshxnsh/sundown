@@ -39,3 +39,7 @@ Parallel option: t12a, t12b (after t10c) and the t18 chain (after t13c's log sha
 - t13a: the plan's Omega names (`DurableRunController`, `FileDurableRunStore`, `DurableRunWorker`) are unchecked; the prompt tells Tirion to inspect the installed exports and fall back to the proven spike pattern. Record the choice in `docs/decisions.md`.
 - `docker build` in t19b can only be confirmed on the PC with Docker. Check it in a clean container before M4 closes.
 - Model calls (Scout issue reading, send-back reasons, report prose) go through headless Tirion on the Pro plan, read-only, with strict output checks and a deterministic fallback.
+
+## Round 2 (crew review, Dec 19)
+
+See `docs/review/review-2-crew.md`. Prompts `r1-limit-detect`, `r2a-sonar-code`, `r2b-sonar-docker`, `r2c-sonar-taint`, `r3a-held-durable`, `r3b-court-resume`, `r4-pr-final`, `r5-scout`, `r6a-flag-gone`, `r6b-test-integrity`, `r7-testmedic`, `r8-lessons`, `r9-editor-handoffs`. Same run recipe as above (`cat COMMON.txt rN-*.txt`). Order: r1, r3a, r3b, r2a, r2b, r2c, r4, r6a, r5, r7, r6b, r9, r8.

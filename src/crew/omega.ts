@@ -95,6 +95,17 @@ export function stepsDone(runId: string, store: RunStore = lastStore ?? createRu
   return Object.keys(cp?.state?.nodes ?? {}).filter((n) => n !== INPUT_ID && n !== FINAL_ID && done.has(n));
 }
 
+/** Checkpointed JSON results of finished steps for a run, by step name. */
+export function stepResults(runId: string, store: RunStore = lastStore ?? createRunStore("runs/omega")): Record<string, Json> {
+  const cp = loadCheckpoint(store, runId);
+  const done = new Set<string>(cp?.completedNodeIds ?? []);
+  const out: Record<string, Json> = {};
+  for (const n of Object.keys(cp?.state?.nodes ?? {})) {
+    if (n !== INPUT_ID && n !== FINAL_ID && done.has(n)) out[n] = (cp.state.nodes[n]?.content ?? null) as Json;
+  }
+  return out;
+}
+
 /** Process every unfinished run in the store. A failing step is recorded and leaves the run resumable. */
 export async function runWorker(opts: {
   steps: Step[];
@@ -106,7 +117,7 @@ export async function runWorker(opts: {
   const ids = readdirSync(store.dir, { withFileTypes: true })
     .filter((e) => e.isDirectory() && existsSync(join(store.dir, e.name, "run.json")))
     .map((e) => e.name)
-    .sort();
+    .sort((a, b) => a.localeCompare(b));
   for (const id of ids) {
     if (signal?.aborted) return;
     const rec = load(store, id);

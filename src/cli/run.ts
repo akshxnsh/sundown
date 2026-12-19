@@ -3,16 +3,18 @@
 //   node src/cli/run.ts resume --run-id id
 // Never prompts. Prints one JSON line (counts only). Exit code 0 when the run finished (held flags are not failures).
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { runSurgeon } from "../agents/surgeon.ts";
 import { runTestMedic } from "../agents/testMedic.ts";
 import { runCourtLoop } from "../agents/courtLoop.ts";
-import { buildPrBody, checkBoundaries, checkLeftovers, checkSonar, runChecks123 } from "../agents/court.ts";
+import type { CourtState } from "../agents/courtLoop.ts";
+import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, checkTestIntegrity, runChecks123 } from "../agents/court.ts";
 import { writeReason } from "../agents/reason.ts";
 import { defineSundownCrew, handoffLog } from "../crew/crew.ts";
+import { appendLesson, loadLessons } from "../crew/lessons.ts";
 import { Pacer, realSleep } from "../crew/pacing.ts";
 import type { Sleep } from "../crew/pacing.ts";
 import { Budget, runFlags, sessionFilePath } from "../crew/steps.ts";
@@ -23,10 +25,11 @@ import { adapterFor, loadTargets, sonarProjectKeyFor } from "../targets/config.t
 import { fakeAdapter } from "../targets/fake.ts";
 import { runTirion } from "../tools/tirion.ts";
 import { createGithub } from "../tools/github.ts";
+import { reportToPullRequest } from "./prReport.ts";
 import { createSonar } from "../tools/sonar.ts";
 import { GIT_BIN } from "../tools/bins.ts";
 import type { CourtVerdict, QueueEntry } from "../types.ts";
-import { resolveInside, safeFlagName, safeRef, safeSessionId } from "../validate.ts";
+import { resolveInside, safeFlagName, safeRef, safeSessionId, workspaceRoot } from "../validate.ts";
 
 const TARGET_KEY_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/;
 const SCHEDULE_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -52,7 +55,7 @@ export interface RunEnv {
   runsRoot: string;
   scout(o: { targetName: string; limit?: number; log: StepLog }): Promise<QueueEntry[]>;
   /** Builds the step dependencies; the log is the run log. */
-  makeDeps(log: StepLog): StepDeps;
+  makeDeps(log: StepLog, o?: { crewDir: string }): StepDeps;
   /** Optional wrapper around the log the steps write to (tests use it to simulate a kill). */
   wrapLog?(log: StepLog): StepLog;
   target: StepTarget;
@@ -165,7 +168,7 @@ async function work(env: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<Run
   const log = openLog(env, meta);
   const crew = defineSundownCrew();
   const stepLog = handoffLog(env.wrapLog ? env.wrapLog(log) : log, crew);
-  const deps = countingDeps(env.makeDeps(log), log);
+  const deps = countingDeps(env.makeDeps(log, { crewDir: crewDir(env, meta.runId) }), log);
   const outcomes = await runFlags({
     target: env.target,
     entries: entries.filter((e) => e.decision === "queued"),
@@ -236,6 +239,57 @@ function head(repoDir: string): string {
   return execFileSync(GIT_BIN, ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8", windowsHide: true }).trim();
 }
 
+/** Newest commit on base..branch whose subject is not a Test Medic commit (same rule as checkBranchBoundaries); HEAD when there is none. */
+export function deriveSurgeonCommit(repoDir: string, baseBranch: string, branch: string): string {
+  const out = execFileSync(GIT_BIN, ["log", "--format=%H%x09%s", `${safeRef(baseBranch)}..${safeRef(branch)}`, "--"], { cwd: repoDir, encoding: "utf8", windowsHide: true });
+  for (const line of out.split(/\r?\n/)) {
+    if (!line) continue;
+    const tab = line.indexOf("\t");
+    if (!line.slice(tab + 1).startsWith(TEST_MEDIC_COMMIT_PREFIX)) return line.slice(0, tab);
+  }
+  return head(repoDir);
+}
+
+const SHA_RE = /^[0-9a-f]{40,64}$/;
+
+/** Court loop state in .git/sundown/<flag>.court.json, written atomically. */
+export function courtStateStore(repoDir: string, flag: string, branch: string): { load(): CourtState | undefined; save(s: CourtState): void; clear(): void } {
+  const git = (args: string[]) => execFileSync(GIT_BIN, args, { cwd: repoDir, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const file = () => join(resolve(repoDir, git(["rev-parse", "--git-common-dir"])), "sundown", `${safeFlagName(flag)}.court.json`);
+  return {
+    load() {
+      try {
+        const p = file();
+        if (!existsSync(p)) return undefined;
+        const raw = JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>;
+        const { attempt, retryReason, medicRan, surgeonCommit } = raw;
+        if (typeof attempt !== "number" || !Number.isInteger(attempt) || attempt < 1 || attempt > 100) return undefined;
+        if (typeof medicRan !== "boolean") return undefined;
+        if (retryReason !== undefined && (typeof retryReason !== "string" || retryReason.length > 100_000)) return undefined;
+        if (typeof surgeonCommit !== "string" || !SHA_RE.test(surgeonCommit)) return undefined;
+        try {
+          git(["merge-base", "--is-ancestor", surgeonCommit, safeRef(branch)]);
+        } catch {
+          return undefined;
+        }
+        return { attempt, medicRan, surgeonCommit, ...(retryReason !== undefined ? { retryReason } : {}) };
+      } catch {
+        return undefined;
+      }
+    },
+    save(s) {
+      const p = file();
+      mkdirSync(join(p, ".."), { recursive: true });
+      const tmp = `${p}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(s));
+      renameSync(tmp, p);
+    },
+    clear() {
+      rmSync(file(), { force: true });
+    },
+  };
+}
+
 /** Drops the Test Medic commit before a Surgeon retry. Refuses unless on `sundown/<flag>` with surgeonCommit an ancestor of HEAD. Untracked files (e.g. .gocache-tmp) are kept. */
 export function resetToSurgeonCommit(repoDir: string, flag: string, surgeonCommit: string): void {
   const run = (args: string[]) => execFileSync(GIT_BIN, args, { cwd: repoDir, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -249,30 +303,52 @@ export function resetToSurgeonCommit(repoDir: string, flag: string, surgeonCommi
   run(["reset", "--hard", surgeonCommit]);
 }
 
-export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; log: StepLog }): StepDeps {
+export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; log: StepLog; crewDir?: string }): StepDeps {
   const { repoDir, baseBranch, adapter } = o;
-  const github = createGithub(undefined, { allowedRepos: [o.repo], baseBranch });
+  /** Lessons from other flags of this night; logs lessons_used with the count for every Surgeon call. */
+  const lessonsFor = (flag: string, log: StepLog): string[] => {
+    const lessons = o.crewDir ? loadLessons(o.crewDir, 3, flag) : [];
+    log.write({ agent: "surgeon", event: "lessons_used", flag, data: { count: lessons.length } });
+    return lessons;
+  };
+  const github = createGithub(undefined, {
+    allowedRepos: [o.repo],
+    baseBranch,
+    warn: (message) => o.log.write({ agent: "nightEditor", event: "label_warning", data: { message } }),
+  });
   const sonarProject = o.sonarProjectKey;
   const surgeonRun: StepDeps["runSurgeon"] = (a) =>
-    runSurgeon({ repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence, adapter, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag) });
+    runSurgeon({ repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence, lessons: lessonsFor(a.flag, a.log), adapter, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag) });
   return {
     runSurgeon: surgeonRun,
     runCourtLoop: async (ctx: CourtContext): Promise<CourtVerdict> => {
       const flag = safeFlagName(ctx.entry.flag);
       const branch = ctx.surgery.branch;
-      let surgeonCommit = head(repoDir);
+      let surgeonCommit = deriveSurgeonCommit(repoDir, baseBranch, branch);
+      const store = courtStateStore(repoDir, flag, branch);
       const countCall = (agent: "surgeon" | "testMedic") => ctx.log.write({ agent, event: "tirion_call", flag });
       return runCourtLoop({
         flag,
         log: ctx.log,
+        state: {
+          load: () => {
+            const s = store.load();
+            if (s) surgeonCommit = deriveSurgeonCommit(repoDir, baseBranch, branch);
+            return s;
+          },
+          save: (s) => store.save(s),
+          clear: () => store.clear(),
+        },
+        surgeonCommit: () => surgeonCommit,
         ...(ctx.onPr ? { onPr: ctx.onPr } : {}),
+        ...(o.crewDir ? { onLesson: (check: string, text: string) => { appendLesson(o.crewDir!, { flag, check, text }); } } : {}),
         // Attempt 1 is the Surgeon step that already ran; later attempts carry the send-back reason.
         surgeon: async (retryReason) => {
           if (retryReason === undefined) return ctx.surgery;
           countCall("surgeon");
           resetToSurgeonCommit(repoDir, flag, surgeonCommit);
           const r = await runSurgeon({
-            repoDir, baseBranch, flag, flagFile: ctx.entry.evidence[0] ?? "", evidence: ctx.entry.evidence, retryReason, adapter,
+            repoDir, baseBranch, flag, flagFile: ctx.entry.evidence[0] ?? "", evidence: ctx.entry.evidence, retryReason, lessons: lessonsFor(flag, ctx.log), adapter,
             log: ctx.log, sessionFile: sessionFilePath(repoDir, flag),
           });
           surgeonCommit = head(repoDir);
@@ -282,14 +358,21 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
           countCall("testMedic");
           return runTestMedic({ repoDir, flag, failureOutput, adapter, log: ctx.log });
         },
-        checks123: async (role) => {
+        checks123: async () => {
           const base = { repoDir, baseRef: baseBranch, baselineTests: ctx.entry.baselineTests, adapter, generatedPaths: o.generatedPaths };
-          if (role === "surgeon") return runChecks123({ ...base, branch, role: "surgeon" });
-          const checks = await runChecks123({ ...base, branch: surgeonCommit, role: "surgeon" });
-          const medic = await checkBoundaries({ repoDir, baseRef: surgeonCommit, branch: "HEAD", role: "testMedic", adapter });
-          return [...checks, { ...medic, detail: `testMedic commits: ${medic.detail}` }];
+          // Boundaries are checked per commit range (Surgeon vs Test Medic commits), then build and behaviour.
+          const bb = await checkBranchBoundaries({ repoDir, baseRef: baseBranch, branch, adapter, generatedPaths: o.generatedPaths });
+          if (!bb.check.passed) return [bb.check];
+          const rest = await runChecks123({ ...base, branch: bb.surgeonRef, role: "surgeon" });
+          const out = [bb.check, ...rest.slice(1)];
+          // Test Medic commits exist: they must not weaken tests.
+          if (bb.surgeonRef !== branch && out.every((c) => c.passed)) {
+            out.push(await checkTestIntegrity({ repoDir, baseRef: bb.surgeonRef, branch, adapter }));
+          }
+          return out;
         },
         leftovers: () => checkLeftovers({ repoDir, baseRef: baseBranch, branch, adapter }),
+        flagGone: () => checkFlagGone({ repoDir, baseRef: baseBranch, branch, flag, generatedPaths: o.generatedPaths, adapter }),
         openPr: async () => {
           await github.pushBranch({ repoDir, repo: o.repo, branch: safeRef(branch) });
           const pr = await github.openPullRequest({
@@ -310,6 +393,10 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
       });
     },
     report: async (c) => {
+      await reportToPullRequest(
+        { github, repo: o.repo, repoDir, baseBranch, adapter, events: () => (o.log as Partial<RunLogger>).read?.() ?? [] },
+        { entry: c.entry, surgery: c.surgery, verdict: c.verdict },
+      );
       c.log.write({ agent: "nightEditor", event: "report", flag: c.entry.flag, data: { outcome: c.verdict.outcome, prUrl: c.verdict.prUrl ?? null } });
       return { flag: c.entry.flag, outcome: c.verdict.outcome, prUrl: c.verdict.prUrl ?? null };
     },
@@ -317,17 +404,30 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
 }
 
 function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
-  const targets = loadTargets(targetsFile);
+  const targets = loadTargets(targetsFile, workspaceRoot());
   return {
     runsRoot: resolve("runs"),
     scout: (o) => runScout({ targetName: o.targetName, targets, ...(o.limit !== undefined ? { limit: o.limit } : {}), log: o.log }),
-    makeDeps: (log) => {
+    makeDeps: (log, m) => {
       if (!targetName) throw new Error("no target");
       const t = targets[targetName]!;
-      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: t.baseBranch, generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, sonarProjectKey: sonarProjectKeyFor(t), adapter: adapterFor(t), log });
+      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: t.baseBranch, generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, sonarProjectKey: sonarProjectKeyFor(t), adapter: adapterFor(t), log, ...(m ? { crewDir: m.crewDir } : {}) });
     },
     target: { name: targetName ?? "", repoDir: targetName ? resolve(targets[targetName]!.localDir) : "", baseBranch: targetName ? targets[targetName]!.baseBranch : "main" },
     pacer: new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 30 }),
+  };
+}
+
+const RUN_ID_RE = /^[A-Za-z0-9_.-]+$/;
+
+/** Counts rebuilt from numbers and a validated run id, safe to print. */
+export function printableCounts(c: RunCounts): RunCounts {
+  const m = RUN_ID_RE.exec(c.runId);
+  if (!m) throw new Error("invalid run id");
+  const n = (v: number) => (Number.isFinite(v) ? Number(v) : 0);
+  return {
+    runId: m[0], queued: n(c.queued), ready: n(c.ready), held: n(c.held), send_backs: n(c.send_backs),
+    limit_pauses: n(c.limit_pauses), tirion_calls: n(c.tirion_calls), failed: n(c.failed),
   };
 }
 
@@ -394,13 +494,13 @@ async function main(): Promise<number> {
   });
   const cmd = positionals[0];
   if (positionals.length !== 1 || (cmd !== "start" && cmd !== "resume")) throw new Error("usage: run.ts start|resume ...");
-  const targetsFile = resolve(values["targets-file"] ?? "sundown.targets.yml");
+  const targetsFile = resolveInside(workspaceRoot(), values["targets-file"] ?? "sundown.targets.yml");
   let counts: RunCounts;
   if (cmd === "start") {
     if (!values.target) throw new Error("missing required --target");
     if (!TARGET_KEY_RE.test(values.target)) throw new Error(`invalid --target ${JSON.stringify(values.target)}`);
     if (!fake) {
-      const targets = loadTargets(targetsFile);
+      const targets = loadTargets(targetsFile, workspaceRoot());
       if (!Object.hasOwn(targets, values.target)) throw new Error(`unknown target ${JSON.stringify(values.target)}; known: ${Object.keys(targets).join(", ")}`);
     }
     if (values.flags !== undefined && !/^[1-9]\d{0,5}$/.test(values.flags)) throw new Error("invalid --flags");
@@ -420,7 +520,20 @@ async function main(): Promise<number> {
     const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { targetName: string };
     counts = await resumeRun(fake ? fakeFromEnv() : cliEnv(meta.targetName, targetsFile), { runId });
   }
-  console.log(JSON.stringify(counts));
+  const foundRunId = readdirSync(join(resolve("runs"), "crew")).find((d) => d === counts.runId);
+  if (foundRunId === undefined) throw new Error("invalid run id");
+  const num = (v: number): number => (Number.isFinite(v) ? Number(v) : 0);
+  const queued = num(counts.queued);
+  const ready = num(counts.ready);
+  const held = num(counts.held);
+  const sendBacks = num(counts.send_backs);
+  const limitPauses = num(counts.limit_pauses);
+  const tirionCalls = num(counts.tirion_calls);
+  const failed = num(counts.failed);
+  console.log(
+    `{"runId":${JSON.stringify(foundRunId)},"queued":${queued},"ready":${ready},"held":${held},"send_backs":${sendBacks},` +
+      `"limit_pauses":${limitPauses},"tirion_calls":${tirionCalls},"failed":${failed}}`,
+  );
   return counts.failed === 0 ? 0 : 1;
 }
 

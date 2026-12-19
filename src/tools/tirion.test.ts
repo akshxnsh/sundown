@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runTirion } from "./tirion.ts";
+import { parseResetAt, runTirion } from "./tirion.ts";
 import { createRunLog } from "../log.ts";
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fake-tirion.mjs");
@@ -12,6 +12,8 @@ const fake = join(dirname(fileURLToPath(import.meta.url)), "fake-tirion.mjs");
 function setup(failFirst: boolean, extra: Record<string, string> = {}) {
   delete process.env.FAKE_OUTCOME_FAIL_FIRST;
   delete process.env.FAKE_SPLIT;
+  delete process.env.FAKE_LIMIT;
+  delete process.env.FAKE_LIMIT_MSG;
   Object.assign(process.env, extra);
   const dir = mkdtempSync(join(tmpdir(), "fake-tirion-test-"));
   process.env.FAKE_CALLS = join(dir, "calls.jsonl");
@@ -69,6 +71,35 @@ test("run_outcome failed with exit 0 triggers a retry", async () => {
   const c = calls();
   assert.equal(c.length, 2);
   assert.ok(c[1].includes("--resume"));
+});
+
+test("a usage limit is not retried, is logged, and is reported as limited", async () => {
+  const { dir, calls } = setup(false, { FAKE_LIMIT: "1" });
+  const log = createRunLog(join(dir, "run.jsonl"), "r1", dir);
+  const res = await runTirion({ ...base, prompt: "do it", log });
+  assert.equal(res.limited, true);
+  assert.equal(res.ok, false);
+  assert.equal(res.attempts, 1);
+  assert.equal(calls().length, 1);
+  assert.match(res.stderrTail, /hit your limit/);
+  const ev = log.read().find((e) => e.event === "tirion_limited");
+  assert.match(String((ev!.data as any).line), /hit your limit/);
+});
+
+test("stderr that is not a limit does not mark the run limited", async () => {
+  setup(true);
+  const res = await runTirion({ ...base, prompt: "do it" });
+  assert.equal(res.limited, false);
+});
+
+test("parseResetAt reads time-only and dated text, and returns undefined when unsure", () => {
+  const now = new Date(2026, 11, 19, 10, 0, 0);
+  assert.deepEqual(parseResetAt("You've hit your limit \u00b7 resets 3pm", now), new Date(2026, 11, 19, 15, 0, 0));
+  assert.deepEqual(parseResetAt("resets 9:30am", now), new Date(2026, 11, 20, 9, 30, 0));
+  assert.deepEqual(parseResetAt("resets Dec 19, 3:00 PM", now), new Date(2026, 11, 19, 15, 0, 0));
+  assert.deepEqual(parseResetAt("resets Jan 2, 1:00 AM", now), new Date(2027, 0, 2, 1, 0, 0));
+  assert.equal(parseResetAt("usage limit reached", now), undefined);
+  assert.equal(parseResetAt("resets 13pm", now), undefined);
 });
 
 test("prompt, retry and reply events are written to the run log", async () => {

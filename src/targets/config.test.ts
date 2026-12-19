@@ -62,6 +62,13 @@ test("adapterFor applies config overrides", () => {
   assert.equal(plain.regenerateCommand(), null);
 });
 
+test("maxReadSiteFiles is parsed, optional, and must be a positive whole number", () => {
+  assert.equal(parseTargets(minimal("  maxReadSiteFiles: 20\n")).t!.maxReadSiteFiles, 20);
+  assert.equal(parseTargets(minimal()).t!.maxReadSiteFiles, undefined);
+  assert.throws(() => parseTargets(minimal("  maxReadSiteFiles: 0\n")), /maxReadSiteFiles/);
+  assert.throws(() => parseTargets(minimal("  maxReadSiteFiles: many\n")), /maxReadSiteFiles/);
+});
+
 test("build and buildTimeoutSec are parsed and applied by adapterFor", () => {
   const cfg = parseTargets(minimal("  build:\n    - go\n    - build\n    - ./pkg/...\n  buildTimeoutSec: 900\n"));
   assert.deepEqual(cfg.t!.build, ["go", "build", "./pkg/..."]);

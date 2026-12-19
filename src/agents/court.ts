@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CourtVerdict } from "../types.ts";
 import type { Sonar } from "../tools/sonar.ts";
-import { safeRef } from "../validate.ts";
+import { safeFlagName, safeRef } from "../validate.ts";
+import { isDocsLike } from "../scout/baseline.ts";
+import { parseFileLineCol, trimEndChars } from "../text.ts";
 import { resolveExecutable, TASKKILL_BIN } from "../tools/bins.ts";
 import { dockerCommand } from "../tools/godocker.ts";
 import type { ContainerOpts } from "../tools/godocker.ts";
@@ -353,14 +355,14 @@ export async function runChecks123(o: Checks123Opts): Promise<Check[]> {
 interface Finding { file: string; line: string; message: string }
 
 function parseFindings(output: string, repoDir: string): Finding[] {
-  const root = toPosix(repoDir).replace(/\/+$/, "") + "/";
+  const root = trimEndChars(toPosix(repoDir), "/") + "/";
   const out: Finding[] = [];
   for (const raw of output.split(/\r?\n/)) {
-    const m = /^(.+?):(\d+):(\d+):\s*(.*)$/.exec(raw.trim());
+    const m = parseFileLineCol(raw.trim());
     if (!m) continue;
-    let file = toPosix(m[1]!).replace(/^\.\//, "");
+    let file = toPosix(m.file).replace(/^\.\//, "");
     if (file.startsWith(root)) file = file.slice(root.length);
-    out.push({ file, line: m[2]!, message: m[4]!.trim() });
+    out.push({ file, line: m.line, message: m.message.trim() });
   }
   return out;
 }
@@ -416,6 +418,114 @@ export async function checkLeftovers(o: {
   const lines = fresh.slice(0, 10).map((f) => `${f.file}:${f.line} ${f.message}`);
   const more = fresh.length > 10 ? `\n(+${fresh.length - 10} more)` : "";
   return { name, passed: false, detail: lines.join("\n") + more };
+}
+
+const CHANGELOG_RE = /(^|\/)(changelog|changes|history|news|releases?)([._-][^/]*)?$/i;
+
+/** Check 4b: the flag name no longer appears (whole word) anywhere on the branch, except in generated, docs-like and changelog files. */
+export async function checkFlagGone(o: {
+  repoDir: string;
+  baseRef: string;
+  branch: string;
+  flag: string;
+  generatedPaths?: string[];
+  adapter?: TargetAdapter;
+  runner?: Runner;
+}): Promise<Check> {
+  const name = "flagGone" as const;
+  const adapter = o.adapter ?? goAdapter;
+  let branch: string;
+  let flag: string;
+  try {
+    branch = safeRef(o.branch);
+    flag = safeFlagName(o.flag);
+  } catch (e) {
+    return { name, passed: false, infra: true, detail: `flag check did not run: ${(e as Error).message}` };
+  }
+  const r = await (o.runner ?? defaultRunner)(["git", "-C", o.repoDir, "grep", "-n", "-I", "-F", "-w", "-e", flag, branch, "--"], { cwd: o.repoDir, timeoutSec: 60 });
+  // git grep exits 0 with matches, 1 with none; anything else did not run.
+  if (r.timedOut || (r.exitCode !== 0 && r.exitCode !== 1)) {
+    return { name, passed: false, infra: true, detail: `git grep failed: ${r.timedOut ? "timed out" : lastLines(r.output, 5)}` };
+  }
+  const prefix = `${branch}:`;
+  const hits: string[] = [];
+  for (const line of r.output.split(/\r?\n/)) {
+    const rest = line.startsWith(prefix) ? line.slice(prefix.length) : line;
+    const m = /^(.+?):(\d+):/.exec(rest);
+    if (!m) continue;
+    const file = toPosix(m[1]!);
+    if (isGeneratedPath(adapter, file, o.generatedPaths) || isDocsLike(file) || CHANGELOG_RE.test(file)) continue;
+    hits.push(`${file}:${m[2]}`);
+  }
+  if (!hits.length) return { name, passed: true, detail: `no references to ${flag}` };
+  const more = hits.length > 10 ? `, (+${hits.length - 10} more)` : "";
+  return { name, passed: false, detail: `still references ${flag}: ${hits.slice(0, 10).join(", ")}${more}` };
+}
+
+/** Check 4c: Test Medic may fix tests but not weaken them (assertions and test declarations removed vs added). */
+export async function checkTestIntegrity(o: {
+  repoDir: string;
+  baseRef: string;
+  branch: string;
+  adapter?: TargetAdapter;
+  runner?: Runner;
+  /** Max net assertions removed (default 3). */
+  maxNetRemoved?: number;
+  /** Max test declarations removed (default 1). */
+  maxTestsRemoved?: number;
+}): Promise<Check> {
+  const name = "testIntegrity" as const;
+  const adapter = o.adapter ?? goAdapter;
+  const maxNet = o.maxNetRemoved ?? 3;
+  const maxTests = o.maxTestsRemoved ?? 1;
+  let range: string;
+  try {
+    range = `${safeRef(o.baseRef)}...${safeRef(o.branch)}`;
+  } catch (e) {
+    return { name, passed: false, infra: true, detail: `test integrity check did not run: ${(e as Error).message}` };
+  }
+  const names = await gitLines(o.repoDir, ["diff", "--name-only", range, "--"], o.runner);
+  if (!names.ok) return { name, passed: false, infra: true, detail: `git diff failed: ${lastLines(names.output, 5)}` };
+  const tests = names.lines.filter((f) => adapter.isTestFile(f));
+  if (!tests.length) return { name, passed: true, detail: "no test files changed" };
+  const r = await (o.runner ?? defaultRunner)(["git", "-C", o.repoDir, "diff", "--unified=0", range, "--", ...tests], { cwd: o.repoDir, timeoutSec: 60 });
+  if (r.exitCode !== 0) return { name, passed: false, infra: true, detail: `git diff failed: ${lastLines(r.output, 5)}` };
+  const assertRe = adapter.assertionPattern;
+  const declRe = adapter.testDeclPattern;
+  let removed = 0, added = 0, declRemoved = 0, declAdded = 0;
+  const weakened = new Set<string>();
+  const perFile = new Map<string, number>();
+  let file = "";
+  let inHeader = false;
+  for (const line of r.output.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) { inHeader = true; continue; }
+    if (line.startsWith("@@")) { inHeader = false; continue; }
+    if (inHeader) {
+      if (line.startsWith("+++ b/")) file = line.slice(6);
+      continue;
+    }
+    const sign = line.charAt(0);
+    if (sign !== "-" && sign !== "+") continue;
+    const body = line.slice(1);
+    const delta = sign === "-" ? 1 : -1;
+    if (assertRe?.test(body)) {
+      if (sign === "-") removed++; else added++;
+      perFile.set(file, (perFile.get(file) ?? 0) + delta);
+    }
+    if (declRe?.test(body)) {
+      if (sign === "-") declRemoved++; else declAdded++;
+    }
+  }
+  for (const [f, n] of perFile) if (n > 0) weakened.add(f);
+  const netDecl = Math.max(0, declRemoved - declAdded);
+  const counts = `${removed} removed, ${added} added; ${declRemoved} tests removed, ${declAdded} added`;
+  if (removed - added <= maxNet && declRemoved <= maxTests && netDecl <= maxTests) return { name, passed: true, detail: counts };
+  const where = weakened.size ? weakened : new Set(tests);
+  return {
+    name,
+    passed: false,
+    detail: `test change weakens coverage: ${removed} assertions removed, ${added} added; ${declRemoved} tests removed (${counts}) in ${[...where].join(", ")}`,
+  };
 }
 
 /** Default SonarQube wait when no timeout is given (per-target sonarWaitSec overrides). */

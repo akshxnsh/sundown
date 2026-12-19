@@ -7,6 +7,7 @@ import { buildFacts, readLogLines } from "../editor/facts.ts";
 import { renderChecked } from "../editor/report.ts";
 import { esc, markdownToHtml, renderDashboard } from "../editor/dashboard.ts";
 import { resolveInside } from "../validate.ts";
+import { stripLogTags } from "../text.ts";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -37,11 +38,11 @@ function indexHtml(outDir: string): string {
   const nights = readdirSync(outDir)
     .filter((f) => f.endsWith(".md") && DATE_RE.test(f.slice(0, -3)))
     .map((f) => f.slice(0, -3))
-    .sort()
+    .sort((a, b) => a.localeCompare(b))
     .reverse();
   const items = nights.map((d) => {
     const top = readFileSync(join(outDir, `${d}.md`), "utf8").split("\n").find((l) => l.startsWith("Overnight:")) ?? "";
-    return `<li><a href="${esc(d)}.html">${esc(d)}</a> ${esc(top.replace(/\s*\[log [^\]]*\]/g, ""))}</li>`;
+    return `<li><a href="${esc(d)}.html">${esc(d)}</a> ${esc(stripLogTags(top))}</li>`;
   });
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Nights</title></head><body>
@@ -55,12 +56,12 @@ ${items.join("\n")}
 
 export function runEditor(a: { log: string; out: string; cwd?: string }, log?: EditorLogLike, deps: EditorDeps = {}): EditorResult {
   const cwd = a.cwd ?? process.cwd();
-  const logPath = resolve(cwd, a.log);
+  const logPath = resolveInside(cwd, a.log);
   if (!logPath.endsWith(".jsonl") || !existsSync(logPath) || !statSync(logPath).isFile()) {
     return { ok: false, files: [], error: "--log must be an existing .jsonl file" };
   }
   const outDir = resolveInside(cwd, a.out);
-  const lines = readLogLines(logPath);
+  const lines = readLogLines(logPath, cwd);
   const facts = buildFacts(lines);
   const render = deps.render ?? renderChecked;
   const { markdown, check } = render(facts);
@@ -84,7 +85,8 @@ export function runEditor(a: { log: string; out: string; cwd?: string }, log?: E
 function main(): number {
   const { values } = parseArgs({ args: process.argv.slice(2), options: { log: { type: "string" }, out: { type: "string" } }, allowPositionals: false, strict: true });
   if (!values.log) throw new Error("missing required --log");
-  const r = runEditor({ log: values.log, out: values.out ?? "report" });
+  const cwd = process.cwd();
+  const r = runEditor({ log: resolveInside(cwd, values.log), out: resolveInside(cwd, values.out ?? "report"), cwd });
   console.log(JSON.stringify(r.ok ? { ok: true, files: r.files } : { ok: false, files: [], ...(r.unmatched ? { unmatched: r.unmatched } : {}), error: r.error }));
   return r.ok ? 0 : 1;
 }

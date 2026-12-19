@@ -1,0 +1,10 @@
+Work in the Sundown repo root. Conventions (read src/agents/surgeon.ts and src/agents/court.ts first for style): TypeScript run directly by Node 22 (imports end in .ts), no new dependencies unless this prompt says so, tests with node:test next to the source as <name>.test.ts, no suppression comments, validate every path, ref and id with src/validate.ts, resolve binaries through src/tools/bins.ts, write run events with the log object passed in (src/log.ts, LogEvent in src/types.ts), never print secrets, never push or merge. Language-specific rules stay behind TargetAdapter (src/targets/adapter.ts); do not hard-code Go or TypeScript behaviour in core code. Tests must be hermetic: inject fake runners, fake Tirion (src/tools/fake-tirion.mjs) and temp git repos; no network, no Docker, no real model calls. Run `npm test` until it passes (Go is at C:\Program Files\Go\bin on the PC). Reply with the test summary and the list of changed files only.
+
+TASK:
+R7. Test Medic hardening in src/agents/testMedic.ts and the call in src/crew/steps.ts / src/cli/run.ts.
+1) `failureOutput` goes into the prompt unbounded; keep the last 6000 characters, strip ANSI codes, and keep any line that names the flag. Test it.
+2) When Test Medic makes no change (`noChanges`) the saved session file is not removed, so the next send-back attempt resumes a stale session; remove it on every non-error return, keep it only when Tirion was cut off by an error (then the retry should resume it).
+3) Commit hygiene like Surgeon: use the same excluded-path rule (`isExcludedPath`, export it from surgeon.ts or move it to a small shared module) so build output or cache directories are never added by `git add -A`; add paths explicitly instead of -A.
+4) Return the Test Medic result's `filesChanged` and the diff counts so Night Editor (R4) can fill "Tests changed".
+5) Prompt: tell Test Medic to prefer deleting only the assertion or case that checked the flag-off path, and to list in its final reply one line per test it changed (stored in the log as `testMedic_summary`, read from finalText, max 800 chars).
+Tests for each. Done check: `npm test`.

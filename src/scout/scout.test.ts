@@ -37,6 +37,7 @@ function setup(extra: Record<string, unknown> = {}) {
     runsDir,
     now,
     discover: () => cands,
+    countFiles: () => 1,
     baseline: async (o: { flag: string }) => ({ units: ["u"], passing: [`Test_${o.flag}`], failing: [], usable: true, detail: "ok" }),
     decide: async (o: { candidate: Candidate }) =>
       o.candidate.name === "heldOne"
@@ -102,6 +103,35 @@ test("dotted name is held, throwing decide is held, the rest still queue", async
   assert.equal(q[0]!.holdReason, "flag name not supported (namespaced or unusual)");
   assert.equal(q[1]!.holdReason, "decide exploded");
   assert.ok(events.some((e) => e.event === "candidate_error" && e.flag === "boomFlag"));
+});
+
+test("ranks fewest files first, then oldest; logs scout_rank; holds too-large flags", async () => {
+  const counts: Record<string, number> = { newer: 2, oldest: 5, heldOne: 2, middle: 40 };
+  const { events, opts } = setup({ countFiles: (_d: string, f: string) => counts[f] });
+  const q = await runScout(opts as any);
+  assert.deepEqual(q.map((e) => e.flag), ["heldOne", "newer", "oldest", "middle"]);
+  assert.equal(q[3]!.decision, "held");
+  assert.equal(q[3]!.holdReason, "too large: 40 files read this flag (limit 12)");
+  const rank = events.filter((e) => e.event === "scout_rank");
+  assert.equal(rank.length, 1);
+  assert.deepEqual(rank[0].data.flags[0], { flag: "heldOne", files: 2 });
+  assert.equal(rank[0].data.flags.length, 4);
+});
+
+test("maxReadSiteFiles from the target overrides the default; limit counts queued only", async () => {
+  const t = { t1: { ...targets.t1!, maxReadSiteFiles: 3 } };
+  const counts: Record<string, number> = { newer: 4, oldest: 3, heldOne: 1, middle: 2 };
+  const { opts } = setup({ targets: t, countFiles: (_d: string, f: string) => counts[f], limit: 1 });
+  const q = await runScout(opts as any);
+  assert.deepEqual(q.map((e) => e.flag), ["heldOne", "middle"]);
+  assert.deepEqual(q.map((e) => e.decision), ["held", "queued"]);
+});
+
+test("owner is carried into evidence and the entry", async () => {
+  const { opts } = setup({ discover: () => [{ ...cands[1]!, owner: "grafanaAuthnzSquad" }] });
+  const q = await runScout(opts as any);
+  assert.deepEqual(q[0]!.evidence, ["x.go:9", "age 900 days", "owner grafanaAuthnzSquad"]);
+  assert.equal(q[0]!.owner, "grafanaAuthnzSquad");
 });
 
 test("unknown target and failing baseline", async () => {

@@ -1,0 +1,6 @@
+R10. Fix the 4 SonarQube findings that fail the gate on this PR (new code), keeping behaviour identical:
+1) src/agents/testMedic.ts:40 ANSI_RE uses \u001b control characters in a regex literal (S6324, 5 hits). Build it with `new RegExp(...)` from a string made with String.fromCharCode(27) / String.fromCharCode(7) so no control-character escape appears in a regex literal.
+2) src/cli/prReport.ts:60 use Number.NaN instead of NaN (S7773).
+3) src/cli/run.ts:523 `console.log(JSON.stringify(printableCounts(counts)))` is still flagged S8689 (sensitive data via logs; Sonar does not see printableCounts as a sanitizer). Print a string built only from numeric conversions (Number(...) locals) and a runId re-matched against RUN_ID_RE inside the same function body, so the data flow is visibly numbers plus a regex match group. Output JSON shape must stay the same.
+4) src/text.ts:34 regex `/(\d+):(\d+):\s*(.*)$/y` flagged S8786 (super-linear). Replace with a non-regex scan (indexOf and digit checks) keeping parseFileLineCol results identical.
+Existing tests must still pass; add a small test only where behaviour could differ. Done check: `npm test` passes.

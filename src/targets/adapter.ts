@@ -24,6 +24,10 @@ export interface TargetAdapter {
   noTestsRan(output: string): boolean;
   /** Validates a unit string before it reaches a command line; throws when unsafe. */
   validateUnit(unit: string): string;
+  /** Matches a line that asserts something; used to detect weakened tests. Must not be super-linear. */
+  assertionPattern?: RegExp;
+  /** Matches a line that declares a test function. */
+  testDeclPattern?: RegExp;
   /** Changed files to the units whose tests must run. */
   unitsFor(changedFiles: string[]): string[];
   /** One-line hint on how tests force a feature flag. */

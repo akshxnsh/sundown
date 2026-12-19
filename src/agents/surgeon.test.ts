@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runSurgeon } from "./surgeon.ts";
+import { LimitError } from "../crew/pacing.ts";
 import { goAdapter } from "../targets/go.ts";
 import type { TirionOpts, TirionResult } from "../tools/tirion.ts";
 
@@ -37,7 +38,7 @@ function fakeTirion(edit: ((cwd: string) => void) | null = (cwd) =>
       const sid = o.resumeSessionId ?? "sess_new";
       o.onSessionId?.(sid);
       edit?.(o.cwd);
-      return { sessionId: sid, exitCode: 0, finalText: "done", attempts: 1, outcomeStatus: "completed", ok: true };
+      return { sessionId: sid, exitCode: 0, finalText: "done", attempts: 1, outcomeStatus: "completed", limited: false, stderrTail: "", ok: true };
     },
   };
 }
@@ -84,6 +85,15 @@ test("creates branch, commits, and reports stats", async () => {
   assert.equal(git(dir, "rev-list", "--count", "main..sundown/ref_iterator"), "1");
   assert.match(git(dir, "log", "-1", "--format=%B"), /Remove stale feature flag ref_iterator[\s\S]*sess_new/);
   assert.equal(git(dir, "log", "-1", "--format=%an"), "Sundown");
+});
+
+test("a limited Tirion run throws LimitError and commits nothing", async () => {
+  const dir = makeRepo();
+  const f = fakeTirion();
+  const limited = async (o: TirionOpts): Promise<TirionResult> => ({ ...(await f.run(o)), ok: false, limited: true, limitLine: "You've hit your limit \u00b7 resets 3pm" });
+  await assert.rejects(runSurgeon({ ...base(dir, f), runTirion: limited }), (e: unknown) => e instanceof LimitError && /usage limit/.test(e.message) && e.resetAt instanceof Date);
+  assert.equal(git(dir, "rev-list", "--count", "HEAD"), "1");
+  assert.notEqual(git(dir, "status", "--porcelain"), ""); // half edit left uncommitted
 });
 
 test("rerun reuses the same branch", async () => {

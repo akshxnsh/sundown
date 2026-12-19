@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { LimitError } from "../crew/pacing.ts";
 import { buildIssuePrompt, decideFlag, tirionAskModel } from "./decide.ts";
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "..", "tools", "fake-tirion.mjs");
@@ -114,4 +115,14 @@ test("tirionAskModel uses fake Tirion read-only and leaves the scratch dir uncha
   assert.ok(args.includes("--prompt"));
   const own = tirionAskModel({ bin: process.execPath, binArgs: [fake] });
   assert.equal(await own("q"), "all done");
+});
+
+test("tirionAskModel throws LimitError when Tirion is limited", async () => {
+  process.env.FAKE_LIMIT = "1";
+  try {
+    const ask = tirionAskModel({ bin: process.execPath, binArgs: [fake] });
+    await assert.rejects(ask("q"), LimitError);
+  } finally {
+    delete process.env.FAKE_LIMIT;
+  }
 });

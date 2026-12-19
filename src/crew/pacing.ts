@@ -53,6 +53,16 @@ export function isLimitError(text: unknown): boolean {
   return typeof text === "string" && LIMIT_RE.test(text);
 }
 
+/** Thrown when Tirion reports a usage limit; resetAt is the stated reset time, if known. */
+export class LimitError extends Error {
+  readonly resetAt?: Date;
+  constructor(message = "usage limit hit", resetAt?: Date) {
+    super(/usage limit/i.test(message) ? message : `usage limit hit: ${message}`);
+    this.name = "LimitError";
+    if (resetAt) this.resetAt = resetAt;
+  }
+}
+
 /** Thrown when limit waiting exceeded maxWaitSec; the flag is then held. */
 export class LimitNotCleared extends Error {
   constructor() {
@@ -70,6 +80,8 @@ export interface LimitPauseOpts<T> {
   log: { write(event: NewLogEvent): unknown };
   sleep?: Sleep;
   backoffSec?: number[];
+  /** Clock in ms for resetAt; tests inject one. */
+  now?: () => number;
   maxWaitSec?: number;
   flag?: string;
   /** The step time limit; paused while waiting so waiting never counts against it. */
@@ -86,6 +98,7 @@ export async function withLimitPause<T>(fn: () => Promise<T>, opts: LimitPauseOp
   let waited = 0;
   for (let attempt = 1; ; attempt++) {
     let errText: string | undefined;
+    let resetAt: Date | undefined;
     try {
       const r = await fn();
       errText = opts.resultError?.(r);
@@ -94,10 +107,19 @@ export async function withLimitPause<T>(fn: () => Promise<T>, opts: LimitPauseOp
       const msg = e instanceof Error ? e.message : String(e);
       if (!isLimitError(msg)) throw e;
       errText = msg;
+      if (e instanceof LimitError) resetAt = e.resetAt;
     }
-    const waitSec = backoff[Math.min(attempt - 1, backoff.length - 1)] ?? 60;
+    let waitSec = backoff[Math.min(attempt - 1, backoff.length - 1)] ?? 60;
+    let until: Date | undefined;
+    if (resetAt) {
+      const ms = resetAt.getTime() - (opts.now ?? Date.now)();
+      if (ms > 0) {
+        waitSec = Math.ceil(ms / 1000) + 60;
+        until = new Date(resetAt.getTime() + 60_000);
+      }
+    }
     if (waited + waitSec > maxWaitSec) throw new LimitNotCleared();
-    opts.log.write({ agent: "system", event: "limit_pause", ...(opts.flag ? { flag: opts.flag } : {}), data: { waitSec, attempt } });
+    opts.log.write({ agent: "system", event: "limit_pause", ...(opts.flag ? { flag: opts.flag } : {}), data: { waitSec, attempt, ...(until ? { until: until.toISOString() } : {}) } });
     opts.timer?.pause();
     try {
       await sleep(waitSec * 1000);

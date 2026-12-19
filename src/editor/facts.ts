@@ -1,6 +1,7 @@
 // Night Editor part 1: facts computed only from the run log, never inferred.
 import { existsSync, readFileSync } from "node:fs";
 import type { LogEvent } from "../types.ts";
+import { resolveInside } from "../validate.ts";
 
 export interface LogLine {
   event: LogEvent;
@@ -31,6 +32,10 @@ export interface FlagFacts {
   durationSec: number;
   tirionSessionIds: string[];
   tirionCalls: number;
+  handoffs: { from: string; to: string; line: number }[];
+  tirionCallsByRole: Record<string, number>;
+  lessonsUsed: number;
+  restoredHolds: number;
   evidence: Evidence[];
 }
 
@@ -49,13 +54,15 @@ export interface NightFacts {
   restarts: RestartFact[];
   limitPauses: { count: number; totalWaitSec: number; evidence: Evidence[] };
   queueLeft: { flags: string[]; count: number; evidence: Evidence[] };
+  sonar: { sendBacksWithKeys: number; keysFound: string[]; keysFixed: string[] };
 }
 
 /** Read a jsonl log keeping 1-based line numbers; blank lines are skipped but still counted. */
-export function readLogLines(path: string): LogLine[] {
-  if (!existsSync(path)) return [];
+export function readLogLines(path: string, base: string): LogLine[] {
+  const safe = resolveInside(base, path);
+  if (!existsSync(safe)) return [];
   const out: LogLine[] = [];
-  readFileSync(path, "utf8")
+  readFileSync(safe, "utf8")
     .split("\n")
     .forEach((text, i) => {
       if (text.trim() === "") return;
@@ -119,6 +126,10 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
     let filesChanged = 0;
     let costUsd = 0;
     let tirionCalls = 0;
+    let lessonsUsed = 0;
+    let restoredHolds = 0;
+    const handoffs: FlagFacts["handoffs"] = [];
+    const tirionCallsByRole: Record<string, number> = {};
     const sessions = new Set<string>();
     const sendBacks: SendBackFact[] = [];
     const evidence: Evidence[] = [];
@@ -167,6 +178,16 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
           break;
         case "tirion_prompt":
           tirionCalls += 1;
+          lessonsUsed += strings(d.lessons).length;
+          break;
+        case "tirion_call":
+          tirionCallsByRole[e.agent] = (tirionCallsByRole[e.agent] ?? 0) + 1;
+          break;
+        case "handoff":
+          if (typeof d.from === "string" && typeof d.to === "string") handoffs.push({ from: d.from, to: d.to, line: l.line });
+          break;
+        case "flag_held_restored":
+          restoredHolds += 1;
           break;
         case "tirion_retry":
         case "tirion_reply":
@@ -199,6 +220,10 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
       durationSec: secondsBetween(worked[0]!.event.ts, worked[worked.length - 1]!.event.ts),
       tirionSessionIds: [...sessions],
       tirionCalls,
+      handoffs,
+      tirionCallsByRole,
+      lessonsUsed,
+      restoredHolds,
       evidence,
     });
   }
@@ -206,6 +231,9 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
   const settled = new Set(flags.map((f) => f.flag));
   const left = [...queued].filter(([f]) => !settled.has(f));
   const count = (o: FlagFacts["outcome"]) => flags.filter((f) => f.outcome === o).length;
+  const keysFound = [...new Set(flags.flatMap((f) => f.sendBacks.flatMap((s) => s.sonarKeys)))];
+  const keysFixed = [...new Set(flags.filter((f) => f.outcome === "ready").flatMap((f) => f.sendBacks.flatMap((s) => s.sonarKeys)))];
+  const sendBacksWithKeys = flags.reduce((n, f) => n + f.sendBacks.filter((s) => s.sonarKeys.length > 0).length, 0);
 
   return {
     flags,
@@ -221,5 +249,6 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
     restarts,
     limitPauses: pauses,
     queueLeft: { flags: left.map(([f]) => f), count: left.length, evidence: left.map(([, line]) => ({ line })) },
+    sonar: { sendBacksWithKeys, keysFound, keysFixed },
   };
 }

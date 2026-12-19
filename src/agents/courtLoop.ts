@@ -16,38 +16,71 @@ export interface CourtLoopOpts {
   checks123: (role: "surgeon" | "testMedic") => Promise<Check[]>;
   /** Check 4. */
   leftovers: () => Promise<Check>;
+  /** Check 4b: the flag name is gone from the branch. */
+  flagGone: () => Promise<Check>;
   /** Opens or reuses the PR; the push guard lives in the github tool. */
   openPr: () => Promise<CourtPr>;
   /** Check 5 on the PR head sha. */
   sonar: (pr: CourtPr) => Promise<Check>;
   /** Writes the specific send-back reason. */
   reason: (checks: Check[]) => Promise<string>;
+  /** Called on each send_back with the failed check's name and its first line (Sonar: issue keys only, never code). */
+  onLesson?: (check: string, text: string) => void;
   /** Called once the PR is open. */
   onPr?: (pr: CourtPr) => void;
   log: { write(event: NewLogEvent): unknown };
   maxRetries?: number;
+  /** Persists loop progress so a killed run resumes without repeating work. */
+  state?: { load(): CourtState | undefined; save(s: CourtState): void; clear?(): void };
+  /** Current Surgeon commit, stored with every saved state. */
+  surgeonCommit?: () => string;
+}
+
+export interface CourtState {
+  attempt: number;
+  retryReason?: string;
+  medicRan: boolean;
+  surgeonCommit: string;
 }
 
 export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
   const maxRetries = o.maxRetries ?? 2;
   let retryReason: string | undefined;
+  let startAttempt = 1;
+  let resumedMedic = false;
+  const saved = o.state?.load();
+  if (saved) {
+    startAttempt = saved.attempt;
+    retryReason = saved.retryReason;
+    resumedMedic = saved.medicRan;
+    const skipped = resumedMedic ? ["surgeon", "testMedic"] : [];
+    o.log.write({ agent: "court", event: "court_resume", flag: o.flag, data: { attempt: startAttempt, medicRan: resumedMedic, hasRetryReason: retryReason !== undefined, skipped } } as NewLogEvent);
+  }
+  const persist = (attempt: number, medicRan: boolean, reason: string | undefined) =>
+    o.state?.save({ attempt, medicRan, surgeonCommit: o.surgeonCommit?.() ?? "", ...(reason !== undefined ? { retryReason: reason } : {}) });
 
-  for (let attempt = 1; ; attempt++) {
-    let medicRan = false;
-    await o.surgeon(retryReason);
+  for (let attempt = startAttempt; ; attempt++) {
+    let medicRan = attempt === startAttempt && resumedMedic;
+    const skipSurgeon = medicRan;
+    if (!skipSurgeon) {
+      await o.surgeon(retryReason);
+      persist(attempt, false, retryReason);
+    }
 
-    let checks = await o.checks123("surgeon");
+    let checks = await o.checks123(skipSurgeon ? "testMedic" : "surgeon");
     const behaviour = () => checks.find((c) => c.name === "behaviour" && !c.passed && !c.infra);
     if (!medicRan && behaviour()) {
       medicRan = true;
       const failing = behaviour()!;
       await o.testMedic(failing.detail);
+      persist(attempt, true, retryReason);
       checks = await o.checks123("testMedic");
     }
 
     let prUrl: string | undefined;
     if (checks.every((c) => c.passed)) {
       checks = [...checks, await o.leftovers()];
+      if (checks.every((c) => c.passed)) checks = [...checks, await o.flagGone()];
       if (checks.every((c) => c.passed)) {
         const pr = await o.openPr();
         prUrl = pr.url;
@@ -64,6 +97,7 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
 
     const infra = checks.filter((c) => !c.passed && c.infra);
     if (infra.length) {
+      o.state?.clear?.();
       return {
         outcome: "held",
         attempt,
@@ -75,7 +109,10 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
 
     const verdict = decideVerdict({ checks, attempt, maxRetries });
     if (prUrl) verdict.prUrl = prUrl;
-    if (verdict.outcome !== "retry") return verdict;
+    if (verdict.outcome !== "retry") {
+      o.state?.clear?.();
+      return verdict;
+    }
 
     const failed = checks.filter((c) => !c.passed);
     retryReason = await o.reason(checks);
@@ -89,8 +126,14 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
         sonarIssueKeys: failed.flatMap((c) => c.sonarIssueKeys ?? []),
       },
     });
+    const first = failed[0];
+    if (first) {
+      const text = first.sonarIssueKeys?.length ? `SonarQube issues ${first.sonarIssueKeys.join(", ")}` : (first.detail.split("\n")[0] ?? "");
+      o.onLesson?.(first.name, text);
+    }
     // Sonar issue keys must reach the surgeon even if the reason writer dropped them.
     const missing = failed.flatMap((c) => c.sonarIssueKeys ?? []).filter((k) => !retryReason!.includes(k));
     if (missing.length) retryReason += `\nSonarQube issue keys: ${missing.join(", ")}`;
+    persist(attempt + 1, false, retryReason);
   }
 }

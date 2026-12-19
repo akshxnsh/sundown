@@ -1,3 +1,11 @@
+*
+!package.json
+!package-lock.json
+!Makefile
+!sundown.targets.yml
+!src/**
+!scripts/**
+!fixtures/**
 node_modules
 runs/
 .env

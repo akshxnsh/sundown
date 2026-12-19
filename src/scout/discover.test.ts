@@ -76,6 +76,7 @@ test("registryGo handles gofmt alignment, comments and nested braces (fixture)",
   });
   assert.deepEqual(got.map((c) => c.name), ["rememberUserOrgForSso"]);
   assert.equal(text.split("\n")[got[0]!.line - 1]!.includes('"rememberUserOrgForSso"'), true);
+  assert.equal(got[0]!.owner, "identityAccessTeam");
 });
 
 test("registryGo: any field order, nested braces and trailing comments", () => {

@@ -1,6 +1,7 @@
 // Go target adapter.
 import { shQuote } from "../tools/godocker.ts";
 import { safePackagePath } from "../validate.ts";
+import { trimEndChars, trimStartChars } from "../text.ts";
 import type { TargetAdapter } from "./adapter.ts";
 
 const toPosix = (p: string) => p.replace(/\\/g, "/");
@@ -30,9 +31,16 @@ export function wrapCommand(workDir: string, setup: string | string[] | undefine
   return ["sh", "-c", parts.join(" && ")];
 }
 
+/** Drop a leading `./` or `/` run and any trailing slashes. */
+function normalizeWorkDir(v: string): string {
+  const start = v.startsWith(".") ? 1 : 0;
+  const head = v[start] === "/" ? trimStartChars(v.slice(start), "/") : v;
+  return trimEndChars(head, "/");
+}
+
 export function createGoAdapter(o: GoAdapterOpts = {}): TargetAdapter {
   const regen = o.regenerateCommand ?? null;
-  const workDir = (o.workDir ?? "").replace(/^\.?\/+|\/+$/g, "");
+  const workDir = normalizeWorkDir(o.workDir ?? "");
   const wrap = (cmd: string[]): string[] => (workDir || o.setup ? wrapCommand(workDir, o.setup, cmd) : cmd);
   return {
     name: "go",
@@ -78,6 +86,8 @@ export function createGoAdapter(o: GoAdapterOpts = {}): TargetAdapter {
       return out;
     },
     noTestsRan: (output) => /no tests to run/.test(output),
+    assertionPattern: /\b(t\.(Error|Errorf|Fatal|Fatalf|Fail)|assert\.|require\.)/,
+    testDeclPattern: /^func Test\w*\(/,
     validateUnit: safePackagePath,
     unitsFor(changed) {
       const set = new Set<string>();

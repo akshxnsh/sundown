@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createRunLog } from "../log.ts";
 import { loadTargets } from "../targets/config.ts";
+import { resolveInside, workspaceRoot } from "../validate.ts";
 import { runScout } from "../scout/scout.ts";
 
 const TARGET_KEY_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/;
@@ -23,7 +24,7 @@ async function main(): Promise<number> {
     if (!/^[1-9]\d{0,5}$/.test(values.limit)) throw new Error(`invalid --limit ${JSON.stringify(values.limit)}`);
     limit = Number(values.limit);
   }
-  const targets = loadTargets(resolve(values["targets-file"] ?? "sundown.targets.yml"));
+  const targets = loadTargets(resolveInside(workspaceRoot(), values["targets-file"] ?? "sundown.targets.yml"), workspaceRoot());
   const day = new Date().toISOString().slice(0, 10);
   const runId = `scout-${tm[0]}-${Date.now()}`;
   const log = createRunLog(resolve("runs", day, `${runId}.jsonl`), runId);

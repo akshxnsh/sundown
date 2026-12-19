@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LimitNotCleared, Pacer, isLimitError, withLimitPause } from "./pacing.ts";
+import { LimitError, LimitNotCleared, Pacer, isLimitError, withLimitPause } from "./pacing.ts";
 import { runFlags, withTimeLimit } from "./steps.ts";
 import type { StepDeps } from "./steps.ts";
 import type { NewLogEvent } from "../log.ts";
@@ -65,6 +65,34 @@ test("withLimitPause does not retry other errors and treats a limit result as a 
   });
   assert.equal(r.ok, true);
   assert.deepEqual(c.slept, [60_000]);
+});
+
+test("LimitError is a limit error and withLimitPause honours its resetAt", async () => {
+  assert.equal(isLimitError(new LimitError().message), true);
+  const c = fakeClock();
+  const events: NewLogEvent[] = [];
+  let n = 0;
+  const r = await withLimitPause(
+    async () => {
+      if (++n === 1) throw new LimitError("hit", new Date(1_000_000));
+      return "ok";
+    },
+    { log: { write: (e) => events.push(e) }, sleep: c.sleep, now: c.now, backoffSec: [5] },
+  );
+  assert.equal(r, "ok");
+  assert.deepEqual(c.slept, [1_060_000]);
+  assert.deepEqual(events[0]!.data, { waitSec: 1060, attempt: 1, until: new Date(1_060_000).toISOString() });
+});
+
+test("withLimitPause uses backoff for a LimitError without a future resetAt, and caps at maxWaitSec", async () => {
+  const c = fakeClock();
+  let n = 0;
+  await withLimitPause(async () => { if (++n === 1) throw new LimitError("x"); return 1; }, { log: { write: () => undefined }, sleep: c.sleep, now: c.now, backoffSec: [7] });
+  assert.deepEqual(c.slept, [7000]);
+  await assert.rejects(
+    withLimitPause(async () => { throw new LimitError("x", new Date(10_000_000)); }, { log: { write: () => undefined }, sleep: c.sleep, now: c.now, maxWaitSec: 100 }),
+    LimitNotCleared,
+  );
 });
 
 test("withLimitPause gives up after maxWaitSec", async () => {

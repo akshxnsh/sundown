@@ -41,6 +41,11 @@ export function safePackagePath(p: string): string {
   return p;
 }
 
+/** Trusted root for CLI-supplied files: SUNDOWN_WORKSPACE_ROOT, else the parent of the working directory. */
+export function workspaceRoot(): string {
+  return resolve(process.env.SUNDOWN_WORKSPACE_ROOT ?? process.cwd() + "/..");
+}
+
 /** Resolve `p` against `base`; throw if the result is not `base` or inside it. */
 export function resolveInside(base: string, p: string): string {
   const root = resolve(base);

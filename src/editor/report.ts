@@ -2,6 +2,7 @@
 import type { LogEvent } from "../types.ts";
 import type { NewLogEvent } from "../log.ts";
 import type { FlagFacts, NightFacts } from "./facts.ts";
+import { trimEndChars } from "../text.ts";
 
 /** One optional model-written line per flag name. */
 export type Prose = Record<string, string>;
@@ -36,6 +37,33 @@ function topLine(facts: NightFacts): string {
     `${t.held} held, ${t.failed} failed. ${money(t.costUsd)}, ${formatDuration(t.durationSec)}. ` +
     ref(t.evidence.map((e) => e.line))
   );
+}
+
+function headline(facts: NightFacts): string {
+  const s = facts.sonar;
+  return `SonarQube caught ${count(s.keysFound.length, "issue")} on Sundown's own pull requests; ${s.keysFixed.length} ${s.keysFixed.length === 1 ? "was" : "were"} fixed after Court sent them back. ${ref(facts.flags.flatMap((f) => f.sendBacks.filter((b) => b.sonarKeys.length).map((b) => b.line)))}`;
+}
+
+const ROLES: [string, string][] = [
+  ["scout", "scout"],
+  ["surgeon", "surgeon"],
+  ["testMedic", "test medic"],
+  ["court", "court"],
+];
+
+function whoDidWhat(facts: NightFacts): string[] {
+  const out = ["| flag | scout | surgeon | test medic | court | outcome |", "| --- | --- | --- | --- | --- | --- |"];
+  for (const f of facts.flags) {
+    const cells = ROLES.map(([role]) => {
+      const to = [...new Set(f.handoffs.filter((h) => h.from === role).map((h) => h.to))];
+      const parts = to.length ? [`hands to ${to.join(", ")}`] : [];
+      const calls = f.tirionCallsByRole[role];
+      if (calls) parts.push(count(calls, "Tirion call"));
+      return parts.join("; ") || "-";
+    });
+    out.push(`| \`${f.flag}\` | ${cells.join(" | ")} | ${f.outcome} ${flagRef(f)} |`);
+  }
+  return out;
 }
 
 function sunset(f: FlagFacts, prose?: string): string[] {
@@ -85,12 +113,13 @@ export function renderMarkdown(facts: NightFacts, o: { prose?: Prose } = {}): st
   const prose = o.prose ?? {};
   const ready = facts.flags.filter((f) => f.outcome === "ready");
   const held = facts.flags.filter((f) => f.outcome === "held");
-  const L: string[] = ["# Morning Report", "", topLine(facts), "", "## Sunset notices", ""];
+  const L: string[] = ["# Morning Report", "", topLine(facts), "", headline(facts), "", "## Sunset notices", ""];
   if (ready.length === 0) L.push("- No flag was removed tonight. [log n/a]");
   for (const f of ready) L.push(...sunset(f, prose[f.flag]));
   L.push("", "## Held", "");
   if (held.length === 0) L.push("- Nothing held. [log n/a]");
   for (const f of held) L.push(`- \`${f.flag}\`: ${f.holdReason ?? "no reason logged"}. ${flagRef(f)}`);
+  L.push("", "## Who did what", "", ...whoDidWhat(facts));
   L.push("", "## What went wrong", "", ...wrong(facts), "", "## Tonight's queue", "");
   const q = facts.queueLeft;
   if (q.flags.length === 0) L.push("- Queue is empty. [log n/a]");
@@ -187,7 +216,7 @@ export function checkClaims(markdown: string, facts: NightFacts): { ok: boolean;
 
   let rest = markdown;
   for (const m of rest.match(/https?:\/\/[^\s)>\]]+/g) ?? []) {
-    const url = m.replace(/[.,;]+$/, "");
+    const url = trimEndChars(m, ".,;");
     if (!urls.has(url)) miss(url);
   }
   rest = rest.replace(/https?:\/\/[^\s)>\]]+/g, " ");

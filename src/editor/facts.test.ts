@@ -14,7 +14,7 @@ const SPECS: Spec[] = [
   ["scout", "queue_entry", "c", { decision: "queued" }], // 3
   ["scout", "queue_entry", "d", { decision: "queued" }], // 4
   ["system", "step_start", "a", { step: "surgeon" }], // 5
-  ["surgeon", "tirion_prompt", "a", {}], // 6
+  ["surgeon", "tirion_prompt", "a", { lessons: ["l1"] }], // 6
   ["surgeon", "step_done", "a", { tirionSessionId: "s1", linesRemoved: 10, linesAdded: 2, filesChanged: ["x", "y"] }, 0.5], // 7
   ["court", "send_back", "a", { attempt: 1, failedChecks: ["sonar"], sonarIssueKeys: ["K1"] }], // 8
   ["surgeon", "tirion_prompt", "a", {}], // 9
@@ -60,6 +60,10 @@ test("buildFacts computes per-flag and night facts from a 30-line log", () => {
   assert.deepEqual(a.tirionSessionIds, ["s1", "s2"]);
   assert.equal(a.tirionCalls, 2);
   assert.ok(a.evidence.some((e) => e.line === 12));
+  assert.equal(a.lessonsUsed, 1);
+  assert.equal(a.restoredHolds, 0);
+  assert.deepEqual(a.handoffs, []);
+  assert.deepEqual(f.sonar, { sendBacksWithKeys: 1, keysFound: ["K1"], keysFixed: ["K1"] });
 
   const b = f.flags.find((x) => x.flag === "b")!;
   assert.equal(b.outcome, "held");
@@ -86,16 +90,41 @@ test("buildFacts computes per-flag and night facts from a 30-line log", () => {
   assert.deepEqual(f.queueLeft, { flags: ["d"], count: 1, evidence: [{ line: 4 }] });
 });
 
+test("handoffs, tirion calls by role and restored holds come from their events", () => {
+  const ev = (agent: LogEvent["agent"], event: string, data?: unknown): LogEvent => ({
+    ts: "2026-01-01T00:00:00.000Z",
+    runId: "r",
+    agent,
+    event,
+    flag: "z",
+    ...(data !== undefined ? { data } : {}),
+  });
+  const f = buildFacts([
+    ev("system", "handoff", { from: "scout", to: "surgeon" }),
+    ev("surgeon", "tirion_call"),
+    ev("testMedic", "tirion_call"),
+    ev("surgeon", "tirion_call"),
+    ev("court", "send_back", { attempt: 1, failedChecks: [], sonarIssueKeys: ["K9"] }),
+    ev("system", "flag_held_restored", { reason: "x" }),
+    ev("court", "court_verdict", { outcome: "held" }),
+  ]);
+  const z = f.flags[0]!;
+  assert.deepEqual(z.handoffs, [{ from: "scout", to: "surgeon", line: 1 }]);
+  assert.deepEqual(z.tirionCallsByRole, { surgeon: 2, testMedic: 1 });
+  assert.equal(z.restoredHolds, 1);
+  assert.deepEqual(f.sonar, { sendBacksWithKeys: 1, keysFound: ["K9"], keysFixed: [] });
+});
+
 test("readLogLines keeps 1-based line numbers and skips blank lines", () => {
   const dir = mkdtempSync(join(tmpdir(), "facts-"));
   try {
     const p = join(dir, "log.jsonl");
     const text = [events[0], events[1]].map((e) => JSON.stringify(e)).join("\n\n") + "\n";
     writeFileSync(p, text);
-    const got = readLogLines(p);
+    const got = readLogLines(p, dir);
     assert.deepEqual(got.map((g) => g.line), [1, 3]);
     assert.equal(buildFacts(got).queueLeft.evidence[1]!.line, 3);
-    assert.deepEqual(readLogLines(join(dir, "missing.jsonl")), []);
+    assert.deepEqual(readLogLines(join(dir, "missing.jsonl"), dir), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

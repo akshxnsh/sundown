@@ -15,18 +15,20 @@ export interface Baseline {
   detail: string;
   /** Files mentioning the flag, minus its definition file, generated files and docs-like files. */
   readSites: string[];
+  /** Read-site files plus distinct units: a rough measure of how much a removal touches. */
+  blastRadius?: number;
 }
 
 const DOCS_LIKE_RE = /\.(md|mdx|csv|json)$/i;
 
-function isDocsLike(p: string): boolean {
+export function isDocsLike(p: string): boolean {
   return DOCS_LIKE_RE.test(p) || p.startsWith("docs/") || p.includes("/docs/");
 }
 
 const MAX_UNITS = 6;
 const MAX_PASSING = 30;
 
-function filesMentioning(repoDir: string, flag: string): string[] {
+export function filesMentioning(repoDir: string, flag: string): string[] {
   try {
     const out = execFileSync(GIT_BIN, ["grep", "-l", "-F", "--", flag], {
       cwd: repoDir,
@@ -58,7 +60,9 @@ export async function recordBaseline(o: {
   const files = [...new Set([...mentions, flagFile])];
   const readSites = [...new Set(mentions)].filter((f) => f !== flagFile && !isGeneratedPath(o.adapter, f, o.generatedPaths) && !isDocsLike(f));
   const units = [...new Set(o.adapter.unitsFor(files))];
-  const none = (detail: string): Baseline => ({ units, passing: [], failing: [], usable: false, detail, readSites });
+  const blastRadius = readSites.length + units.length;
+  const none = (detail: string): Baseline => ({ units, passing: [], failing: [], usable: false, detail, readSites, blastRadius });
+  if (!readSites.length) return none("no read site in this repo");
   if (!units.length) return none("no tests reference this flag");
   for (const u of units) o.adapter.validateUnit(u);
 
@@ -81,7 +85,7 @@ export async function recordBaseline(o: {
   const uniqPassing = [...new Set(passingAll)];
   const passing = uniqPassing.slice(0, MAX_PASSING);
   const failingU = [...new Set(failing)];
-  const result = (usable: boolean, detail: string): Baseline => ({ units, passing, failing: failingU, usable, detail: detail + note, readSites });
+  const result = (usable: boolean, detail: string): Baseline => ({ units, passing, failing: failingU, usable, detail: detail + note, readSites, blastRadius });
   if (timedOut) return result(false, "the test run timed out");
   if (!withTests) return result(false, "no tests ran for the units that mention the flag");
   if (!passing.length) return result(false, "no test passed in the baseline run");

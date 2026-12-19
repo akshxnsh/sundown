@@ -10,6 +10,7 @@ export interface QueueEntry {
   evidence: string[]; // links: flag file line, issue, version
   baselineTests: string[]; // tests passing with the flag forced on
   holdReason?: string;
+  owner?: string; // suggested reviewer, from Scout (optional)
 }
 
 export interface SurgeryResult {
@@ -26,7 +27,7 @@ export interface CourtVerdict {
   outcome: "ready" | "retry" | "held";
   attempt: number; // 1..3
   checks: {
-    name: "boundaries" | "build" | "behaviour" | "leftovers" | "sonar";
+    name: "boundaries" | "build" | "behaviour" | "leftovers" | "flagGone" | "testIntegrity" | "sonar";
     passed: boolean;
     detail: string;
     sonarIssueKeys?: string[];

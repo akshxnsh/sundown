@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { CourtVerdict, QueueEntry, SurgeryResult } from "../types.ts";
 import type { NewLogEvent } from "../log.ts";
 import { safeFlagName, safeSessionId } from "../validate.ts";
-import { createRunStore, runWorker, submitFlagRun } from "./omega.ts";
+import { createRunStore, runWorker, stepResults, submitFlagRun } from "./omega.ts";
 import type { Json, Step } from "./omega.ts";
 import { LimitNotCleared, withLimitPause } from "./pacing.ts";
 import type { Pacer, PausableTimer, Sleep } from "./pacing.ts";
@@ -179,7 +179,9 @@ export async function scoutStep(a: StepArgs): Promise<Json> {
   return { flag, repo: a.entry.repo, decision: a.entry.decision, evidence: a.entry.evidence };
 }
 
-export async function surgeonStep(a: StepArgs, timer: PausableTimer = { pause() {}, resume() {} }): Promise<Json> {
+const NOOP_TIMER: PausableTimer = { pause() {}, resume() {} };
+
+export async function surgeonStep(a: StepArgs, timer: PausableTimer = NOOP_TIMER): Promise<Json> {
   const flag = safeFlagName(a.entry.flag);
   const resumeSessionId = savedSessionId(a.target.repoDir, flag);
   const result = await tirionCall(a, timer, () =>
@@ -196,7 +198,7 @@ export async function surgeonStep(a: StepArgs, timer: PausableTimer = { pause() 
   return result as unknown as Json; // the whole SurgeryResult, tirionSessionId included
 }
 
-export async function testMedicStep(a: StepArgs, surgery: SurgeryResult, timer: PausableTimer = { pause() {}, resume() {} }): Promise<Json> {
+export async function testMedicStep(a: StepArgs, surgery: SurgeryResult, timer: PausableTimer = NOOP_TIMER): Promise<Json> {
   const ctx: CourtContext = { target: a.target, entry: a.entry, log: a.log, surgery };
   const failureOutput = await a.deps.testFailure?.(ctx);
   if (!failureOutput || !a.deps.runTestMedic) return { skipped: true };
@@ -204,7 +206,7 @@ export async function testMedicStep(a: StepArgs, surgery: SurgeryResult, timer: 
   return tirionCall(a, timer, () => run({ repoDir: a.target.repoDir, flag: safeFlagName(a.entry.flag), failureOutput, log: a.log }));
 }
 
-export async function courtStep(a: StepArgs, surgery: SurgeryResult, timer: PausableTimer = { pause() {}, resume() {} }, onPr?: CourtContext["onPr"]): Promise<Json> {
+export async function courtStep(a: StepArgs, surgery: SurgeryResult, timer: PausableTimer = NOOP_TIMER, onPr?: CourtContext["onPr"]): Promise<Json> {
   const ctx: CourtContext = { target: a.target, entry: a.entry, log: a.log, surgery, ...(onPr ? { onPr } : {}) };
   const verdict = await tirionCall(a, timer, () => a.deps.runCourtLoop(ctx));
   return verdict as unknown as Json;
@@ -232,11 +234,30 @@ function holdReasonOf(e: unknown): string | undefined {
   return undefined;
 }
 
+/** Finds a held result among checkpointed step results (a step's `held: true` or Court's `outcome: "held"`). */
+export function heldFromResults(results: Record<string, Json>): { reason: string; prUrl?: string } | undefined {
+  for (const v of Object.values(results)) {
+    if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+    if (v.held !== true && v.outcome !== "held") continue;
+    const reason = typeof v.reason === "string" ? v.reason : typeof v.reasonForSurgeon === "string" ? v.reasonForSurgeon : "flag held";
+    return { reason, ...(typeof v.prUrl === "string" ? { prUrl: v.prUrl } : {}) };
+  }
+  return undefined;
+}
+
 /** The ordered Omega steps for one flag. A hold is a normal result: later steps skip and the loop moves on. */
 export function flagSteps(a: StepArgs, state: FlagState = {}): Step[] {
   const guarded = (name: string, body: (timer: PausableTimer, results: Record<string, Json>) => Promise<Json>): Step => ({
     name,
     async run(ctx) {
+      if (!state.heldReason) {
+        const held = heldFromResults(ctx.results);
+        if (held) {
+          state.heldReason = held.reason;
+          if (held.prUrl) state.prUrl = held.prUrl;
+          a.log.write({ agent: "system", event: "flag_held_restored", flag: a.entry.flag, data: { step: name, reason: held.reason, ...(held.prUrl ? { prUrl: held.prUrl } : {}) } });
+        }
+      }
       if (state.heldReason) return { skipped: true, reason: state.heldReason };
       try {
         return await withTimeLimit(name, limitFor(name, a.limitsSec), (timer) => body(timer, ctx.results));
@@ -294,6 +315,14 @@ export async function runFlags(o: RunFlagsOpts): Promise<FlagOutcome[]> {
     const store = createRunStore(join(o.runsDir, runId));
     await submitFlagRun({ runId, flag, target: o.target.baseBranch }, store);
     await runWorker({ steps: flagSteps(args, state), store, log });
+    if (!state.heldReason) {
+      // The run may have been fully finished before a restart, so no step ran to restore the hold.
+      const held = heldFromResults(stepResults(runId, store));
+      if (held) {
+        state.heldReason = held.reason;
+        log.write({ agent: "system", event: "flag_held_restored", flag, data: { reason: held.reason, ...(held.prUrl ? { prUrl: held.prUrl } : {}) } });
+      }
+    }
     const done = existsSync(join(store.dir, runId, "run.json")) && JSON.parse(readFileSync(join(store.dir, runId, "run.json"), "utf8")).done === true;
     if (state.heldReason) outcomes.push({ flag, status: "held", reason: state.heldReason });
     else if (done) outcomes.push({ flag, status: "done" });
