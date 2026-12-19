@@ -132,6 +132,27 @@ test("stale branch with a test-medic commit is reset from base", async () => {
   assert.ok(events.some((e) => e.event === "branch_reset" && /Surgeon/.test(e.data.reason)));
 });
 
+test("retryReason keeps the branch and its test-medic commit (no reset)", async () => {
+  const dir = makeRepo();
+  const sessionFile = join(dir, ".git", "sundown", "ref_iterator.session.json");
+  const c = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m"];
+  git(dir, "switch", "-c", "sundown/ref_iterator");
+  writeFileSync(join(dir, "internal", "flag.go"), "package internal\n");
+  git(dir, ...c.slice(0, 4), "commit", "-q", "-a", "-m", "Remove stale feature flag ref_iterator");
+  writeFileSync(join(dir, "internal", "a_test.go"), "package internal\n");
+  git(dir, "add", "-A");
+  git(dir, ...c, "Update tests for removed flag ref_iterator");
+  mkdirSync(join(dir, ".git", "sundown"), { recursive: true });
+  writeFileSync(sessionFile, JSON.stringify({ sessionId: "sess_old" }));
+  const events: any[] = [];
+  const f = fakeTirion(null);
+  await runSurgeon({ ...base(dir, f), retryReason: "fix behaviour", log: { write: (e: any) => events.push(e) } });
+  assert.ok(!events.some((e) => e.event === "branch_reset"));
+  assert.equal(git(dir, "rev-list", "--count", "main..sundown/ref_iterator"), "2");
+  assert.ok(existsSync(join(dir, "internal", "a_test.go")));
+  assert.match(git(dir, "log", "-1", "--format=%s"), /Update tests for removed flag/);
+});
+
 test("mid-run branch with a session file is resumed", async () => {
   const dir = makeRepo();
   const sessionFile = join(dir, ".git", "sundown", "ref_iterator.session.json");

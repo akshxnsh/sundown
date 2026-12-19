@@ -121,7 +121,8 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
 
   // 1. Branch: create from base or reuse.
   if (gitOk(repoDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])) {
-    const reason = staleBranchReason(repoDir, baseBranch, branch, sessionFile);
+    // Reset only on a fresh start; a Court send-back (retryReason) must keep the branch and its commits.
+    const reason = opts.retryReason === undefined ? staleBranchReason(repoDir, baseBranch, branch, sessionFile) : undefined;
     if (reason) {
       git(repoDir, ["checkout", "--", "."]);
       git(repoDir, ["clean", "-fd", "-e", ".gocache-tmp", "-e", ".tirion*"]);
