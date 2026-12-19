@@ -109,6 +109,45 @@ test("resumes saved session when file exists and no commit yet", async () => {
   assert.ok(existsSync(sessionFile));
 });
 
+test("stale branch with a test-medic commit is reset from base", async () => {
+  const dir = makeRepo();
+  const sessionFile = join(dir, ".git", "sundown", "ref_iterator.session.json");
+  const c = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m"];
+  git(dir, "switch", "-c", "sundown/ref_iterator");
+  writeFileSync(join(dir, "internal", "flag.go"), "package internal\n");
+  git(dir, ...c.slice(0, 4), "commit", "-q", "-a", "-m", "Remove stale feature flag ref_iterator");
+  writeFileSync(join(dir, "internal", "a_test.go"), "package internal\n");
+  git(dir, "add", "-A");
+  git(dir, ...c, "Update tests for removed flag ref_iterator");
+  writeFileSync(join(dir, "stray.txt"), "junk");
+  mkdirSync(join(dir, ".git", "sundown"), { recursive: true });
+  writeFileSync(sessionFile, JSON.stringify({ sessionId: "sess_old" }));
+  const events: any[] = [];
+  const f = fakeTirion();
+  const r = await runSurgeon({ ...base(dir, f), log: { write: (e: any) => events.push(e) } });
+  assert.equal(f.calls[0]!.resumeSessionId, undefined);
+  assert.deepEqual(r.filesChanged, ["internal/flag.go"]);
+  assert.equal(git(dir, "rev-list", "--count", "main..sundown/ref_iterator"), "1");
+  assert.ok(!existsSync(join(dir, "stray.txt")));
+  assert.ok(events.some((e) => e.event === "branch_reset" && /Surgeon/.test(e.data.reason)));
+});
+
+test("mid-run branch with a session file is resumed", async () => {
+  const dir = makeRepo();
+  const sessionFile = join(dir, ".git", "sundown", "ref_iterator.session.json");
+  git(dir, "switch", "-c", "sundown/ref_iterator");
+  writeFileSync(join(dir, "internal", "flag.go"), "package internal\n");
+  git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-a", "-m", "Remove stale feature flag ref_iterator");
+  const sha = git(dir, "rev-parse", "HEAD");
+  mkdirSync(join(dir, ".git", "sundown"), { recursive: true });
+  writeFileSync(sessionFile, JSON.stringify({ sessionId: "sess_mid" }));
+  const events: any[] = [];
+  await runSurgeon({ ...base(dir, fakeTirion()), log: { write: (e: any) => events.push(e) } });
+  assert.ok(!events.some((e) => e.event === "branch_reset"));
+  assert.equal(git(dir, "rev-parse", "HEAD"), sha);
+  assert.ok(existsSync(sessionFile));
+});
+
 test("invalid session id in the session file is ignored", async () => {
   const dir = makeRepo();
   const sessionFile = join(dir, ".git", "sundown", "ref_iterator.session.json");

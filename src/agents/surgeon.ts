@@ -1,6 +1,6 @@
 // Surgeon: removes ONE stale flag via Tirion on branch sundown/<flag>, then verifies with git.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveInside, safeBranch, safeFlagName, safeRef, safeSessionId } from "../validate.ts";
 import type { SurgeryResult } from "../types.ts";
@@ -97,6 +97,15 @@ export function buildSurgeonPrompt(o: Pick<SurgeonOpts, "flag" | "flagFile" | "e
   return parts.join(" ");
 }
 
+/** Why an existing local branch must be discarded, or undefined when it may be resumed. */
+function staleBranchReason(repoDir: string, baseBranch: string, branch: string, sessionFile: string): string | undefined {
+  if (!existsSync(sessionFile)) return "no saved session file for this flag";
+  const subjects = git(repoDir, ["log", "--format=%s", `${baseBranch}..${branch}`, "--"]).split(/\r?\n/).filter(Boolean);
+  const foreign = subjects.find((s) => !(s.startsWith("Remove stale feature flag ") || s === REGENERATE_COMMIT));
+  if (foreign !== undefined) return `branch holds a commit not made by Surgeon/Regenerate: ${foreign}`;
+  return undefined;
+}
+
 export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
   const { repoDir, log } = opts;
   const adapter = opts.adapter ?? goAdapter;
@@ -112,7 +121,18 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
 
   // 1. Branch: create from base or reuse.
   if (gitOk(repoDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])) {
-    git(repoDir, ["switch", "--end-of-options", branch]);
+    const reason = staleBranchReason(repoDir, baseBranch, branch, sessionFile);
+    if (reason) {
+      git(repoDir, ["checkout", "--", "."]);
+      git(repoDir, ["clean", "-fd", "-e", ".gocache-tmp", "-e", ".tirion*"]);
+      git(repoDir, ["switch", "--end-of-options", baseBranch]);
+      git(repoDir, ["branch", "-D", "--end-of-options", branch]);
+      rmSync(sessionFile, { force: true });
+      log.write({ ...base, event: "branch_reset", data: { branch, reason } });
+      git(repoDir, ["switch", "-c", branch, baseBranch]);
+    } else {
+      git(repoDir, ["switch", "--end-of-options", branch]);
+    }
   } else {
     git(repoDir, ["switch", "-c", branch, baseBranch]);
   }
