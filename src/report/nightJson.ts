@@ -77,7 +77,12 @@ const ms = (ts: string): number => Date.parse(ts);
 const TEST_CHECKS = new Set(["build", "behaviour", "testIntegrity"]);
 
 export function slug(flag: string): string {
-  return flag.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const dashed = flag.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  let start = 0;
+  let end = dashed.length;
+  while (start < end && dashed[start] === "-") start++;
+  while (end > start && dashed[end - 1] === "-") end--;
+  return dashed.slice(start, end);
 }
 
 /** Placeholder rule, deliberately small so it can be redefined: one action per held flag, then one per ready PR. */

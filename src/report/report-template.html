@@ -105,7 +105,7 @@ footer ul { list-style:none; margin:0; padding:0; display:flex; flex-wrap:wrap; 
 <h2>Ready for review</h2>
 <div class="scroll">
 <table>
-<thead><tr><th>Repo</th><th>Flag</th><th>PR</th><th>Lines removed</th><th>Files</th><th>Tests</th><th>Court</th><th>Quality gate</th></tr></thead>
+<thead><tr><th scope="col">Repo</th><th scope="col">Flag</th><th scope="col">PR</th><th scope="col">Lines removed</th><th scope="col">Files</th><th scope="col">Tests</th><th scope="col">Court</th><th scope="col">Quality gate</th></tr></thead>
 <tbody>
 <!--each ready--><tr><td>{{item.repo}}</td><td>{{item.flag}}</td><td><!--each item.pr.links--><a href="{{item.url}}">{{item.label}}</a><!--/each--><!--each item.pr.plain--><span>{{item.text}}</span><!--/each--><!--empty item.pr.any-->—<!--/empty--></td><td>{{item.linesRemoved}}</td><td>{{item.filesChanged}}</td><td>{{item.tests}}</td><td>{{item.court}}</td><td>{{item.qualityGate}}</td></tr><!--/each-->
 </tbody>
@@ -128,7 +128,7 @@ footer ul { list-style:none; margin:0; padding:0; display:flex; flex-wrap:wrap; 
 <h2>Quality</h2>
 <div class="scroll">
 <table>
-<thead><tr><th>Repo</th><th>Sonar found</th><th>Sonar fixed</th><th>Tests</th><th>Gate</th></tr></thead>
+<thead><tr><th scope="col">Repo</th><th scope="col">Sonar found</th><th scope="col">Sonar fixed</th><th scope="col">Tests</th><th scope="col">Gate</th></tr></thead>
 <tbody>
 <!--each quality.perRepo--><tr><td>{{item.repo}}</td><td>{{item.sonarFound}}</td><td>{{item.sonarFixed}}</td><td>{{item.tests}}</td><td>{{item.gate}}</td></tr><!--/each-->
 </tbody>
@@ -150,10 +150,10 @@ footer ul { list-style:none; margin:0; padding:0; display:flex; flex-wrap:wrap; 
 <div class="scroll">
 <table>
 <tbody>
-<tr><th>Queued</th><td>{{backlog.queued}}</td><th>Cost (USD)</th><td>{{metricsText.cost}}</td></tr>
-<tr><th>Remaining in queue</th><td><!--each backlog.remaining--><div>{{item}}</div><!--/each--><!--empty backlog.remaining-->None<!--/empty--></td><th>Tirion calls</th><td>{{metrics.tirionCalls}}</td></tr>
-<tr><th>Send-backs</th><td>{{metrics.sendBacks}}</td><th>Rate-limit pauses</th><td>{{metrics.limitPauses}}</td></tr>
-<tr><th>Rate-limit wait</th><td>{{metricsText.wait}}</td><th></th><td></td></tr>
+<tr><th scope="row">Queued</th><td>{{backlog.queued}}</td><th scope="row">Cost (USD)</th><td>{{metricsText.cost}}</td></tr>
+<tr><th scope="row">Remaining in queue</th><td><!--each backlog.remaining--><div>{{item}}</div><!--/each--><!--empty backlog.remaining-->None<!--/empty--></td><th scope="row">Tirion calls</th><td>{{metrics.tirionCalls}}</td></tr>
+<tr><th scope="row">Send-backs</th><td>{{metrics.sendBacks}}</td><th scope="row">Rate-limit pauses</th><td>{{metrics.limitPauses}}</td></tr>
+<tr><th scope="row">Rate-limit wait</th><td>{{metricsText.wait}}</td><td></td><td></td></tr>
 </tbody>
 </table>
 </div>
