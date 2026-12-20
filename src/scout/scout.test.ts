@@ -193,3 +193,23 @@ test("unknown target and failing baseline", async () => {
   assert.equal(q[0]!.decision, "held");
   assert.match(q[0]!.holdReason!, /boom/);
 });
+
+test("shouldStop stops scanning, still writes the queue and logs how many were left", async () => {
+  let asked = 0;
+  const { events, runsDir, opts } = setup({ shouldStop: () => ++asked > 2 });
+  const q = await runScout(opts as any);
+  assert.deepEqual(q.map((e) => e.flag), ["oldest", "heldOne"]);
+  const saved = JSON.parse(readFileSync(join(runsDir, "2026-12-19", "queue.json"), "utf8"));
+  assert.equal(saved.length, 2);
+  const stops = events.filter((e) => e.event === "scout_stopped_early");
+  assert.equal(stops.length, 1);
+  assert.equal(stops[0].agent, "scout");
+  assert.equal(stops[0].data.unexamined, 2);
+});
+
+test("shouldStop that never fires changes nothing", async () => {
+  const { events, opts } = setup({ shouldStop: () => false });
+  const q = await runScout(opts as any);
+  assert.equal(q.length, 4);
+  assert.equal(events.filter((e) => e.event === "scout_stopped_early").length, 0);
+});

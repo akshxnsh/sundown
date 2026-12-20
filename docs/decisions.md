@@ -147,3 +147,6 @@ Conflict in `checkBehaviour` between PR 12 (failure messages, headTailLines) and
 
 ## 2026-12-20 Merge main into PR 11 (run.ts, config.ts)
 Conflicts in imports, `realDeps` signature/call and `TARGET_KEYS`. Kept both sides (preflight imports + PR config; `courtParallel` + `pr` keys). No new logic.
+
+## 2026-12-20: Organic 6-hour fill instead of padding or rescans
+The night fills its hours with real work: an ordered repo list plus an end time (`sundown.night.yml`). Scout scans one repo, the crew clears its safe flags, then the next repo. A rescan pass was dropped as ambiguous; more repos on the list is the lever. The night never waits to pad time and never starts a flag whose estimate would pass the end time; the Morning Report states why it ended. Built by Tirion (docs/tirion-log, prompt prompts/night/organic-fill.txt).

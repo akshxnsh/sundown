@@ -425,6 +425,43 @@ export function loadTargets(path: string, base: string = process.cwd()): Targets
   return parseTargets(readFileSync(safe, "utf8"), safe);
 }
 
+export interface NightConfig {
+  repos: string[];
+  endTime: string;
+  flagEstimateMin: number;
+}
+
+const NIGHT_KEYS = ["repos", "endTime", "flagEstimateMin"];
+const END_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const DEFAULT_FLAG_ESTIMATE_MIN = 40;
+
+/** Loads the night plan (ordered repo list, end time, per-flag estimate); every repo must be a known target. */
+export function loadNightConfig(path: string, targets: Targets, base: string = process.cwd()): NightConfig {
+  const safe = resolveInside(base, path);
+  const root = parseYamlSubset(readFileSync(safe, "utf8"), safe);
+  noUnknown(root, NIGHT_KEYS, "night file");
+  const repos = strList(root.repos, "repos", true);
+  if (repos.length === 0) throw new Error("repos must list at least one target");
+  const seen = new Set<string>();
+  repos.forEach((r, i) => {
+    if (!Object.hasOwn(targets, r)) throw new Error(`repos[${i}] is not a known target: ${JSON.stringify(r)}; known: ${Object.keys(targets).join(", ")}`);
+    if (seen.has(r)) throw new Error(`repos[${i}] is a duplicate: ${JSON.stringify(r)}`);
+    seen.add(r);
+  });
+  const endTime = str(root.endTime, "endTime");
+  if (!END_TIME_RE.test(endTime)) throw new Error(`endTime must be HH:MM (00:00 to 23:59), got ${JSON.stringify(endTime)}`);
+  let flagEstimateMin = DEFAULT_FLAG_ESTIMATE_MIN;
+  if (root.flagEstimateMin !== undefined && root.flagEstimateMin !== "") {
+    const raw = str(root.flagEstimateMin, "flagEstimateMin");
+    const n = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 5 || n > 240) {
+      throw new Error(`flagEstimateMin must be a whole number from 5 to 240, got ${JSON.stringify(raw)}`);
+    }
+    flagEstimateMin = n;
+  }
+  return { repos: [...repos], endTime, flagEstimateMin };
+}
+
 /** The target's adapter with container, regenerate command and generated paths taken from config. */
 export function adapterFor(target: TargetConfig): TargetAdapter {
   const build = target.build?.length ? target.build : null;

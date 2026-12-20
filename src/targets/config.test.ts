@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { adapterFor, loadTargets, parseTargets, parseYamlSubset, renderPrTitle, sonarProjectKeyFor } from "./config.ts";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { adapterFor, loadNightConfig, loadTargets, parseTargets, parseYamlSubset, renderPrTitle, sonarProjectKeyFor } from "./config.ts";
 
 const minimal = (extra = "") => `
 t:
@@ -178,4 +181,42 @@ test("rejects unknown keys, bad values and unsupported syntax", () => {
   assert.throws(() => parseTargets(minimal("  baseline: \"open\n")), /unterminated/);
   assert.throws(() => parseTargets("t:\n  repo: a\n  repo: b\n"), /duplicate key/);
   assert.throws(() => parseTargets("t:\n  - x\n  y: 1\n"), /expected a `- item`/);
+});
+
+function nightFile(text: string): { path: string; dir: string } {
+  const dir = mkdtempSync(join(tmpdir(), "night-cfg-"));
+  writeFileSync(join(dir, "night.yml"), text);
+  return { path: "night.yml", dir };
+}
+const known = parseTargets(minimal() + "u:\n  repo: o/m\n  adapter: go\n  localDir: ../m\n  flagDiscovery:\n    globs:\n      - a/*.go\n    onByDefault: x\n    ageSource: y\n");
+
+test("loadNightConfig reads the ordered list, end time and default estimate", () => {
+  const a = nightFile('repos:\n  - u\n  - t\nendTime: "07:30"\n');
+  assert.deepEqual(loadNightConfig(a.path, known, a.dir), { repos: ["u", "t"], endTime: "07:30", flagEstimateMin: 40 });
+  const b = nightFile('repos:\n  - t\nendTime: "00:00"\nflagEstimateMin: 240\n');
+  assert.deepEqual(loadNightConfig(b.path, known, b.dir), { repos: ["t"], endTime: "00:00", flagEstimateMin: 240 });
+  const c = nightFile('repos:\n  - t\nendTime: "23:59"\nflagEstimateMin: 5\n');
+  assert.deepEqual(loadNightConfig(c.path, known, c.dir), { repos: ["t"], endTime: "23:59", flagEstimateMin: 5 });
+});
+
+test("loadNightConfig rejects bad input and names the field", () => {
+  const bad = (text: string, re: RegExp) => {
+    const f = nightFile(text);
+    assert.throws(() => loadNightConfig(f.path, known, f.dir), re);
+  };
+  bad('endTime: "07:00"\n', /repos/);
+  bad('repos:\nendTime: "07:00"\n', /repos/);
+  bad('repos:\n  - nope\nendTime: "07:00"\n', /repos\[0\].*nope/);
+  bad('repos:\n  - t\n  - t\nendTime: "07:00"\n', /repos\[1\].*duplicate/);
+  bad("repos:\n  - t\n", /endTime/);
+  for (const t of ["7:00", "24:00", "07:60", "0700", "abc"]) bad(`repos:\n  - t\nendTime: "${t}"\n`, /endTime/);
+  for (const n of ["4", "241", "1.5", "x", "-5"]) bad(`repos:\n  - t\nendTime: "07:00"\nflagEstimateMin: ${n}\n`, /flagEstimateMin/);
+  bad('repos:\n  - t\nendTime: "07:00"\nextra: 1\n', /unknown key "extra"/);
+  const f = nightFile('repos:\n  - t\nendTime: "07:00"\n');
+  assert.throws(() => loadNightConfig("../outside.yml", known, f.dir), /escapes/);
+});
+
+test("loads the shipped sundown.night.yml", () => {
+  const t = loadTargets("sundown.targets.yml");
+  assert.deepEqual(loadNightConfig("sundown.night.yml", t, process.cwd()), { repos: ["grafana-go", "mattermost"], endTime: "07:00", flagEstimateMin: 40 });
 });

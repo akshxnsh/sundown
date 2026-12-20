@@ -55,6 +55,8 @@ export interface NightFacts {
   limitPauses: { count: number; totalWaitSec: number; evidence: Evidence[] };
   queueLeft: { flags: string[]; count: number; evidence: Evidence[] };
   sonar: { sendBacksWithKeys: number; keysFound: string[]; keysFixed: string[] };
+  /** From the night_end event of an organic-fill night. */
+  nightEnd?: { reason: string; endAtIso: string; reposDone: string[]; reposNotDone: string[]; line: number };
 }
 
 /** Read a jsonl log keeping 1-based line numbers; blank lines are skipped but still counted. */
@@ -90,6 +92,7 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
   const queued = new Map<string, number>(); // flag -> queue_entry line
   const restarts: RestartFact[] = [];
   const pauses = { count: 0, totalWaitSec: 0, evidence: [] as Evidence[] };
+  let nightEnd: NightFacts["nightEnd"];
 
   for (const l of lines) {
     const e = l.event;
@@ -98,6 +101,9 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
       byFlag.get(e.flag)!.push(l);
     }
     const d = dataOf(e);
+    if (e.event === "night_end" && typeof d.reason === "string" && typeof d.endAtIso === "string") {
+      nightEnd = { reason: d.reason, endAtIso: d.endAtIso, reposDone: strings(d.reposDone), reposNotDone: strings(d.reposNotDone), line: l.line };
+    }
     if (e.event === "queue_entry" && e.flag && d.decision === "queued") queued.set(e.flag, l.line);
     if (e.event === "resume" && Array.isArray(d.skipped) && typeof d.resumedAt === "string") {
       restarts.push({
@@ -251,5 +257,6 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
     limitPauses: pauses,
     queueLeft: { flags: left.map(([f]) => f), count: left.length, evidence: left.map(([, line]) => ({ line })) },
     sonar: { sendBacksWithKeys, keysFound, keysFixed },
+    ...(nightEnd ? { nightEnd } : {}),
   };
 }

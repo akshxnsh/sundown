@@ -44,6 +44,25 @@ function headline(facts: NightFacts): string {
   return `SonarQube caught ${count(s.keysFound.length, "issue")} on Sundown's own pull requests; ${s.keysFixed.length} ${s.keysFixed.length === 1 ? "was" : "were"} fixed after Court sent them back. ${ref(facts.flags.flatMap((f) => f.sendBacks.filter((b) => b.sonarKeys.length).map((b) => b.line)))}`;
 }
 
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+function localHhmm(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "unknown" : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/** One line saying why an organic-fill night ended; empty when the log has no night_end event. */
+function nightEndLine(facts: NightFacts): string[] {
+  const n = facts.nightEnd;
+  if (!n) return [];
+  let why: string;
+  if (n.reason === "repos_exhausted") why = `every repo on the list was scanned and its safe flags cleared (${n.reposDone.join(", ")}).`;
+  else if (n.reason === "end_time") why = `the end time (${localHhmm(n.endAtIso)}) arrived and the next flag could not finish before it. Not reached: ${n.reposNotDone.length ? n.reposNotDone.join(", ") : "none"}.`;
+  else if (n.reason === "budget") why = "the budget cap was reached.";
+  else return [];
+  return [`Why the night ended: ${why} ${ref([n.line])}`, ""];
+}
+
 const ROLES: [string, string][] = [
   ["scout", "scout"],
   ["surgeon", "surgeon"],
@@ -113,7 +132,7 @@ export function renderMarkdown(facts: NightFacts, o: { prose?: Prose } = {}): st
   const prose = o.prose ?? {};
   const ready = facts.flags.filter((f) => f.outcome === "ready");
   const held = facts.flags.filter((f) => f.outcome === "held");
-  const L: string[] = ["# Morning Report", "", topLine(facts), "", headline(facts), "", "## Sunset notices", ""];
+  const L: string[] = ["# Morning Report", "", topLine(facts), "", headline(facts), "", ...nightEndLine(facts), "## Sunset notices", ""];
   if (ready.length === 0) L.push("- No flag was removed tonight. [log n/a]");
   for (const f of ready) L.push(...sunset(f, prose[f.flag]));
   L.push("", "## Held", "");
@@ -173,6 +192,13 @@ function allowedNumbers(facts: NightFacts): Set<string> {
     }
   };
   walk(facts);
+  if (facts.nightEnd) {
+    const end = new Date(facts.nightEnd.endAtIso);
+    if (!Number.isNaN(end.getTime())) {
+      out.add(String(end.getHours()));
+      out.add(String(end.getMinutes()));
+    }
+  }
   out.add(String(facts.flags.length));
   out.add("1"); // singular counts such as "1 line" are grammar, not claims
   out.add("0");

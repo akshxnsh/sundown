@@ -116,3 +116,30 @@ test("writeProse defaults to none and survives a failing model", async () => {
   assert.deepEqual(await writeProse(facts, async () => { throw new Error("down"); }), {});
   assert.deepEqual(await writeProse(facts, async () => "Nice.\nextra"), { gpg_signing: "Nice." });
 });
+
+const endAt = new Date(2026, 0, 2, 7, 5).toISOString();
+const withEnd = (reason: string, over: Partial<NonNullable<NightFacts["nightEnd"]>> = {}): NightFacts => ({
+  ...facts,
+  nightEnd: { reason, endAtIso: endAt, reposDone: ["alpha", "beta"], reposNotDone: [], line: 44, ...over },
+});
+
+test("the night-end line follows the headline for each reason and passes the claim check", () => {
+  const exhausted = renderMarkdown(withEnd("repos_exhausted"));
+  assert.match(exhausted, /\n\nWhy the night ended: every repo on the list was scanned and its safe flags cleared \(alpha, beta\)\. \[log L44\]\n\n## Sunset notices/);
+  assert.ok(exhausted.indexOf("SonarQube caught") < exhausted.indexOf("Why the night ended"));
+  assert.equal(checkClaims(exhausted, withEnd("repos_exhausted")).ok, true);
+
+  const late = withEnd("end_time", { reposDone: ["alpha"], reposNotDone: ["beta", "gamma"] });
+  const lateMd = renderMarkdown(late);
+  assert.match(lateMd, /Why the night ended: the end time \(07:05\) arrived and the next flag could not finish before it\. Not reached: beta, gamma\. \[log L44\]/);
+  assert.equal(checkClaims(lateMd, late).ok, true);
+  assert.match(renderMarkdown(withEnd("end_time")), /Not reached: none\./);
+
+  const budget = renderMarkdown(withEnd("budget"));
+  assert.match(budget, /Why the night ended: the budget cap was reached\. \[log L44\]/);
+  assert.equal(checkClaims(budget, withEnd("budget")).ok, true);
+});
+
+test("without a night_end event the report has no night-end line", () => {
+  assert.doesNotMatch(renderMarkdown(facts), /Why the night ended/);
+});

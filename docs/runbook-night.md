@@ -13,7 +13,9 @@ Not source code: steps for Akshansh. Rules: agents run unattended at least 6 hou
 
 ## Start
 
-`node scripts/night.mjs --target grafana-go ` (after e2b; add `-- --min-hours 6.5` once e1b has landed). Note the wall-clock start time and the run id.
+`node scripts/night.mjs --target grafana-go -- --night --until 07:00`. Note the wall-clock start time and the run id.
+
+The organic fill: `--night` reads `sundown.night.yml` (an ordered repo list of target names, `endTime`, `flagEstimateMin`) and ignores `--target` beyond the supervisor's preflight of the first repo, so run `node src/cli/preflight.ts --target <name>` for every repo on the list beforehand. Scout scans repo 1, the crew clears its safe flags, then Scout moves to the next repo. No rescans, no waiting to fill time. The night stops at the end time or when the list runs out, and never starts a flag whose estimate (`flagEstimateMin`) would pass the end time. A flag already running is never interrupted. The Morning Report says why the night ended (`repos_exhausted`, `end_time` or `budget`, from the `night_end` log event). To add repos, add target names to the list.
 
 ## One real unplug (for the video and the log)
 

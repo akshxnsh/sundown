@@ -136,3 +136,10 @@ test("readLogLines keeps 1-based line numbers and skips blank lines", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("night_end becomes nightEnd with its log line; no event means no field", () => {
+  const mk = (event: string, data?: unknown): LogEvent => ({ ts: "2026-01-01T00:00:00.000Z", runId: "r", agent: "system", event, data });
+  const got = buildFacts([mk("run_start"), mk("night_end", { reason: "end_time", endAtIso: "2026-01-01T07:00:00.000Z", reposDone: ["a"], reposNotDone: ["b"] })]);
+  assert.deepEqual(got.nightEnd, { reason: "end_time", endAtIso: "2026-01-01T07:00:00.000Z", reposDone: ["a"], reposNotDone: ["b"], line: 2 });
+  assert.equal("nightEnd" in buildFacts([mk("run_start")]), false);
+});
