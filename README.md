@@ -4,7 +4,7 @@ Sundown removes **stale feature flags** from real Go and TypeScript code overnig
 
 ## What Sundown is
 
-Five [Omega](https://www.npmjs.com/package/@future-agi/omega-core) agents run as one crew, one flag at a time:
+A five-role crew runs one flag at a time, on [Omega](https://www.npmjs.com/package/@future-agi/omega-core)'s durable runtime. The roles are described in our own code (`src/crew/crew.ts`); Omega runs the night's steps, saves a checkpoint after each one, and resumes from the last checkpoint after a kill (`src/crew/omega.ts`).
 
 | Agent | What it does |
 | --- | --- |
@@ -98,9 +98,9 @@ From `.env.example` (names only): `GITHUB_TOKEN`, `SONAR_TOKEN`, `SONAR_ORGANIZA
 
 1. **Tirion** (Sonar), the main coding tool: every source file was written by Tirion headless (`tirion --prompt`). Logs are in [`docs/tirion-log/`](docs/tirion-log/).
 2. **Claude Code** (Anthropic), a secondary tool: wrote the prompts and ran the commands. Exceptions are logged in [`docs/decisions.md`](docs/decisions.md).
-3. **Omega** (`@future-agi/omega-core`) for orchestration: the crew, handoffs and durable runs.
+3. **Omega** (`@future-agi/omega-core`) for the durable night: named workflow steps, checkpoints and resume after a kill (`src/crew/omega.ts`). The five roles are plain data in `src/crew/crew.ts`, not Omega agents. Lessons are kept in our own `lessons.jsonl`. <!-- TODO(Claude): update this line when lessons move onto Omega Memory (another thread). -->
 4. **SonarQube Cloud** for the quality gate on every pull request.
-5. **Models:** every model call goes through Tirion (its configured provider, see [`docs/decisions.md`](docs/decisions.md)). Surgeon and Test Medic use it for edits, and Scout's and Court's small judgment calls also go through Tirion. TODO(Akshansh): add the exact model name here before submitting.
+5. **Models:** every model call goes through Tirion (its configured provider, see [`docs/decisions.md`](docs/decisions.md)). Surgeon and Test Medic use it for edits, and Scout's and Court's small judgment calls also go through Tirion. The model is Claude Sonnet 5.5 (`claude-sonnet-5-5`), through Tirion's Claude Code provider.
 
 ## License
 

@@ -28,6 +28,6 @@ Do not touch the target clone, the branch, or the forks. Do not merge anything. 
 ## In the morning
 
 1. Open `runs/<date>/report/index.html`; check every PR link opens and the SonarQube gate matches the PR.
-2. Commit `runs/<date>/<id>.jsonl` and the report (no `.env`, no tokens). Do not edit the log by hand.
+2. Commit the official run. `.gitignore` keeps `runs/*` local (practice and trial runs) except folders named `runs/official-*/`. Copy the official run's folder: `cp -r runs/<date> runs/official-<date>`, then `git add runs/official-<date>` (log `<id>.jsonl`, report; no `.env`, no tokens). Do not edit the log by hand. Leave `runs/omega/` (checkpoints) uncommitted.
 3. Check main's SonarQube gate again after the commit.
 4. Revoke the personal Sonar token (expires Jan 18) after the hackathon.
