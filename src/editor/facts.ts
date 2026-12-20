@@ -35,6 +35,7 @@ export interface FlagFacts {
   handoffs: { from: string; to: string; line: number }[];
   tirionCallsByRole: Record<string, number>;
   lessonsUsed: number;
+  lessonsLearned: number;
   restoredHolds: number;
   evidence: Evidence[];
 }
@@ -133,6 +134,7 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
     let costUsd = 0;
     let tirionCalls = 0;
     let lessonsUsed = 0;
+    let lessonsLearned = 0;
     let restoredHolds = 0;
     const handoffs: FlagFacts["handoffs"] = [];
     const tirionCallsByRole: Record<string, number> = {};
@@ -187,6 +189,9 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
           tirionCalls += 1;
           lessonsUsed += strings(d.lessons).length;
           break;
+        case "lesson_written":
+          lessonsLearned += 1;
+          break;
         case "tirion_call":
           tirionCallsByRole[e.agent] = (tirionCallsByRole[e.agent] ?? 0) + 1;
           break;
@@ -230,6 +235,7 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
       handoffs,
       tirionCallsByRole,
       lessonsUsed,
+      lessonsLearned,
       restoredHolds,
       evidence,
     });

@@ -64,7 +64,7 @@ export interface RunEnv {
   runsRoot: string;
   scout(o: { targetName: string; limit?: number; log: StepLog; shouldStop?: () => boolean }): Promise<QueueEntry[]>;
   /** Builds the step dependencies; the log is the run log. */
-  makeDeps(log: StepLog, o?: { crewDir: string; runId?: string }): StepDeps;
+  makeDeps(log: StepLog, o?: { crewDir: string; runId?: string; memoryDir?: string }): StepDeps;
   /** Optional wrapper around the log the steps write to (tests use it to simulate a kill). */
   wrapLog?(log: StepLog): StepLog;
   target: StepTarget;
@@ -108,6 +108,8 @@ function writeJson(p: string, data: unknown): void {
   renameSync(tmp, p);
 }
 
+/** Stable dir shared by all runs, so lessons persist across nights. */
+const memoryDir = (env: RunEnv) => resolveInside(env.runsRoot, join(env.runsRoot, "memory"));
 const crewDir = (env: RunEnv, runId: string) => resolveInside(env.runsRoot, join(env.runsRoot, "crew", safeSessionId(runId)));
 
 /** Milliseconds from `now` to the next local HH:MM (today if still ahead, else tomorrow). */
@@ -187,7 +189,7 @@ async function work(env: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<Run
   const log = openLog(env, meta);
   const crew = defineSundownCrew();
   const stepLog = handoffLog(env.wrapLog ? env.wrapLog(log) : log, crew);
-  const deps = countingDeps(env.makeDeps(log, { crewDir: crewDir(env, meta.runId), runId: meta.runId }), log);
+  const deps = countingDeps(env.makeDeps(log, { crewDir: crewDir(env, meta.runId), runId: meta.runId, memoryDir: memoryDir(env) }), log);
   const outcomes = await runFlags({
     target: env.target,
     entries: entries.filter((e) => e.decision === "queued"),
@@ -355,7 +357,7 @@ async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date): 
     }
     const crew = defineSundownCrew();
     const stepLog = handoffLog(env.wrapLog ? env.wrapLog(log) : log, crew);
-    const deps = countingDeps(env.makeDeps(log, { crewDir: dir, runId: meta.runId }), log);
+    const deps = countingDeps(env.makeDeps(log, { crewDir: dir, runId: meta.runId, memoryDir: memoryDir(env) }), log);
     let refused = false;
     const stopsBefore = budgetStops();
     const outcomes = await runFlags({
@@ -472,13 +474,20 @@ export function resetToSurgeonCommit(repoDir: string, flag: string, surgeonCommi
   run(["reset", "--hard", surgeonCommit]);
 }
 
-export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; courtParallel?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; pr?: PrConfig; log: StepLog; crewDir?: string; runId?: string }): StepDeps {
+export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; courtParallel?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; pr?: PrConfig; log: StepLog; crewDir?: string; runId?: string; memoryDir?: string }): StepDeps {
   const { repoDir, baseBranch, adapter } = o;
   const pr: PrConfig = o.pr ?? { ...DEFAULT_PR, labels: [] };
   const branchPrefix = pr.branchPrefix;
   /** Lessons from other flags of this night; logs lessons_used with the count for every Surgeon call. */
-  const lessonsFor = (flag: string, log: StepLog): string[] => {
-    const lessons = o.crewDir ? loadLessons(o.crewDir, 3, flag) : [];
+  const lessonsFor = async (flag: string, log: StepLog): Promise<string[]> => {
+    let lessons: string[] = [];
+    if (o.memoryDir) {
+      try {
+        lessons = await loadLessons(o.memoryDir, o.repo, 3, flag);
+      } catch {
+        lessons = [];
+      }
+    }
     log.write({ agent: "surgeon", event: "lessons_used", flag, data: { count: lessons.length } });
     return lessons;
   };
@@ -490,8 +499,8 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
   const sonarProject = o.sonarProjectKey;
   /** Base-side leftovers findings, kept for the whole run: rounds and flags with the same units share them. */
   const leftoversBaseCache = new Map<string, Set<string>>();
-  const surgeonRun: StepDeps["runSurgeon"] = (a) =>
-    runSurgeon({ repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence, lessons: lessonsFor(a.flag, a.log), adapter, branchPrefix, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag) });
+  const surgeonRun: StepDeps["runSurgeon"] = async (a) =>
+    runSurgeon({ repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence, lessons: await lessonsFor(a.flag, a.log), adapter, branchPrefix, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag) });
   return {
     runSurgeon: surgeonRun,
     runCourtLoop: async (ctx: CourtContext): Promise<CourtVerdict> => {
@@ -516,14 +525,22 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
         },
         surgeonCommit: () => surgeonCommit,
         ...(ctx.onPr ? { onPr: ctx.onPr } : {}),
-        ...(o.crewDir ? { onLesson: (check: string, text: string) => { appendLesson(o.crewDir!, { flag, check, text }); } } : {}),
+        ...(o.memoryDir
+          ? {
+              onLesson: async (check: string, text: string) => {
+                if (await appendLesson(o.memoryDir!, { flag, check, text, repo: o.repo })) {
+                  ctx.log.write({ agent: "court", event: "lesson_written", flag, data: { check } });
+                }
+              },
+            }
+          : {}),
         // Attempt 1 is the Surgeon step that already ran; later attempts carry the send-back reason.
         surgeon: async (retryReason) => {
           if (retryReason === undefined) return ctx.surgery;
           countCall("surgeon");
           resetToSurgeonCommit(repoDir, flag, surgeonCommit, branchPrefix);
           const r = await runSurgeon({
-            repoDir, baseBranch, flag, flagFile: ctx.entry.evidence[0] ?? "", evidence: ctx.entry.evidence, retryReason, lessons: lessonsFor(flag, ctx.log), adapter, branchPrefix,
+            repoDir, baseBranch, flag, flagFile: ctx.entry.evidence[0] ?? "", evidence: ctx.entry.evidence, retryReason, lessons: await lessonsFor(flag, ctx.log), adapter, branchPrefix,
             log: ctx.log, sessionFile: sessionFilePath(repoDir, flag),
           });
           surgeonCommit = head(repoDir);
@@ -591,7 +608,7 @@ function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
     makeDeps: (log, m) => {
       if (!targetName) throw new Error("no target");
       const t = targets[targetName]!;
-      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: t.baseBranch, generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, courtParallel: t.courtParallel, sonarProjectKey: sonarProjectKeyFor(t), adapter: adapterFor(t), pr: t.pr, log, ...(m ? { crewDir: m.crewDir, ...(m.runId !== undefined ? { runId: m.runId } : {}) } : {}) });
+      return realDeps({ repo: t.repo, targetName, repoDir: resolve(t.localDir), baseBranch: t.baseBranch, generatedPaths: t.generatedPaths, sonarWaitSec: t.sonarWaitSec, courtParallel: t.courtParallel, sonarProjectKey: sonarProjectKeyFor(t), adapter: adapterFor(t), pr: t.pr, log, ...(m ? { crewDir: m.crewDir, ...(m.memoryDir !== undefined ? { memoryDir: m.memoryDir } : {}), ...(m.runId !== undefined ? { runId: m.runId } : {}) } : {}) });
     },
     target: { name: targetName ?? "", repoDir: targetName ? resolve(targets[targetName]!.localDir) : "", baseBranch: targetName ? targets[targetName]!.baseBranch : "main" },
     pacer: new Pacer({ maxCallsPerHour: 60, cooldownSecBetweenFlags: 30 }),
