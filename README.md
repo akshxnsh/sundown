@@ -68,7 +68,7 @@ Other `start` options: `--budget USD`, `--run-id <id>`, `--targets-file <path>`.
 
 **Resume after a kill:** `resume --run-id <id>` reads the saved run in `runs/crew/<id>/`, skips steps that already finished and continues the rest.
 
-Other commands: `node src/cli/scout.ts`, `node src/cli/oneflag.ts` (one flag end to end), and `node src/cli/editor.ts --log <jsonl> --out <dir>` (report from a run log). `make report-demo` builds a report from a demo log.
+Other commands: `node src/cli/scout.ts`, `node src/cli/oneflag.ts` (one flag end to end), and `node src/cli/editor.ts --log <jsonl> --out <dir>` (report from a run log).
 
 ## Judge kit
 
