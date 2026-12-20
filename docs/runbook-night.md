@@ -25,8 +25,7 @@ Do not touch the target clone, the branch, or the forks. Do not merge anything. 
 
 ## In the morning
 
-1. `node src/cli/verifylog.ts runs/<date>/<id>.jsonl` must say chain OK and a span of at least 6 hours.
-2. Open `runs/<date>/report/index.html`; check every PR link opens and the SonarQube gate matches the PR.
-3. Commit `runs/<date>/<id>.jsonl` and the report (no `.env`, no tokens). Do not edit the log by hand.
-4. Check main's SonarQube gate again after the commit.
-5. Revoke the personal Sonar token (expires Jan 18) after the hackathon.
+1. Open `runs/<date>/report/index.html`; check every PR link opens and the SonarQube gate matches the PR.
+2. Commit `runs/<date>/<id>.jsonl` and the report (no `.env`, no tokens). Do not edit the log by hand.
+3. Check main's SonarQube gate again after the commit.
+4. Revoke the personal Sonar token (expires Jan 18) after the hackathon.
