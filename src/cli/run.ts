@@ -29,7 +29,7 @@ import { createRunLog } from "../log.ts";
 import { runScout } from "../scout/scout.ts";
 import { adapterFor, DEFAULT_PR, loadNightConfig, loadTargets, renderPrTitle, sonarProjectKeyFor } from "../targets/config.ts";
 import type { PrConfig } from "../targets/config.ts";
-import { realPreflightDeps, runPreflight } from "./preflight.ts";
+import { realPreflightDeps, runNightPreflight, runPreflight } from "./preflight.ts";
 import type { CheckResult } from "./preflight.ts";
 import { fakeAdapter } from "../targets/fake.ts";
 import { runTirion } from "../tools/tirion.ts";
@@ -657,7 +657,7 @@ function fakeFromEnv(): RunEnv {
   return fakeEnv({ runsRoot: resolve("runs"), repoDir: resolve(repo), ...(process.env.SUNDOWN_FAKE_EFFECTS ? { effectsFile: resolve(process.env.SUNDOWN_FAKE_EFFECTS) } : {}) });
 }
 
-export async function main(argv: string[] = process.argv.slice(2), inject: { preflight?: (target: string, targetsFile: string) => Promise<CheckResult[]>; ensureLabels?: (repo: string) => Promise<{ created: string[]; failed: { name: string; error: string }[] }> } = {}): Promise<number> {
+export async function main(argv: string[] = process.argv.slice(2), inject: { preflight?: (target: string, targetsFile: string) => Promise<CheckResult[]>; nightPreflight?: (repos: string[], targetsFile: string) => Promise<CheckResult[]>; ensureLabels?: (repo: string) => Promise<{ created: string[]; failed: { name: string; error: string }[] }> } = {}): Promise<number> {
   const fake = process.env.SUNDOWN_FAKE === "1";
   const { values, positionals } = parseArgs({
     args: argv,
@@ -687,13 +687,11 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
     const targets = loadTargets(targetsFile, workspaceRoot());
     const plan = loadNightConfig(values["night-file"] ?? "sundown.night.yml", targets, workspaceRoot());
     if (!fake && !values["skip-preflight"]) {
-      for (const repo of plan.repos) {
-        const checks = await (inject.preflight ?? ((t, f) => runPreflight(realPreflightDeps(loadTargets(f, workspaceRoot())), { target: t })))(repo, targetsFile);
-        const bad = checks.filter((c) => !c.ok);
-        if (bad.length > 0) {
-          console.log(JSON.stringify({ ok: false, error: `preflight failed: ${repo}: ${bad.map((c) => `${c.name}: ${c.detail}`).join("; ")}` }));
-          return 2;
-        }
+      const checks = await (inject.nightPreflight ?? ((rs, f) => runNightPreflight(realPreflightDeps(loadTargets(f, workspaceRoot())), { repos: rs })))(plan.repos, targetsFile);
+      const bad = checks.filter((c) => !c.ok);
+      if (bad.length > 0) {
+        console.log(JSON.stringify({ ok: false, error: `preflight failed: ${bad.map((c) => `${c.name}: ${c.detail}`).join("; ")}` }));
+        return 2;
       }
     }
     if (!fake) {

@@ -111,6 +111,34 @@ test("start exits 2 on a failed preflight and creates no run directory", async (
   assert.equal(existsSync(join(root, "runs", "crew", "pf-1")), false);
 });
 
+test("night start exits 2 when the second repo's preflight fails and creates no run directory", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sundown-night-pf-"));
+  const cwd = process.cwd();
+  const envRoot = process.env.SUNDOWN_WORKSPACE_ROOT;
+  copyFileSync(join(cwd, "sundown.targets.yml"), join(root, "sundown.targets.yml"));
+  copyFileSync(join(cwd, "sundown.night.yml"), join(root, "sundown.night.yml"));
+  const logs: string[] = [];
+  const origLog = console.log;
+  process.env.SUNDOWN_WORKSPACE_ROOT = root;
+  process.chdir(root);
+  console.log = (...a: unknown[]) => { logs.push(a.join(" ")); };
+  let seen: string[] = [];
+  try {
+    const code = await main(["start", "--night", "--run-id", "npf-1"], {
+      nightPreflight: async (repos) => { seen = repos; return [{ name: "sonar", ok: true, detail: "" }, { name: `clone[${repos[1]}]`, ok: false, detail: "working tree is dirty" }]; },
+    });
+    assert.equal(code, 2);
+  } finally {
+    console.log = origLog;
+    process.chdir(cwd);
+    if (envRoot === undefined) delete process.env.SUNDOWN_WORKSPACE_ROOT; else process.env.SUNDOWN_WORKSPACE_ROOT = envRoot;
+  }
+  assert.ok(seen.length >= 2, "all repos passed in one call");
+  assert.deepEqual(JSON.parse(logs.join("\n")), { ok: false, error: `preflight failed: clone[${seen[1]}]: working tree is dirty` });
+  assert.equal(existsSync(join(root, "runs", "crew", "npf-1")), false);
+  assert.equal(existsSync(join(root, "runs")), false);
+});
+
 test("start survives an ensureLabels failure (warning only)", async () => {
   const root = mkdtempSync(join(tmpdir(), "sundown-labels-"));
   const cwd = process.cwd();

@@ -1,5 +1,6 @@
 // Overnight supervisor for a Sundown run: starts `run.ts`, restarts it with `resume` when it dies without finishing.
 // Usage: node scripts/night.mjs --target <name> [--run-id id] [--max-restarts-per-hour 5] [-- extra run.ts start args]
+// With `--night` in the extra args, preflight runs `preflight.ts --night [--night-file path]` (all repos) instead of `--target <name>`.
 // Foreground process; changes no system settings. Exit: 0 finished/stopped, 1 gave up, 2 preflight failed or start exit 2, 3 another copy is live.
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -90,8 +91,11 @@ export async function supervise(o) {
   };
   const stopRequested = () => !!o.signal?.aborted || existsSync(stopPath);
 
-  // preflight
-  const pre = spawnSync(process.execPath, [preflightTs, "--target", o.target], { cwd, env: { ...process.env, ...(o.preflightEnv ?? {}) }, encoding: "utf8", windowsHide: true });
+  // preflight: a night run checks every repo on the night list; otherwise just the target
+  const argAfter = (name) => { const i = extra.indexOf(name); return i === -1 ? undefined : extra[i + 1]; };
+  const nightFile = argAfter("--night-file");
+  const preflightArgs = extra.includes("--night") ? ["--night", ...(nightFile === undefined ? [] : ["--night-file", nightFile])] : ["--target", o.target];
+  const pre = spawnSync(process.execPath, [preflightTs, ...preflightArgs], { cwd, env: { ...process.env, ...(o.preflightEnv ?? {}) }, encoding: "utf8", windowsHide: true });
   if (pre.status !== 0) {
     out(`${pre.stdout ?? ""}${pre.stderr ?? ""}`);
     say(`preflight failed (exit ${pre.status}); nothing started`);
