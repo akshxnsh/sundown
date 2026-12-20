@@ -1,5 +1,6 @@
 // Run entry:
 //   node src/cli/run.ts start --target <name> [--flags N] [--budget USD] [--run-id id] [--schedule "HH:MM"] [--skip-preflight]
+//   node src/cli/run.ts start --night [--until HH:MM] [--night-file path]   (repo list and end time from sundown.night.yml)
 //   node src/cli/run.ts resume --run-id id
 // `start` runs the real preflight first (skipped by SUNDOWN_FAKE=1 or --skip-preflight); on failure it prints
 // {"ok":false,"error":"preflight failed: ..."} and exits 2 before creating any run directory: exit 2 from start means "do not retry".
@@ -26,9 +27,9 @@ import { Budget, runFlags, sessionFilePath } from "../crew/steps.ts";
 import type { CourtContext, FlagOutcome, StepDeps, StepLog, StepTarget } from "../crew/steps.ts";
 import { createRunLog } from "../log.ts";
 import { runScout } from "../scout/scout.ts";
-import { adapterFor, DEFAULT_PR, loadTargets, renderPrTitle, sonarProjectKeyFor } from "../targets/config.ts";
+import { adapterFor, DEFAULT_PR, loadNightConfig, loadTargets, renderPrTitle, sonarProjectKeyFor } from "../targets/config.ts";
 import type { PrConfig } from "../targets/config.ts";
-import { realPreflightDeps, runPreflight } from "./preflight.ts";
+import { realPreflightDeps, runNightPreflight, runPreflight } from "./preflight.ts";
 import type { CheckResult } from "./preflight.ts";
 import { fakeAdapter } from "../targets/fake.ts";
 import { runTirion } from "../tools/tirion.ts";
@@ -61,7 +62,7 @@ export interface RunLogger extends StepLog {
 export interface RunEnv {
   /** Base directory of the run logs and the run stores (default: ./runs). */
   runsRoot: string;
-  scout(o: { targetName: string; limit?: number; log: StepLog }): Promise<QueueEntry[]>;
+  scout(o: { targetName: string; limit?: number; log: StepLog; shouldStop?: () => boolean }): Promise<QueueEntry[]>;
   /** Builds the step dependencies; the log is the run log. */
   makeDeps(log: StepLog, o?: { crewDir: string; runId?: string }): StepDeps;
   /** Optional wrapper around the log the steps write to (tests use it to simulate a kill). */
@@ -90,6 +91,14 @@ interface Meta {
   targetName: string;
   logPath: string;
   budgetUsd?: number;
+  /** Set for an organic-fill night: the repo list, the fixed end time and the per-flag estimate. */
+  night?: NightPlan;
+}
+
+export interface NightPlan {
+  repos: string[];
+  endAtMs: number;
+  flagEstimateMin: number;
 }
 
 function writeJson(p: string, data: unknown): void {
@@ -243,6 +252,153 @@ export async function resumeRun(env: RunEnv, o: { runId: string }): Promise<RunC
     writeJson(queuePath, entries);
   }
   return work(env, meta, entries);
+}
+
+// ---- Organic-fill night: one run over an ordered list of repos until an end time ----
+
+export type NightEndReason = "repos_exhausted" | "end_time" | "budget";
+
+export interface NightStartOpts {
+  repos: string[];
+  /** Local "HH:MM"; the night ends at its next occurrence. */
+  endTime: string;
+  flagEstimateMin: number;
+  budgetUsd?: number;
+  runId?: string;
+  now?: () => Date;
+}
+
+interface NightState {
+  /** Repos whose flags are all finished, with their outcomes (so a resume never rescans or reruns them). */
+  done: Record<string, FlagOutcome[]>;
+}
+
+export type NightEnvFactory = (repo: string) => RunEnv;
+
+export async function startNight(envFor: NightEnvFactory, o: NightStartOpts): Promise<RunCounts> {
+  if (o.repos.length === 0) throw new Error("night needs at least one repo");
+  for (const r of o.repos) if (!TARGET_KEY_RE.test(r)) throw new Error(`invalid repo ${JSON.stringify(r)}`);
+  if (!(Number.isInteger(o.flagEstimateMin) && o.flagEstimateMin >= 1)) throw new Error("invalid flagEstimateMin");
+  if (o.budgetUsd !== undefined && !(Number.isFinite(o.budgetUsd) && o.budgetUsd > 0)) throw new Error("invalid --budget");
+  const env = envFor(o.repos[0]!);
+  const now = o.now ?? env.now ?? (() => new Date());
+  const start = now();
+  const runId = safeSessionId(o.runId ?? `run-night-${start.getTime()}`);
+  const dir = crewDir(env, runId);
+  const metaPath = join(dir, "meta.json");
+  if (existsSync(metaPath)) throw new Error(`run ${runId} already exists; use resume --run-id ${runId}`);
+  const meta: Meta = {
+    runId,
+    targetName: o.repos[0]!,
+    logPath: join(start.toISOString().slice(0, 10), `${runId}.jsonl`),
+    ...(o.budgetUsd !== undefined ? { budgetUsd: o.budgetUsd } : {}),
+    night: { repos: [...o.repos], endAtMs: start.getTime() + msUntilLocalTime(o.endTime, start), flagEstimateMin: o.flagEstimateMin },
+  };
+  writeJson(metaPath, meta);
+  openLog(env, meta).write({ agent: "system", event: "run_start", data: { target: meta.targetName, night: meta.night } });
+  return nightWork(envFor, meta, now);
+}
+
+export async function resumeNight(envFor: NightEnvFactory, o: { runId: string; runsRoot: string; now?: () => Date }): Promise<RunCounts> {
+  const metaPath = join(crewDir({ runsRoot: o.runsRoot } as RunEnv, o.runId), "meta.json");
+  if (!existsSync(metaPath)) throw new Error(`no run ${o.runId} to resume`);
+  const meta = JSON.parse(readFileSync(metaPath, "utf8")) as Meta;
+  if (!meta.night) throw new Error(`run ${o.runId} is not a night run`);
+  const first = envFor(meta.night.repos[0]!);
+  openLog(first, meta).write({ agent: "system", event: "run_resume", data: { target: meta.targetName, night: meta.night } });
+  return nightWork(envFor, meta, o.now ?? first.now ?? (() => new Date()));
+}
+
+/** Works the repos in order until the list is exhausted, the end time comes, or the budget is spent. Never waits. */
+async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date): Promise<RunCounts> {
+  const night = meta.night!;
+  const firstEnv = envFor(night.repos[0]!);
+  const log = openLog(firstEnv, meta);
+  const dir = crewDir(firstEnv, meta.runId);
+  const statePath = join(dir, "night-state.json");
+  const state: NightState = existsSync(statePath) ? (JSON.parse(readFileSync(statePath, "utf8")) as NightState) : { done: {} };
+  const estimateMs = night.flagEstimateMin * 60_000;
+  const tooLate = (): boolean => now().getTime() + estimateMs > night.endAtMs;
+  const budget = new Budget(meta.budgetUsd ?? Infinity);
+  const budgetStops = (): number => log.read().filter((e) => e.event === "budget_stop").length;
+  const allEntries: QueueEntry[] = [];
+  const allOutcomes: FlagOutcome[] = [];
+  let reason: NightEndReason = "repos_exhausted";
+
+  for (const repo of night.repos) {
+    const queuePath = join(dir, `queue-${repo}.json`);
+    const finished = state.done[repo];
+    if (finished) {
+      allEntries.push(...(JSON.parse(readFileSync(queuePath, "utf8")) as QueueEntry[]));
+      allOutcomes.push(...finished);
+      continue;
+    }
+    if (budget.exhausted()) { reason = "budget"; break; }
+    if (tooLate()) { reason = "end_time"; break; }
+    const env = envFor(repo);
+    log.write({ agent: "system", event: "night_repo_start", data: { repo } });
+    let entries: QueueEntry[];
+    let scoutStopped = false;
+    if (existsSync(queuePath)) {
+      entries = JSON.parse(readFileSync(queuePath, "utf8")) as QueueEntry[];
+    } else {
+      entries = await env.scout({
+        targetName: repo,
+        log,
+        shouldStop: () => {
+          if (!tooLate()) return false;
+          scoutStopped = true;
+          return true;
+        },
+      });
+      writeJson(queuePath, entries);
+    }
+    const crew = defineSundownCrew();
+    const stepLog = handoffLog(env.wrapLog ? env.wrapLog(log) : log, crew);
+    const deps = countingDeps(env.makeDeps(log, { crewDir: dir, runId: meta.runId }), log);
+    let refused = false;
+    const stopsBefore = budgetStops();
+    const outcomes = await runFlags({
+      target: env.target,
+      entries: entries.filter((e) => e.decision === "queued"),
+      log: stepLog,
+      deps,
+      runsDir: join(dir, "flags", repo),
+      budget,
+      pacer: env.pacer,
+      limit: env.limit,
+      limitsSec: env.limitsSec,
+      retryHeld: true,
+      canStart: () => {
+        if (!tooLate()) return undefined;
+        refused = true;
+        return "would not finish before the end time";
+      },
+      ...(env.maxTotalWaitSec !== undefined ? { maxTotalWaitSec: env.maxTotalWaitSec } : {}),
+    });
+    allEntries.push(...entries);
+    allOutcomes.push(...outcomes);
+    const part = summarize(log, meta.runId, entries, outcomes);
+    const complete = !refused && !scoutStopped && budgetStops() === stopsBefore;
+    log.write({ agent: "system", event: "night_repo_done", data: { repo, queued: part.queued, ready: part.ready, held: part.held, complete } });
+    if (!complete) {
+      reason = budgetStops() > stopsBefore ? "budget" : "end_time";
+      break;
+    }
+    state.done[repo] = outcomes;
+    writeJson(statePath, state);
+  }
+
+  const reposDone = night.repos.filter((r) => state.done[r] !== undefined);
+  log.write({
+    agent: "system",
+    event: "night_end",
+    data: { reason, endAtIso: new Date(night.endAtMs).toISOString(), reposDone, reposNotDone: night.repos.filter((r) => !reposDone.includes(r)) },
+  });
+  const counts = summarize(log, meta.runId, allEntries, allOutcomes);
+  const { queued, ready, held, send_backs, limit_pauses, tirion_calls } = counts;
+  log.write({ agent: "system", event: "run_summary", data: { queued, ready, held, send_backs, limit_pauses, tirion_calls } });
+  return counts;
 }
 
 // ---- Real dependencies (used by the CLI only; tests inject fakes) ----
@@ -431,7 +587,7 @@ function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
   const targets = loadTargets(targetsFile, workspaceRoot());
   return {
     runsRoot: resolve("runs"),
-    scout: (o) => runScout({ targetName: o.targetName, targets, ...(o.limit !== undefined ? { limit: o.limit } : {}), log: o.log }),
+    scout: (o) => runScout({ targetName: o.targetName, targets, ...(o.limit !== undefined ? { limit: o.limit } : {}), ...(o.shouldStop ? { shouldStop: o.shouldStop } : {}), log: o.log }),
     makeDeps: (log, m) => {
       if (!targetName) throw new Error("no target");
       const t = targets[targetName]!;
@@ -501,7 +657,7 @@ function fakeFromEnv(): RunEnv {
   return fakeEnv({ runsRoot: resolve("runs"), repoDir: resolve(repo), ...(process.env.SUNDOWN_FAKE_EFFECTS ? { effectsFile: resolve(process.env.SUNDOWN_FAKE_EFFECTS) } : {}) });
 }
 
-export async function main(argv: string[] = process.argv.slice(2), inject: { preflight?: (target: string, targetsFile: string) => Promise<CheckResult[]>; ensureLabels?: (repo: string) => Promise<{ created: string[]; failed: { name: string; error: string }[] }> } = {}): Promise<number> {
+export async function main(argv: string[] = process.argv.slice(2), inject: { preflight?: (target: string, targetsFile: string) => Promise<CheckResult[]>; nightPreflight?: (repos: string[], targetsFile: string) => Promise<CheckResult[]>; ensureLabels?: (repo: string) => Promise<{ created: string[]; failed: { name: string; error: string }[] }> } = {}): Promise<number> {
   const fake = process.env.SUNDOWN_FAKE === "1";
   const { values, positionals } = parseArgs({
     args: argv,
@@ -513,6 +669,9 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
       schedule: { type: "string" },
       "targets-file": { type: "string" },
       "skip-preflight": { type: "boolean" },
+      night: { type: "boolean" },
+      until: { type: "string" },
+      "night-file": { type: "string" },
     },
     allowPositionals: true,
     strict: true,
@@ -521,7 +680,38 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
   if (positionals.length !== 1 || (cmd !== "start" && cmd !== "resume")) throw new Error("usage: run.ts start|resume ...");
   const targetsFile = resolveInside(workspaceRoot(), values["targets-file"] ?? "sundown.targets.yml");
   let counts: RunCounts;
-  if (cmd === "start") {
+  if (cmd === "start" && values.night) {
+    // The repo list comes from the night file; --target is ignored.
+    if (values.until !== undefined && !SCHEDULE_RE.test(values.until)) throw new Error(`invalid --until ${JSON.stringify(values.until)}; use HH:MM`);
+    if (values.budget !== undefined && !/^\d+(\.\d+)?$/.test(values.budget)) throw new Error("invalid --budget");
+    const targets = loadTargets(targetsFile, workspaceRoot());
+    const plan = loadNightConfig(values["night-file"] ?? "sundown.night.yml", targets, workspaceRoot());
+    if (!fake && !values["skip-preflight"]) {
+      const checks = await (inject.nightPreflight ?? ((rs, f) => runNightPreflight(realPreflightDeps(loadTargets(f, workspaceRoot())), { repos: rs })))(plan.repos, targetsFile);
+      const bad = checks.filter((c) => !c.ok);
+      if (bad.length > 0) {
+        console.log(JSON.stringify({ ok: false, error: `preflight failed: ${bad.map((c) => `${c.name}: ${c.detail}`).join("; ")}` }));
+        return 2;
+      }
+    }
+    if (!fake) {
+      for (const repo of plan.repos) {
+        try {
+          const r = await (inject.ensureLabels ?? ((name) => createGithub(undefined, { allowedRepos: [name] }).ensureLabels({ repo: name })))(targets[repo]!.repo);
+          for (const f of r.failed) console.error(`labels_warning: could not create label ${f.name}: ${f.error}`);
+        } catch (e) {
+          console.error(`labels_warning: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+    }
+    counts = await startNight((repo) => (fake ? fakeFromEnv() : cliEnv(repo, targetsFile)), {
+      repos: plan.repos,
+      endTime: values.until ?? plan.endTime,
+      flagEstimateMin: plan.flagEstimateMin,
+      ...(values.budget !== undefined ? { budgetUsd: Number(values.budget) } : {}),
+      ...(values["run-id"] !== undefined ? { runId: values["run-id"] } : {}),
+    });
+  } else if (cmd === "start") {
     if (!values.target) throw new Error("missing required --target");
     if (!TARGET_KEY_RE.test(values.target)) throw new Error(`invalid --target ${JSON.stringify(values.target)}`);
     if (!fake) {
@@ -560,8 +750,10 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
     const runId = safeSessionId(values["run-id"]);
     const metaPath = join(resolve("runs"), "crew", runId, "meta.json");
     if (!existsSync(metaPath)) throw new Error(`no run ${runId} to resume`);
-    const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { targetName: string };
-    counts = await resumeRun(fake ? fakeFromEnv() : cliEnv(meta.targetName, targetsFile), { runId });
+    const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { targetName: string; night?: NightPlan };
+    counts = meta.night
+      ? await resumeNight((repo) => (fake ? fakeFromEnv() : cliEnv(repo, targetsFile)), { runId, runsRoot: resolve("runs") })
+      : await resumeRun(fake ? fakeFromEnv() : cliEnv(meta.targetName, targetsFile), { runId });
   }
   const foundRunId = readdirSync(join(resolve("runs"), "crew")).find((d) => d === counts.runId);
   if (foundRunId === undefined) throw new Error("invalid run id");

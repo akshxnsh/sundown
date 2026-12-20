@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { DOCKER_BIN, GIT_BIN } from "../tools/bins.ts";
-import { loadTargets, type TargetConfig, type Targets } from "../targets/config.ts";
+import { loadNightConfig, loadTargets, type TargetConfig, type Targets } from "../targets/config.ts";
 
 export interface ExecResult { code: number; stdout: string; stderr: string }
 export interface FetchLike {
@@ -116,6 +116,25 @@ export async function runPreflight(deps: PreflightDeps, opts: { target: string; 
   return token ? results.map((r) => ({ ...r, detail: r.detail.split(token).join("***") })) : results;
 }
 
+/** Night mode: Sonar and Tirion once; Docker image and clone checks per repo, all concurrently under the same deadline. */
+export async function runNightPreflight(deps: PreflightDeps, opts: { repos: string[]; timeoutMs?: number }): Promise<CheckResult[]> {
+  const ts = opts.repos.map((r) => {
+    const t = deps.target(r);
+    if (!t) throw new Error(`unknown target ${JSON.stringify(r)}`);
+    return { name: r, t };
+  });
+  const ms = opts.timeoutMs ?? 20000;
+  const each = Math.min(ms, OVERALL_DEADLINE_MS);
+  const results = await Promise.all([
+    withTimeout("sonar", each, () => checkSonar(deps)),
+    ...ts.map(({ name, t }) => withTimeout(`docker[${name}]`, each, () => checkDocker(deps, t.container))),
+    ...ts.map(({ name, t }) => withTimeout(`clone[${name}]`, each, () => checkClone(deps, t))),
+    withTimeout("tirion", each, () => checkTirion(deps)),
+  ]);
+  const token = deps.env.SONAR_TOKEN;
+  return token ? results.map((r) => ({ ...r, detail: r.detail.split(token).join("***") })) : results;
+}
+
 function realExec(file: string, args: string[], opts?: { cwd?: string }): Promise<ExecResult> {
   return new Promise((res, rej) => {
     execFile(file, args, { cwd: opts?.cwd, windowsHide: true, timeout: 30000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8" }, (err, stdout, stderr) => {
@@ -144,15 +163,16 @@ export function realPreflightDeps(targets: Targets): PreflightDeps {
 }
 
 export async function main(argv: string[]): Promise<number> {
+  const usage = "usage: node src/cli/preflight.ts (--target <name> | --night [--night-file f]) [--targets-file f] [--json]";
   let values;
   try {
-    ({ values } = parseArgs({ args: argv, options: { target: { type: "string" }, "targets-file": { type: "string" }, json: { type: "boolean" } }, strict: true }));
+    ({ values } = parseArgs({ args: argv, options: { target: { type: "string" }, "targets-file": { type: "string" }, json: { type: "boolean" }, night: { type: "boolean" }, "night-file": { type: "string" } }, strict: true }));
   } catch {
-    console.error("usage: node src/cli/preflight.ts --target <name> [--targets-file f] [--json]");
+    console.error(usage);
     return 2;
   }
-  if (!values.target) {
-    console.error("usage: node src/cli/preflight.ts --target <name> [--targets-file f] [--json]");
+  if (values.night ? values.target !== undefined : (!values.target || values["night-file"] !== undefined)) {
+    console.error(usage);
     return 2;
   }
   let targets;
@@ -162,11 +182,23 @@ export async function main(argv: string[]): Promise<number> {
     console.error(`cannot load targets: ${e instanceof Error ? e.message : "error"}`);
     return 2;
   }
-  if (!Object.hasOwn(targets, values.target)) {
-    console.error(`unknown target ${JSON.stringify(values.target)}; known: ${Object.keys(targets).join(", ")}`);
-    return 2;
+  let checks: CheckResult[];
+  if (values.night) {
+    let repos: string[];
+    try {
+      repos = loadNightConfig(values["night-file"] ?? "sundown.night.yml", targets).repos;
+    } catch (e) {
+      console.error(`cannot load night file: ${e instanceof Error ? e.message : "error"}`);
+      return 2;
+    }
+    checks = await runNightPreflight(realPreflightDeps(targets), { repos });
+  } else {
+    if (!Object.hasOwn(targets, values.target!)) {
+      console.error(`unknown target ${JSON.stringify(values.target)}; known: ${Object.keys(targets).join(", ")}`);
+      return 2;
+    }
+    checks = await runPreflight(realPreflightDeps(targets), { target: values.target! });
   }
-  const checks = await runPreflight(realPreflightDeps(targets), { target: values.target });
   const allOk = checks.every((c) => c.ok);
   console.log(values.json ? JSON.stringify({ ok: allOk, checks }) : formatText(checks));
   return allOk ? 0 : 1;

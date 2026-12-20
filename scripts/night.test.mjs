@@ -37,6 +37,7 @@ process.exit(p.exit ?? 0);
 const FAKE_PRE = `
 import { writeFileSync } from "node:fs";
 if (process.env.PRE_MARK) writeFileSync(process.env.PRE_MARK, "ran");
+if (process.env.PRE_ARGS) writeFileSync(process.env.PRE_ARGS, JSON.stringify(process.argv.slice(2)));
 console.log("fake preflight output");
 process.exit(Number(process.env.PRE_EXIT ?? 0));
 `;
@@ -70,6 +71,23 @@ function setup(plan, extraEnv = {}) {
 
 test("backoff doubles from 30s and caps at 300s", () => {
   assert.deepEqual([1, 2, 3, 4, 5, 6].map(backoffSecFor), [30, 60, 120, 240, 300, 300]);
+});
+
+test("preflight gets --target by default and --night [--night-file] when the extra args have --night", async () => {
+  const cases = [
+    [[], ["--target", "t"]],
+    [["--night"], ["--night"]],
+    [["--night", "--night-file", "n.yml", "--until", "06:00"], ["--night", "--night-file", "n.yml"]],
+  ];
+  for (const [extraArgs, want] of cases) {
+    const s = setup([{ meta: true, summary: true }]);
+    try {
+      const argsFile = join(s.dir, "pre-args");
+      const env = { ...s.opts.env, PRE_ARGS: argsFile };
+      await supervise({ ...s.opts, env, preflightEnv: env, extraArgs });
+      assert.deepEqual(JSON.parse(readFileSync(argsFile, "utf8")), want);
+    } finally { s.done(); }
+  }
 });
 
 test("preflight failure: exit 2, nothing started", async () => {

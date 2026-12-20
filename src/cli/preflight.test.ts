@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runPreflight, formatText, repoFromRemote, type PreflightDeps, type ExecResult } from "./preflight.ts";
+import { runNightPreflight, runPreflight, formatText, repoFromRemote, type PreflightDeps, type ExecResult } from "./preflight.ts";
 
 const TOKEN = "s3cr3t-token-value";
 const AUTH = "provider   status\nclaude_code  + ok  max plan\n";
@@ -100,6 +100,59 @@ test("secrets absent from text and JSON", async () => {
   assert.ok(r.some((c) => !c.ok));
   assert.ok(!formatText(r).includes(TOKEN));
   assert.ok(!JSON.stringify({ ok: false, checks: r }).includes(TOKEN));
+});
+
+const NIGHT_TARGETS: Record<string, { repo: string; localDir: string; container: string; baseBranch: string }> = {
+  a: { repo: "acme/a", localDir: "/a", container: "img:a", baseBranch: "main" },
+  b: { repo: "acme/b", localDir: "/b", container: "img:b", baseBranch: "main" },
+  c: { repo: "acme/c", localDir: "/c", container: "img:c", baseBranch: "main" },
+};
+
+function nightDeps(calls: string[], over: Partial<PreflightDeps> = {}): PreflightDeps {
+  const exec = async (file: string, args: string[], opts?: { cwd?: string }): Promise<ExecResult> => {
+    const a = args.join(" ");
+    calls.push(`${file} ${a} @${opts?.cwd ?? ""}`);
+    const o = (stdout = ""): ExecResult => ({ code: 0, stdout, stderr: "" });
+    if (a === "rev-parse --is-inside-work-tree") return o("true\n");
+    if (a === "remote get-url origin") return o(`git@github.com:acme/${(opts?.cwd ?? "/").slice(1)}.git\n`);
+    if (file === "tirion" && a === "auth status") return o(AUTH);
+    if (a === "status --porcelain") return o("");
+    return o("ok");
+  };
+  return {
+    ...base(),
+    exec,
+    fetch: async (url) => { calls.push(`fetch ${url}`); return { ok: true, status: 200, json: async () => ({ valid: true }) }; },
+    target: (n) => NIGHT_TARGETS[n],
+    ...over,
+  };
+}
+
+test("night: sonar and tirion once, docker and clone once per repo", async () => {
+  const calls: string[] = [];
+  const r = await runNightPreflight(nightDeps(calls), { repos: ["a", "b", "c"], timeoutMs: 500 });
+  assert.ok(r.every((c) => c.ok));
+  assert.deepEqual(r.map((c) => c.name).sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)), ["clone[a]", "clone[b]", "clone[c]", "docker[a]", "docker[b]", "docker[c]", "sonar", "tirion"]);
+  assert.equal(calls.filter((c) => c.startsWith("fetch ")).length, 1);
+  assert.equal(calls.filter((c) => c.startsWith("tirion --version")).length, 1);
+  assert.equal(calls.filter((c) => c.startsWith("tirion auth status")).length, 1);
+  for (const img of ["img:a", "img:b", "img:c"]) assert.equal(calls.filter((c) => c.includes(`image inspect ${img}`)).length, 1);
+  for (const d of ["/a", "/b", "/c"]) assert.equal(calls.filter((c) => c.includes(" status --porcelain @") && c.endsWith(`@${d}`)).length, 1);
+});
+
+test("night: a failing clone of the second repo is named and the first repo's checks ran", async () => {
+  const calls: string[] = [];
+  const r = await runNightPreflight(nightDeps(calls, { exists: (p) => p !== "/b" }), { repos: ["a", "b"], timeoutMs: 500 });
+  assert.deepEqual(r.filter((c) => !c.ok).map((c) => c.name), ["clone[b]"]);
+  assert.ok(r.find((c) => c.name === "clone[a]")!.ok);
+  assert.ok(calls.some((c) => c.includes("status --porcelain") && c.endsWith("@/a")));
+});
+
+test("night: token redacted and unknown repo throws", async () => {
+  const r = await runNightPreflight(nightDeps([], { fetch: async () => { throw new Error(`boom ${TOKEN}`); }, exec: async () => { throw new Error(TOKEN); } }), { repos: ["a", "b"], timeoutMs: 200 });
+  assert.ok(r.some((c) => !c.ok));
+  assert.ok(!JSON.stringify(r).includes(TOKEN));
+  await assert.rejects(runNightPreflight(nightDeps([]), { repos: ["zzz"] }), /unknown target/);
 });
 
 test("repoFromRemote forms", () => {

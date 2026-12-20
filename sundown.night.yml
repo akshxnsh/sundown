@@ -1,0 +1,9 @@
+# Night plan: the repos Sundown works through, in order, and when the night ends.
+# Each repo is a target name from sundown.targets.yml. Add more repos by adding lines.
+repos:
+  - grafana-go
+  - mattermost
+# Local time. The night stops here at the latest (override with --until HH:MM).
+endTime: "07:00"
+# Minutes one flag is assumed to take; a flag is never started if now + this is past the end time.
+flagEstimateMin: 40

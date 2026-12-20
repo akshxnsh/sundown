@@ -267,3 +267,33 @@ test("the retry pass runs once, only for retryable holds, and a kill during it d
   assert.equal(second[3]!.reason, "step surgeon over 0.05s");
   assert.ok(!existsSync(join(s.runsDir, "run-flag-slow-retry2")));
 });
+
+test("canStart refusal logs flag_not_started and starts no later flag", async () => {
+  const s = setup();
+  const started: string[] = [];
+  const d = deps({ runSurgeon: async (o) => { started.push(o.flag); return surgery(o.flag); } });
+  const out = await runFlags({
+    target: s.target, entries: [entry("a"), entry("b"), entry("c")], log: s.log, deps: d, runsDir: s.runsDir,
+    canStart: (e) => (e.flag === "b" ? "no time" : undefined),
+  });
+  assert.deepEqual(started, ["a"]);
+  assert.deepEqual(out.map((o) => [o.flag, o.status]), [["a", "done"]]);
+  const ev = s.events.filter((e) => e.event === "flag_not_started");
+  assert.equal(ev.length, 1);
+  assert.equal(ev[0]!.flag, "b");
+  assert.deepEqual(ev[0]!.data, { flag: "b", reason: "no time" });
+});
+
+test("canStart is also asked before a retry and stops the retry pass", async () => {
+  const s = setup();
+  const d = deps({ runSurgeon: async (o) => (o.flag === "slow" ? new Promise<SurgeryResult>(() => undefined) : surgery(o.flag)) });
+  let asks = 0;
+  const out = await runFlags({
+    target: s.target, entries: [entry("slow")], log: s.log, deps: d, runsDir: s.runsDir, limitsSec: { surgeon: 0.05 }, retryHeld: true,
+    canStart: () => (++asks > 1 ? "late" : undefined),
+  });
+  assert.equal(asks, 2);
+  assert.equal(out[0]!.status, "held");
+  assert.equal(s.events.filter((e) => e.event === "flag_not_started").length, 1);
+  assert.equal(s.events.filter((e) => e.event === "retry_flag").length, 0);
+});

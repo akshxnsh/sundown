@@ -339,6 +339,8 @@ export interface RunFlagsOpts {
   maxTotalWaitSec?: number;
   /** Run one end-of-queue retry pass over flags held only for infrastructure or the usage limit. */
   retryHeld?: boolean;
+  /** Called before each flag starts; a returned reason means this flag and every later one are not started. */
+  canStart?: (entry: QueueEntry) => string | undefined;
 }
 
 /** Runs one flag as a durable Omega run (resumable) and reports how it ended. */
@@ -380,9 +382,16 @@ export async function runFlags(o: RunFlagsOpts): Promise<FlagOutcome[]> {
     log.write({ agent: "system", event: "budget_stop", data: { capUsd: budget.capUsd, remaining: budget.remaining() } });
     return true;
   };
+  const refused = (entry: QueueEntry): boolean => {
+    const reason = o.canStart?.(entry);
+    if (reason === undefined) return false;
+    log.write({ agent: "system", event: "flag_not_started", flag: entry.flag, data: { flag: entry.flag, reason } });
+    return true;
+  };
   for (const entry of o.entries) {
     if (budgetStop()) break;
     if (outcomes.length > 0) await o.pacer?.betweenFlags();
+    if (refused(entry)) return outcomes;
     const flag = safeFlagName(entry.flag);
     outcomes.push(await runOne(o, log, entry, `run-flag-${flag}`));
   }
@@ -400,6 +409,7 @@ export async function runFlags(o: RunFlagsOpts): Promise<FlagOutcome[]> {
     if (!first) await o.pacer?.betweenFlags();
     first = false;
     const entry = o.entries.find((e) => e.flag === out.flag)!;
+    if (refused(entry)) break;
     const runId = `run-flag-${out.flag}-retry1`;
     log.write({ agent: "system", event: "retry_flag", flag: out.flag, data: { runId, earlierReason: out.reason ?? "" } });
     outcomes[i] = await runOne(o, log, entry, runId, out.reason);

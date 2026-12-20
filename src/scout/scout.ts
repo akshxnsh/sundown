@@ -31,6 +31,8 @@ export interface ScoutOptions {
   now?: Date;
   /** Open PR head refs under the target's branch prefix (default `sundown/`). Default: `gh pr list` (empty under SUNDOWN_FAKE=1). */
   listOpenBranches?: (repo: string) => Promise<string[]> | string[];
+  /** Checked before each candidate; true stops scanning (the queue so far is still written). */
+  shouldStop?: () => boolean;
 }
 
 const DEFAULT_MAX_READ_SITE_FILES = 12;
@@ -86,8 +88,12 @@ export async function runScout(o: ScoutOptions): Promise<QueueEntry[]> {
 
   const entries: QueueEntry[] = [];
   let queued = 0;
-  for (const c of candidates) {
+  for (const [idx, c] of candidates.entries()) {
     if (queued >= limit) break;
+    if (o.shouldStop?.()) {
+      o.log.write({ agent: "scout", event: "scout_stopped_early", data: { target: o.targetName, unexamined: candidates.length - idx } });
+      break;
+    }
     const evidence = [`${c.file}:${c.line}`, "on by default"];
     if (c.ageDays !== undefined) evidence.push(`age ${c.ageDays} days`);
     if (c.owner !== undefined) evidence.push(`owner ${c.owner}`);

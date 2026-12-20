@@ -5,8 +5,10 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GIT_BIN } from "../tools/bins.ts";
-import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, resetToSurgeonCommit, startRun } from "./run.ts";
-import { existsSync, copyFileSync } from "node:fs";
+import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, resetToSurgeonCommit, resumeNight, startNight, startRun } from "./run.ts";
+import type { RunEnv } from "./run.ts";
+import type { QueueEntry } from "../types.ts";
+import { existsSync, copyFileSync, mkdirSync } from "node:fs";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync(GIT_BIN, ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8", windowsHide: true });
@@ -109,6 +111,34 @@ test("start exits 2 on a failed preflight and creates no run directory", async (
   assert.equal(existsSync(join(root, "runs", "crew", "pf-1")), false);
 });
 
+test("night start exits 2 when the second repo's preflight fails and creates no run directory", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sundown-night-pf-"));
+  const cwd = process.cwd();
+  const envRoot = process.env.SUNDOWN_WORKSPACE_ROOT;
+  copyFileSync(join(cwd, "sundown.targets.yml"), join(root, "sundown.targets.yml"));
+  copyFileSync(join(cwd, "sundown.night.yml"), join(root, "sundown.night.yml"));
+  const logs: string[] = [];
+  const origLog = console.log;
+  process.env.SUNDOWN_WORKSPACE_ROOT = root;
+  process.chdir(root);
+  console.log = (...a: unknown[]) => { logs.push(a.join(" ")); };
+  let seen: string[] = [];
+  try {
+    const code = await main(["start", "--night", "--run-id", "npf-1"], {
+      nightPreflight: async (repos) => { seen = repos; return [{ name: "sonar", ok: true, detail: "" }, { name: `clone[${repos[1]}]`, ok: false, detail: "working tree is dirty" }]; },
+    });
+    assert.equal(code, 2);
+  } finally {
+    console.log = origLog;
+    process.chdir(cwd);
+    if (envRoot === undefined) delete process.env.SUNDOWN_WORKSPACE_ROOT; else process.env.SUNDOWN_WORKSPACE_ROOT = envRoot;
+  }
+  assert.ok(seen.length >= 2, "all repos passed in one call");
+  assert.deepEqual(JSON.parse(logs.join("\n")), { ok: false, error: `preflight failed: clone[${seen[1]}]: working tree is dirty` });
+  assert.equal(existsSync(join(root, "runs", "crew", "npf-1")), false);
+  assert.equal(existsSync(join(root, "runs")), false);
+});
+
 test("start survives an ensureLabels failure (warning only)", async () => {
   const root = mkdtempSync(join(tmpdir(), "sundown-labels-"));
   const cwd = process.cwd();
@@ -136,4 +166,127 @@ test("start survives an ensureLabels failure (warning only)", async () => {
   }
   assert.equal(called, 1);
   assert.ok(errs.some((l) => /labels_warning: labels boom/.test(l)));
+});
+
+// ---- organic-fill night ----
+
+function nightHarness(o: { flagsByRepo: Record<string, string[]>; flagMin: number; startAt?: Date; failScoutOf?: string }) {
+  const runsRoot = mkdtempSync(join(tmpdir(), "sundown-night-"));
+  const repoDir = join(runsRoot, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  const clock = { t: (o.startAt ?? new Date(2026, 11, 20, 1, 0, 0)).getTime() };
+  const now = () => new Date(clock.t);
+  const calls: string[] = [];
+  const sleeps: number[] = [];
+  const envFor = (repo: string): RunEnv => ({
+    runsRoot,
+    now,
+    sleep: async (ms: number) => { sleeps.push(ms); },
+    scout: async (s) => {
+      if (o.failScoutOf === repo) throw new Error("killed");
+      calls.push(`scan:${repo}`);
+      const out: QueueEntry[] = [];
+      for (const flag of o.flagsByRepo[repo] ?? []) {
+        if (s.shouldStop?.()) break;
+        out.push({ repo, flag, decision: "queued", evidence: [`f.go:${flag}`], baselineTests: [] });
+      }
+      return out;
+    },
+    makeDeps: () => ({
+      runSurgeon: async (a) => {
+        calls.push(`surgeon:${a.flag}`);
+        clock.t += o.flagMin * 60_000;
+        return { branch: `sundown/${a.flag}`, tirionSessionId: "sess-12345678", filesChanged: ["a.go"], linesRemoved: 3, linesAdded: 1, tirionOk: true };
+      },
+      runCourtLoop: async () => ({ outcome: "ready", attempt: 1, checks: [] }),
+      report: async (c) => ({ flag: c.entry.flag, outcome: c.verdict.outcome, prUrl: null }),
+    }),
+    target: { name: repo, repoDir, baseBranch: "main" },
+  });
+  const events = (runId: string) => {
+    const day = (o.startAt ?? new Date(2026, 11, 20, 1, 0, 0)).toISOString().slice(0, 10);
+    return readFileSync(join(runsRoot, day, `${runId}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { event: string; flag?: string; data?: any });
+  };
+  return { runsRoot, clock, now, calls, sleeps, envFor, events };
+}
+
+test("night: repo 1's flags first, then repo 2 is scanned and worked, one run_summary", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["a1", "a2"], b: ["b1"] }, flagMin: 30 });
+  const counts = await startNight(h.envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-run-1", now: h.now });
+  assert.deepEqual(h.calls, ["scan:a", "surgeon:a1", "surgeon:a2", "scan:b", "surgeon:b1"]);
+  const ev = h.events("night-run-1");
+  assert.equal(ev.filter((e) => e.event === "run_summary").length, 1);
+  assert.equal(ev.at(-1)!.event, "run_summary");
+  assert.equal(ev.filter((e) => e.event === "night_repo_start").length, 2);
+  assert.equal(ev.filter((e) => e.event === "night_repo_done").length, 2);
+  const end = ev.filter((e) => e.event === "night_end");
+  assert.equal(end.length, 1);
+  assert.equal(end[0]!.data.reason, "repos_exhausted");
+  assert.deepEqual(end[0]!.data.reposDone, ["a", "b"]);
+  assert.deepEqual(end[0]!.data.reposNotDone, []);
+  assert.equal(counts.queued, 3);
+  assert.equal(counts.ready, 3);
+  assert.deepEqual(h.sleeps, []);
+});
+
+test("night: the clock passing the end time between flags starts nothing more", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["a1", "a2"], b: ["b1"] }, flagMin: 120 });
+  await startNight(h.envFor, { repos: ["a", "b"], endTime: "03:00", flagEstimateMin: 40, runId: "night-run-2", now: h.now });
+  assert.deepEqual(h.calls, ["scan:a", "surgeon:a1"]);
+  const ev = h.events("night-run-2");
+  const end = ev.find((e) => e.event === "night_end")!;
+  assert.equal(end.data.reason, "end_time");
+  assert.deepEqual(end.data.reposDone, []);
+  assert.deepEqual(end.data.reposNotDone, ["a", "b"]);
+  assert.equal(ev.filter((e) => e.event === "run_summary").length, 1);
+  assert.deepEqual(h.sleeps, []);
+});
+
+test("night: a flag whose estimate would pass the end time is not started", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["a1", "a2", "a3"], b: ["b1"] }, flagMin: 50 });
+  await startNight(h.envFor, { repos: ["a", "b"], endTime: "03:00", flagEstimateMin: 40, runId: "night-run-3", now: h.now });
+  // 01:00 and 01:50 start with room; 02:40 + 40 min passes 03:00.
+  assert.deepEqual(h.calls, ["scan:a", "surgeon:a1", "surgeon:a2"]);
+  const ev = h.events("night-run-3");
+  const refused = ev.filter((e) => e.event === "flag_not_started");
+  assert.equal(refused.length, 1);
+  assert.equal(refused[0]!.data.flag, "a3");
+  assert.equal(refused[0]!.data.reason, "would not finish before the end time");
+  assert.equal(ev.find((e) => e.event === "night_end")!.data.reason, "end_time");
+});
+
+test("night: no repo is scanned when the first flag could not finish before the end time", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["a1"] }, flagMin: 30, startAt: new Date(2026, 11, 20, 2, 30, 0) });
+  await startNight(h.envFor, { repos: ["a"], endTime: "03:00", flagEstimateMin: 40, runId: "night-run-3b", now: h.now });
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.events("night-run-3b").find((e) => e.event === "night_end")!.data.reason, "end_time");
+});
+
+test("night: a list that runs out before the end time ends with repos_exhausted and never sleeps", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["a1"] }, flagMin: 10 });
+  await startNight(h.envFor, { repos: ["a"], endTime: "07:00", flagEstimateMin: 40, runId: "night-run-4", now: h.now });
+  assert.equal(h.events("night-run-4").find((e) => e.event === "night_end")!.data.reason, "repos_exhausted");
+  assert.deepEqual(h.sleeps, []);
+});
+
+test("night: kill and resume keeps the end time and list and does not rescan a finished repo", async () => {
+  const first = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 30, failScoutOf: "b" });
+  await assert.rejects(startNight(first.envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-run-5", now: first.now }), /killed/);
+  assert.deepEqual(first.calls, ["scan:a", "surgeon:a1"]);
+  const metaPath = join(first.runsRoot, "crew", "night-run-5", "meta.json");
+  const before = JSON.parse(readFileSync(metaPath, "utf8")).night;
+  assert.deepEqual(before.repos, ["a", "b"]);
+
+  const second = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 30, startAt: new Date(2026, 11, 20, 2, 0, 0) });
+  const counts = await resumeNight((repo) => ({ ...second.envFor(repo), runsRoot: first.runsRoot }), { runId: "night-run-5", runsRoot: first.runsRoot, now: second.now });
+  assert.deepEqual(second.calls, ["scan:b", "surgeon:b1"]);
+  assert.deepEqual(JSON.parse(readFileSync(metaPath, "utf8")).night, before);
+  assert.equal(counts.queued, 2);
+  assert.equal(counts.ready, 2);
+  const ev = first.events("night-run-5");
+  assert.equal(ev.filter((e) => e.event === "run_summary").length, 1);
+  const end = ev.find((e) => e.event === "night_end")!;
+  assert.equal(end.data.reason, "repos_exhausted");
+  assert.equal(end.data.endAtIso, new Date(before.endAtMs).toISOString());
+  assert.deepEqual(end.data.reposDone, ["a", "b"]);
 });
