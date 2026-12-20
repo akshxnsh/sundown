@@ -43,6 +43,12 @@ const events: LogEvent[] = SPECS.map(([agent, event, flag, data, costUsd], i) =>
   ...(costUsd !== undefined ? { costUsd } : {}),
 }));
 
+test("lesson_written events are counted as lessonsLearned", () => {
+  const mk = (event: string, flag: string): LogEvent => ({ ts: "2026-01-01T00:00:00.000Z", runId: "r1", agent: "court", event, flag });
+  const f = buildFacts([mk("lesson_written", "z"), mk("lesson_written", "z"), mk("flag_held", "z")]);
+  assert.equal(f.flags.find((x) => x.flag === "z")!.lessonsLearned, 2);
+});
+
 test("fixture has 30 lines", () => assert.equal(events.length, 30));
 
 test("buildFacts computes per-flag and night facts from a 30-line log", () => {
@@ -61,6 +67,7 @@ test("buildFacts computes per-flag and night facts from a 30-line log", () => {
   assert.equal(a.tirionCalls, 2);
   assert.ok(a.evidence.some((e) => e.line === 12));
   assert.equal(a.lessonsUsed, 1);
+  assert.equal(a.lessonsLearned, 0);
   assert.equal(a.restoredHolds, 0);
   assert.deepEqual(a.handoffs, []);
   assert.deepEqual(f.sonar, { sendBacksWithKeys: 1, keysFound: ["K1"], keysFixed: ["K1"] });
