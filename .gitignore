@@ -1,4 +1,4 @@
-﻿node_modules/
+node_modules/
 .env
 media/clips/
 *.log.tmp
@@ -7,5 +7,7 @@ dist/
 spike/.run/
 spike/scratch/
 spike/t3-run*.out
-runs/
+# Practice and trial runs stay local. The one official run is copied to runs/official-<date>/ (see docs/runbook-night.md).
+runs/*
+!runs/official-*/
 .gocache-tmp/
