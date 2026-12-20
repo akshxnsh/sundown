@@ -1,0 +1,118 @@
+// Morning Report CLI: run log in, night.json + index.html + slack.txt out, then runs/index.html. No network, nothing is sent.
+import { parseArgs } from "node:util";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { readLogLines } from "../editor/facts.ts";
+import type { Lesson } from "../crew/lessons.ts";
+import { buildNightJson } from "../report/nightJson.ts";
+import type { NightJson } from "../report/nightJson.ts";
+import { renderIndex, renderReport, renderSlack } from "../report/render.ts";
+import { resolveInside, safeSessionId } from "../validate.ts";
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TEMPLATE = fileURLToPath(new URL("../report/report-template.html", import.meta.url));
+
+export interface ReportResult {
+  ok: boolean;
+  files: string[];
+  error?: string;
+}
+
+function nightDate(logPath: string, firstTs?: string): string {
+  const dir = basename(dirname(logPath));
+  if (DATE_RE.test(dir)) return dir;
+  const d = firstTs?.slice(0, 10) ?? "";
+  if (DATE_RE.test(d)) return d;
+  throw new Error("cannot determine the night's date from the log path or its first event");
+}
+
+/** Lessons the run wrote to runs/crew/<runId>/lessons.jsonl; a missing file or torn line is skipped. */
+function readLessons(runsRoot: string, runId: string | undefined): Lesson[] {
+  if (!runId) return [];
+  let file: string;
+  try {
+    file = resolveInside(runsRoot, join(runsRoot, "crew", safeSessionId(runId), "lessons.jsonl"));
+  } catch {
+    return [];
+  }
+  if (!existsSync(file)) return [];
+  const out: Lesson[] = [];
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const r = JSON.parse(line) as Record<string, unknown>;
+      if (typeof r.flag === "string" && typeof r.check === "string" && typeof r.text === "string") out.push({ flag: r.flag, check: r.check, text: r.text });
+    } catch {
+      // torn line
+    }
+  }
+  return out;
+}
+
+function writeRunsIndex(runsRoot: string): string {
+  const nights: { date: string; status: string; ready: number; held: number; href: string }[] = [];
+  for (const d of readdirSync(runsRoot, { withFileTypes: true })) {
+    if (!d.isDirectory()) continue;
+    const f = join(runsRoot, d.name, "night.json");
+    if (!existsSync(f)) continue;
+    try {
+      const n = JSON.parse(readFileSync(f, "utf8")) as NightJson;
+      nights.push({ date: n.date ?? d.name, status: n.status, ready: n.tiles.prsReady, held: n.tiles.held, href: `${d.name}/index.html` });
+    } catch {
+      // an unreadable night.json is left out of the index
+    }
+  }
+  const file = join(runsRoot, "index.html");
+  writeFileSync(file, renderIndex(nights));
+  return file;
+}
+
+export function runReport(a: { log: string; out?: string; reportUrl?: string; cwd?: string }): ReportResult {
+  const cwd = a.cwd ?? process.cwd();
+  const logPath = resolveInside(cwd, a.log);
+  if (!logPath.endsWith(".jsonl") || !existsSync(logPath) || !statSync(logPath).isFile()) {
+    return { ok: false, files: [], error: "--log must be an existing .jsonl file" };
+  }
+  const outDir = resolveInside(cwd, a.out ?? dirname(logPath));
+  const lines = readLogLines(logPath, cwd);
+  const date = nightDate(logPath, lines[0]?.event.ts);
+  const runsRoot = dirname(outDir);
+  const config = join(cwd, "sundown.targets.yml");
+  const night = buildNightJson(lines, {
+    lessons: readLessons(dirname(dirname(logPath)), lines[0]?.event.runId),
+    date,
+    rawLog: relative(outDir, logPath).split("\\").join("/"),
+    ...(existsSync(config) ? { configPath: "sundown.targets.yml" } : {}),
+  });
+
+  mkdirSync(outDir, { recursive: true });
+  const files = [join(outDir, "night.json"), join(outDir, "index.html"), join(outDir, "slack.txt")];
+  writeFileSync(files[0]!, JSON.stringify(night, null, 2) + "\n");
+  writeFileSync(files[1]!, renderReport(night, readFileSync(TEMPLATE, "utf8")));
+  writeFileSync(files[2]!, renderSlack(night, a.reportUrl ?? "index.html"));
+  files.push(writeRunsIndex(runsRoot));
+  return { ok: true, files };
+}
+
+function main(): number {
+  const { values } = parseArgs({
+    args: process.argv.slice(2),
+    options: { log: { type: "string" }, out: { type: "string" }, "report-url": { type: "string" } },
+    allowPositionals: false,
+    strict: true,
+  });
+  if (!values.log) throw new Error("missing required --log");
+  const r = runReport({ log: values.log, ...(values.out ? { out: values.out } : {}), ...(values["report-url"] ? { reportUrl: values["report-url"] } : {}) });
+  console.log(JSON.stringify(r.ok ? { ok: true, files: r.files } : { ok: false, files: [], error: r.error }));
+  return r.ok ? 0 : 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    process.exit(main());
+  } catch (e) {
+    console.log(JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+    process.exit(1);
+  }
+}

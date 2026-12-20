@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sundown · Nightly Report {{date}}</title>
+<style>
+:root { --fg:#1f2328; --muted:#59636e; --line:#d1d9e0; --bg:#f6f8fa; --card:#fff; --accent:#0969da; --ok:#1a7f37; --warn:#bf8700; --bad:#cf222e; --grey:#afb8c1; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+main { max-width:1040px; margin:0 auto; padding:20px 16px 40px; }
+h1 { font-size:22px; margin:0 0 4px; }
+h2 { font-size:16px; margin:28px 0 10px; padding-bottom:6px; border-bottom:1px solid var(--line); }
+a { color:var(--accent); text-decoration:none; }
+a:hover { text-decoration:underline; }
+.meta { color:var(--muted); display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; }
+.badge { display:inline-block; padding:1px 10px; border-radius:12px; font-size:12px; font-weight:600; border:1px solid var(--line); background:var(--card); }
+.badge.completed { color:var(--ok); border-color:var(--ok); }
+.badge.completed_with_issues { color:var(--warn); border-color:var(--warn); }
+.badge.stopped { color:var(--bad); border-color:var(--bad); }
+.tag { display:inline-block; padding:0 8px; border-radius:10px; font-size:12px; background:#ddf4ff; color:var(--accent); margin-right:4px; }
+.tiles { display:grid; grid-template-columns:repeat(5,1fr); gap:10px; margin-top:16px; }
+.tile { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:10px 12px; }
+.tile .n { font-size:22px; font-weight:600; color:var(--accent); }
+.tile .l { color:var(--muted); font-size:12px; }
+.tile .s { color:var(--muted); font-size:11px; }
+details.skip { margin-bottom:6px; }
+details.skip summary { cursor:pointer; }
+ul.plain { margin:0; padding-left:20px; }
+.scroll { overflow-x:auto; }
+table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); }
+th, td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { background:var(--bg); font-size:12px; color:var(--muted); font-weight:600; white-space:nowrap; }
+.bar { display:flex; height:22px; border:1px solid var(--line); border-radius:4px; overflow:hidden; background:var(--card); }
+.seg { display:block; height:100%; min-width:2px; border-right:1px solid #fff; }
+.seg-ready { background:var(--ok); }
+.seg-held { background:var(--warn); }
+.seg-failed { background:var(--bad); }
+.seg-wait { background:var(--grey); }
+.seg-gap { background:repeating-linear-gradient(45deg,#fff,#fff 4px,var(--bad) 4px,var(--bad) 6px); }
+.seg-switch { background:var(--accent); min-width:4px; }
+.legend { display:flex; flex-wrap:wrap; gap:4px 14px; margin-top:6px; color:var(--muted); font-size:12px; }
+.sw { display:inline-block; width:10px; height:10px; margin-right:4px; vertical-align:middle; }
+.card { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--warn); border-radius:6px; padding:10px 14px; margin-bottom:10px; }
+.card.failed { border-left-color:var(--bad); }
+.card:target { outline:2px solid var(--accent); }
+.card h3 { margin:0 0 6px; font-size:14px; }
+.card dl { margin:0; display:grid; grid-template-columns:110px 1fr; gap:4px 12px; }
+.card dt { color:var(--muted); }
+.card dd { margin:0; overflow-wrap:anywhere; }
+.none { color:var(--muted); }
+footer { margin-top:32px; padding-top:12px; border-top:1px solid var(--line); color:var(--muted); }
+footer ul { list-style:none; margin:0; padding:0; display:flex; flex-wrap:wrap; gap:4px 18px; }
+@media (max-width:720px) {
+  .tiles { grid-template-columns:repeat(2,1fr); }
+  .card dl { grid-template-columns:1fr; }
+}
+@media print {
+  body { background:#fff; }
+  main { max-width:none; padding:0; }
+  .card, .tile, table { break-inside:avoid; }
+  a { color:inherit; }
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Sundown · Nightly Report</h1>
+  <div class="meta">
+    <span>{{date}}</span>
+    <span class="badge {{status}}">{{statusLabel}}</span>
+    <span><!--each repos--><span class="tag">{{item}}</span><!--/each--><!--empty repos-->Repos not recorded<!--/empty--></span>
+  </div>
+</header>
+
+<section class="tiles">
+  <div class="tile"><div class="n">{{tilesText.duration}}</div><div class="l">Duration</div></div>
+  <div class="tile"><div class="n">{{tiles.flagsProcessed}}</div><div class="l">Flags processed</div><div class="s">{{tilesText.skipped}}</div></div>
+  <div class="tile"><div class="n">{{tiles.prsReady}}</div><div class="l">PRs ready</div></div>
+  <div class="tile"><div class="n">{{tiles.held}}</div><div class="l">Held or failed</div></div>
+  <div class="tile"><div class="n">{{tiles.interruptionsRecovered}}</div><div class="l">Interruptions recovered</div></div>
+</section>
+
+<h2>Recommended actions</h2>
+<ul class="plain">
+<!--each actions--><li>{{item}}</li><!--/each-->
+</ul>
+<!--empty actions--><p class="none">No actions recommended</p><!--/empty-->
+
+<h2>Run timeline</h2>
+<div class="bar">
+<!--each segments--><span class="seg {{item.cls}}" style="width:{{item.widthPct}}%" title="{{item.title}}"></span><!--/each-->
+</div>
+<!--empty segments--><p class="none">No timeline events recorded</p><!--/empty-->
+<div class="legend">
+  <span><i class="sw seg-ready"></i>Ready</span>
+  <span><i class="sw seg-held"></i>Held</span>
+  <span><i class="sw seg-failed"></i>Failed</span>
+  <span><i class="sw seg-gap"></i>Interrupted → resumed</span>
+  <span><i class="sw seg-wait"></i>Rate-limit wait</span>
+  <span><i class="sw seg-switch"></i>Repo switch</span>
+</div>
+
+<h2>Ready for review</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>Repo</th><th>Flag</th><th>PR</th><th>Lines removed</th><th>Files</th><th>Tests</th><th>Court</th><th>Quality gate</th></tr></thead>
+<tbody>
+<!--each ready--><tr><td>{{item.repo}}</td><td>{{item.flag}}</td><td><!--each item.pr.links--><a href="{{item.url}}">{{item.label}}</a><!--/each--><!--each item.pr.plain--><span>{{item.text}}</span><!--/each--><!--empty item.pr.any-->—<!--/empty--></td><td>{{item.linesRemoved}}</td><td>{{item.filesChanged}}</td><td>{{item.tests}}</td><td>{{item.court}}</td><td>{{item.qualityGate}}</td></tr><!--/each-->
+</tbody>
+</table>
+</div>
+<!--empty ready--><p class="none">No PRs ready tonight</p><!--/empty-->
+
+<h2>Held and failed</h2>
+<!--each held--><article class="card {{item.outcome}}" id="{{item.anchor}}">
+  <h3>{{item.flag}} <span class="tag">{{item.outcome}}</span> <span class="none">{{item.repo}}</span></h3>
+  <dl>
+    <dt>Reason</dt><dd>{{item.reason}}</dd>
+    <dt>Evidence</dt><dd><!--each item.evidence--><div>{{item}}</div><!--/each--><!--empty item.evidence-->None logged<!--/empty--></dd>
+    <dt>Tried</dt><dd><!--each item.tried--><div>{{item}}</div><!--/each--><!--empty item.tried-->No attempts logged<!--/empty--></dd>
+    <dt>Open question</dt><dd>{{item.openQuestion}}</dd>
+  </dl>
+</article><!--/each-->
+<!--empty held--><p class="none">No held flags tonight</p><!--/empty-->
+
+<h2>Quality</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>Repo</th><th>Sonar found</th><th>Sonar fixed</th><th>Tests</th><th>Gate</th></tr></thead>
+<tbody>
+<!--each quality.perRepo--><tr><td>{{item.repo}}</td><td>{{item.sonarFound}}</td><td>{{item.sonarFixed}}</td><td>{{item.tests}}</td><td>{{item.gate}}</td></tr><!--/each-->
+</tbody>
+</table>
+</div>
+<!--empty quality.perRepo--><p class="none">No quality data recorded</p><!--/empty-->
+
+<h2>Skipped by Scout</h2>
+<!--each skippedGroups--><details class="skip"><summary>{{item.reason}} ({{item.count}})</summary><!--each item.flags--><div>{{item}}</div><!--/each--></details><!--/each-->
+<!--empty skippedGroups--><p class="none">No flags skipped by Scout</p><!--/empty-->
+
+<h2>Knowledge captured</h2>
+<ul class="plain">
+<!--each knowledge--><li><span class="tag">{{item.tag}}</span>{{item.text}}</li><!--/each-->
+</ul>
+<!--empty knowledge--><p class="none">No lessons captured</p><!--/empty-->
+
+<h2>Backlog and metrics</h2>
+<div class="scroll">
+<table>
+<tbody>
+<tr><th>Queued</th><td>{{backlog.queued}}</td><th>Cost (USD)</th><td>{{metricsText.cost}}</td></tr>
+<tr><th>Remaining in queue</th><td><!--each backlog.remaining--><div>{{item}}</div><!--/each--><!--empty backlog.remaining-->None<!--/empty--></td><th>Tirion calls</th><td>{{metrics.tirionCalls}}</td></tr>
+<tr><th>Send-backs</th><td>{{metrics.sendBacks}}</td><th>Rate-limit pauses</th><td>{{metrics.limitPauses}}</td></tr>
+<tr><th>Rate-limit wait</th><td>{{metricsText.wait}}</td><th></th><td></td></tr>
+</tbody>
+</table>
+</div>
+
+<footer>
+<ul>
+<!--each footer--><li>{{item.label}}: <!--each item.links--><a href="{{item.url}}">{{item.url}}</a><!--/each--><!--each item.plain--><span>{{item.text}}</span><!--/each--><!--empty item.any-->not recorded<!--/empty--></li><!--/each-->
+</ul>
+</footer>
+</main>
+</body>
+</html>
