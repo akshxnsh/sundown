@@ -1,7 +1,7 @@
 // Preflight: verify sonar token, docker, local clone and tirion sign-in before a run. No model calls; the token is never printed.
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { DOCKER_BIN, GIT_BIN } from "../tools/bins.ts";
@@ -17,8 +17,12 @@ export interface PreflightDeps {
   fetch: FetchLike;
   env: Record<string, string | undefined>;
   /** Target config by name; undefined when unknown. */
-  target(name: string): Pick<TargetConfig, "repo" | "localDir" | "container" | "baseBranch"> | undefined;
+  target(name: string): Pick<TargetConfig, "repo" | "localDir" | "container" | "baseBranch" | "network"> | undefined;
   exists(path: string): boolean;
+  /** Free bytes on the drive holding path; defaults to statfsSync (bavail * bsize). */
+  freeBytes?(path: string): number;
+  /** Directory that must be writable; defaults to ./runs. */
+  runsDir?: string;
 }
 export interface CheckResult { name: string; ok: boolean; detail: string }
 
@@ -88,6 +92,39 @@ async function checkTirion(d: PreflightDeps): Promise<{ ok: boolean; detail: str
   return signedIn ? ok("signed in") : bad;
 }
 
+async function checkGh(d: PreflightDeps): Promise<{ ok: boolean; detail: string }> {
+  const r = await tryExec(d, "gh", ["auth", "status"]);
+  return r && r.code === 0 ? ok("signed in") : fail("run: gh auth login");
+}
+
+async function checkNetwork(d: PreflightDeps, network: string): Promise<{ ok: boolean; detail: string }> {
+  const name = network.slice("container:".length);
+  const r = await tryExec(d, DOCKER_BIN, ["inspect", "-f", "{{.State.Running}}", name]);
+  return r && r.code === 0 && r.stdout.trim() === "true" ? ok(`container ${name} running`) : fail(`start it: docker start ${name}`);
+}
+
+export const MIN_FREE_BYTES = 20 * 1024 ** 3;
+const defaultFreeBytes = (p: string): number => { const s = statfsSync(resolve(p)); return Number(s.bavail) * Number(s.bsize); };
+
+function checkDisk(d: PreflightDeps, dir: string): { ok: boolean; detail: string } {
+  const free = (d.freeBytes ?? defaultFreeBytes)(dir);
+  const gib = `${(free / 1024 ** 3).toFixed(1)} GiB free`;
+  return free >= MIN_FREE_BYTES ? ok(gib) : fail(`${gib} on ${dir}, need 20 GiB`);
+}
+
+function checkRuns(d: PreflightDeps): { ok: boolean; detail: string } {
+  const dir = d.runsDir ?? resolve("runs");
+  const file = join(dir, `.preflight-${process.pid}-${Date.now()}.tmp`);
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, "ok");
+    unlinkSync(file);
+    return ok(`${dir} writable`);
+  } catch (e) {
+    return fail(e instanceof Error ? e.message : "runs/ not writable");
+  }
+}
+
 async function withTimeout(name: string, ms: number, run: () => Promise<{ ok: boolean; detail: string }>): Promise<CheckResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<typeof TIMEOUT>((r) => { timer = setTimeout(() => r(TIMEOUT), ms); });
@@ -111,6 +148,10 @@ export async function runPreflight(deps: PreflightDeps, opts: { target: string; 
     withTimeout("docker", each, () => checkDocker(deps, t.container)),
     withTimeout("clone", each, () => checkClone(deps, t)),
     withTimeout("tirion", each, () => checkTirion(deps)),
+    withTimeout("gh", each, () => checkGh(deps)),
+    ...(t.network?.startsWith("container:") ? [withTimeout("network", each, () => checkNetwork(deps, t.network!))] : []),
+    withTimeout("disk", each, async () => checkDisk(deps, t.localDir)),
+    withTimeout("runs", each, async () => checkRuns(deps)),
   ]);
   const token = deps.env.SONAR_TOKEN;
   return token ? results.map((r) => ({ ...r, detail: r.detail.split(token).join("***") })) : results;
@@ -130,6 +171,10 @@ export async function runNightPreflight(deps: PreflightDeps, opts: { repos: stri
     ...ts.map(({ name, t }) => withTimeout(`docker[${name}]`, each, () => checkDocker(deps, t.container))),
     ...ts.map(({ name, t }) => withTimeout(`clone[${name}]`, each, () => checkClone(deps, t))),
     withTimeout("tirion", each, () => checkTirion(deps)),
+    withTimeout("gh", each, () => checkGh(deps)),
+    ...ts.filter(({ t }) => t.network?.startsWith("container:")).map(({ name, t }) => withTimeout(`network[${name}]`, each, () => checkNetwork(deps, t.network!))),
+    ...ts.map(({ name, t }) => withTimeout(`disk[${name}]`, each, async () => checkDisk(deps, t.localDir))),
+    withTimeout("runs", each, async () => checkRuns(deps)),
   ]);
   const token = deps.env.SONAR_TOKEN;
   return token ? results.map((r) => ({ ...r, detail: r.detail.split(token).join("***") })) : results;
