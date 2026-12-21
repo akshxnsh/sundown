@@ -156,6 +156,40 @@ test("csv ageSource gives ageDays; missing csv is skipped quietly", () => {
   assert.equal(missing[0]!.ageDays, undefined);
 });
 
+test("git ageSource uses injected gitAges; none found leaves ageDays undefined", () => {
+  const now = new Date("2026-01-11T00:00:00Z");
+  const read = files({ "pkg/registry.go": REGISTRY });
+  let seen: { names: string[]; specs: string[] } | undefined;
+  const gitAges = (_d: string, names: Iterable<string>, specs: string[]) => {
+    seen = { names: [...names], specs };
+    return new Map([["alpha", new Date("2026-01-01T00:00:00Z")]]);
+  };
+  const got = discoverFlags({ repoDir, target: target('Expression: "true"', ["pkg/registry.go"], "git log"), readFile: read, now, gitAges });
+  assert.equal(got[0]!.ageDays, 10);
+  assert.equal(got[1]!.ageDays, undefined);
+  assert.deepEqual(seen, { names: ["alpha", "beta"], specs: ["pkg/registry.go"] });
+
+  const none = discoverFlags({ repoDir, target: target('Expression: "true"', ["pkg/registry.go"], "git"), readFile: read, now, gitAges: () => new Map() });
+  assert.equal(none[0]!.ageDays, undefined);
+
+  discoverFlags({ repoDir, target: target('Expression: "true"', ["pkg/registry.go"], "git:other/x.go"), readFile: read, now, gitAges });
+  assert.deepEqual(seen!.specs, ["other/x.go"]);
+});
+
+test("csv ageSource is preferred: gitAges is not called", () => {
+  const csv = "name,first_commit_date\nalpha,2026-01-01\n";
+  const got = discoverFlags({
+    repoDir,
+    target: target('Expression: "true"', ["pkg/registry.go"], "ages.csv"),
+    readFile: files({ "pkg/registry.go": REGISTRY, "ages.csv": csv }),
+    now: new Date("2026-01-11T00:00:00Z"),
+    gitAges: () => {
+      throw new Error("git must not be called");
+    },
+  });
+  assert.equal(got[0]!.ageDays, 10);
+});
+
 test("unknown style throws", () => {
   assert.throws(
     () => discoverFlags({ repoDir, target: target("magic", ["a.go"]), readFile: () => "" }),

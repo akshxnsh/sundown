@@ -4,6 +4,7 @@ import { join, relative } from "node:path";
 import type { TargetConfig } from "../targets/config.ts";
 import { matchesGlob } from "../targets/glob.ts";
 import { resolveInside } from "../validate.ts";
+import { gitFirstSeen } from "./gitAge.ts";
 
 export interface Candidate {
   name: string;
@@ -153,21 +154,38 @@ function readAges(path: string, read: (p: string) => string): Map<string, Date> 
   return ages;
 }
 
-export function discoverFlags(o: { repoDir: string; target: TargetConfig; readFile?: (p: string) => string; now?: Date }): Candidate[] {
+const GIT_AGE_RE = /^git(\s+log)?(:.+)?$/i;
+
+export function discoverFlags(o: {
+  repoDir: string;
+  target: TargetConfig;
+  readFile?: (p: string) => string;
+  now?: Date;
+  gitAges?: typeof gitFirstSeen;
+}): Candidate[] {
   const read = o.readFile ?? ((p: string) => readFileSync(p, "utf8"));
   const detect = pickDetector(o.target.flagDiscovery.onByDefault);
   const now = o.now ?? new Date();
   const src = o.target.flagDiscovery.ageSource.trim();
-  const ages = src.toLowerCase().endsWith(".csv") ? readAges(resolveInside(o.repoDir, src), read) : new Map<string, Date>();
+  const isCsv = src.toLowerCase().endsWith(".csv");
+  const gitMatch = isCsv ? null : GIT_AGE_RE.exec(src);
+  let ages = isCsv ? readAges(resolveInside(o.repoDir, src), read) : new Map<string, Date>();
 
   const out: Candidate[] = [];
   for (const file of expandGlobs(o.repoDir, o.target.flagDiscovery.globs)) {
     const text = read(resolveInside(o.repoDir, file));
     for (const c of detect(text, file)) {
-      const first = ages.get(c.name);
-      if (first) c.ageDays = Math.max(0, Math.floor((now.getTime() - first.getTime()) / DAY_MS));
       out.push(c);
     }
+  }
+  if (gitMatch) {
+    const spec = gitMatch[2]?.slice(1).trim();
+    const pathspecs = spec ? [spec] : o.target.flagDiscovery.globs;
+    ages = (o.gitAges ?? gitFirstSeen)(o.repoDir, out.map((c) => c.name), pathspecs);
+  }
+  for (const c of out) {
+    const first = ages.get(c.name);
+    if (first) c.ageDays = Math.max(0, Math.floor((now.getTime() - first.getTime()) / DAY_MS));
   }
   return out;
 }
