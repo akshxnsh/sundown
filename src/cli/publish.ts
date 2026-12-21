@@ -2,7 +2,7 @@
 import { execFile } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import type { NightJson } from "../report/nightJson.ts";
@@ -18,8 +18,10 @@ const SLACK_PREFIX = "https://hooks.slack.com/";
 const AUTHOR_NAME = "Sundown";
 const AUTHOR_EMAIL = "noreply@users.noreply.github.com";
 const PROTECTED_BRANCHES = ["main", "master"];
-const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
-const MAX_BRANCH_LEN = 100;
+/** The only pages branches this tool can publish to. */
+const PAGES_BRANCHES = ["gh-pages"] as const;
+const TMP_BRANCH_PREFIX = "sundown-pages-tmp-";
+let tmpBranchCounter = 0;
 /** The only option-like arguments the code itself ever passes to git. */
 const ALLOWED_GIT_FLAGS: ReadonlySet<string> = new Set(["--", "-c", "-A", "-r", "-f", "-m", "-D", "--detach", "--orphan", "--hard", "--quiet", "--ignore-unmatch", "--porcelain", "--heads", "--short", "--no-gpg-sign", "--force"]);
 const MAX_PUSH_RETRIES = 3;
@@ -35,30 +37,22 @@ export class PublishError extends Error {
   }
 }
 
-/** A branch name that passed the allow-list in parseBranch. */
-export type Branch = string & { readonly __brand: "Branch" };
-/** A YYYY-MM-DD date that passed the allow-list in parseDate. */
+/** One of the fixed constants in PAGES_BRANCHES. */
+export type Branch = (typeof PAGES_BRANCHES)[number];
+/** A YYYY-MM-DD date rebuilt from parsed numbers. */
 export type IsoDate = string & { readonly __brand: "IsoDate" };
 
-export function parseBranch(raw: string): Branch {
-  const bad =
-    raw.length === 0 ||
-    raw.length > MAX_BRANCH_LEN ||
-    !BRANCH_RE.test(raw) ||
-    raw.includes("..") ||
-    raw.includes("//") ||
-    raw.includes("/.") ||
-    raw.endsWith("/") ||
-    raw.endsWith(".") ||
-    raw.endsWith(".lock") ||
-    raw.includes(".lock/");
-  if (bad) throw new PublishError(2, "--pages-branch is not a valid branch name");
-  return raw as Branch;
+export function parseBranch(requested: string): Branch {
+  const found = PAGES_BRANCHES.find((b) => b === requested);
+  if (found === undefined) throw new PublishError(2, "unsupported pages branch");
+  return found;
 }
 
 export function parseDate(raw: string): IsoDate {
   if (!DATE_RE.test(raw)) throw new PublishError(2, "the night's date must be YYYY-MM-DD");
-  return raw as IsoDate;
+  const [y, m, d] = raw.split("-").map(Number);
+  const two = (n: number | undefined): string => String(n).padStart(2, "0");
+  return `${String(y).padStart(4, "0")}-${two(m)}-${two(d)}` as IsoDate;
 }
 
 export interface GitResult {
@@ -158,15 +152,10 @@ export function parsePublishArgs(argv: string[]): Args {
 
 // ---------- git ----------
 
-/** Absolute git executable: GIT_EXE, else the first existing well-known location. Never looked up through PATH. */
-export function resolveGitExe(env: Record<string, string | undefined>, exists: (p: string) => boolean = existsSync): string {
-  const fromEnv = env.GIT_EXE;
-  if (fromEnv !== undefined && fromEnv !== "") {
-    if (!isAbsolute(fromEnv) || !exists(fromEnv)) throw new PublishError(1, "GIT_EXE must be the absolute path of an existing git executable");
-    return fromEnv;
-  }
+/** Absolute git executable: the first existing well-known location (a constant). Never looked up through PATH. */
+export function resolveGitExe(exists: (p: string) => boolean = existsSync): string {
   const found = GIT_CANDIDATES.find((p) => exists(p));
-  if (found === undefined) throw new PublishError(1, "git executable not found: set GIT_EXE to its absolute path");
+  if (found === undefined) throw new PublishError(1, "git executable not found in a well-known location");
   return found;
 }
 
@@ -325,7 +314,8 @@ async function addWorktree(deps: Deps, tree: string, branch: Branch, exists: boo
     await must(deps, gitArgs.worktreeAdd(tree, remoteRef(branch)), deps.cwd);
     return undefined;
   }
-  const tmpBranch = `sundown-pages-tmp-${deps.now()}`;
+  tmpBranchCounter += 1;
+  const tmpBranch = `${TMP_BRANCH_PREFIX}${tmpBranchCounter}`;
   await must(deps, gitArgs.worktreeAdd(tree, "HEAD"), deps.cwd);
   await must(deps, gitArgs.orphan(tmpBranch), tree);
   await must(deps, gitArgs.removeAll(), tree);
@@ -478,7 +468,7 @@ async function main(): Promise<number> {
     let runner: GitRunner | undefined;
     // git is resolved on first use, after the arguments have been validated.
     const git: GitRunner = (args, cwd) => {
-      runner ??= execGit(resolveGitExe(process.env));
+      runner ??= execGit(resolveGitExe());
       return runner(args, cwd);
     };
     return await runPublish(process.argv.slice(2), {

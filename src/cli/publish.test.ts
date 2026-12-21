@@ -152,11 +152,25 @@ test("execGit refuses option-like arguments outside the literal allow-list", () 
 });
 
 test("git is resolved by absolute path, never by bare name", () => {
-  assert.equal(resolveGitExe({ GIT_EXE: "/opt/g/git" }, () => true), "/opt/g/git");
-  assert.equal(resolveGitExe({}, (p) => p === "/usr/bin/git"), "/usr/bin/git");
-  assert.throws(() => resolveGitExe({}, () => false), /GIT_EXE/);
-  assert.throws(() => resolveGitExe({ GIT_EXE: "git" }, () => true), /absolute/);
+  assert.equal(resolveGitExe((p) => p === "/usr/bin/git"), "/usr/bin/git");
+  assert.throws(() => resolveGitExe(() => false), /not found/);
+  const saved = process.env.GIT_EXE;
+  process.env.GIT_EXE = "/opt/g/git";
+  try {
+    assert.equal(resolveGitExe((p) => p === "/opt/g/git" || p === "/usr/bin/git"), "/usr/bin/git");
+  } finally {
+    if (saved === undefined) delete process.env.GIT_EXE;
+    else process.env.GIT_EXE = saved;
+  }
 });
+
+test("a pages branch other than gh-pages exits 2 before any git call", withHarness({}, async (h) => {
+  for (const b of ["gh-pages2", "docs", "feature/x"]) {
+    assert.equal(await runPublish([...base, "--pages-branch", b], h.deps), 2, b);
+  }
+  assert.equal(h.gitCalls.length, 0);
+  assert.match(h.out[0]!, /unsupported pages branch/);
+}));
 
 test("bad arguments exit 2 and the default branch is refused", withHarness({}, async (h) => {
   assert.equal(await runPublish(["--wat"], h.deps), 2);
