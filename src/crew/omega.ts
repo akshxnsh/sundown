@@ -133,6 +133,19 @@ function roleOfStep(name: string): string | undefined {
   return undefined;
 }
 
+/**
+ * Who a step event is about. Scout's scan run keeps the target repo in its flag slot, so its examine-NNN
+ * step events name the repo in data and carry no flag (a repo is not a flag).
+ */
+function stepSubject(rec: { flag: string }, stepName: string): { flag?: string; repo?: string } {
+  return stepName.startsWith("examine-") ? { repo: rec.flag } : { flag: rec.flag };
+}
+
+function stepEvent(event: string, rec: { flag: string }, stepName: string, extra: Record<string, Json> = {}): { agent: "system"; event: string; flag?: string; data: Record<string, Json> } {
+  const { flag, repo } = stepSubject(rec, stepName);
+  return { agent: "system", event, ...(flag !== undefined ? { flag } : {}), data: { step: stepName, ...(repo !== undefined ? { repo } : {}), ...extra } };
+}
+
 /** Optional Omega run store, trace file and handoff labels for a run (all off unless given). */
 export interface OmegaRunExtras {
   runStorePath?: string;
@@ -239,7 +252,8 @@ export async function runWorker(opts: {
     const next = steps.find((s) => !doneNames.has(s.name));
     if (skipped.length > 0 && next) {
       const loopPass = checkpointLoopPass(checkpoint);
-      log.write({ agent: "system", event: "resume", flag: rec.flag, data: { skipped, resumedAt: next.name, ...(loopPass !== undefined ? { loopPass } : {}) } });
+      const { flag, repo } = stepSubject(rec, next.name);
+      log.write({ agent: "system", event: "resume", ...(flag !== undefined ? { flag } : {}), data: { ...(repo !== undefined ? { repo } : {}), skipped, resumedAt: next.name, ...(loopPass !== undefined ? { loopPass } : {}) } });
     }
 
     const results: Record<string, Json> = {};
@@ -256,18 +270,18 @@ export async function runWorker(opts: {
         inputSchema: {},
         execute: async () => {
           if (signal?.aborted) throw new Error("aborted");
-          log.write({ agent: "system", event: "step_start", flag: rec.flag, data: { step: step.name } });
+          log.write(stepEvent("step_start", rec, step.name));
           try {
             const role = roleOfStep(step.name);
             const ctx = { ...currentOmegaContext(), flag: rec.flag, nodeId: step.name, ...(role !== undefined ? { role } : {}), ...(workflowRunId !== undefined ? { workflowRunId } : {}) };
             const result = await omegaContext.run(ctx, () => step.run({ runId: rec.runId, flag: rec.flag, target: rec.target, results }));
             const json = JSON.parse(JSON.stringify(result ?? null)) as Json;
             results[step.name] = json;
-            log.write({ agent: "system", event: "step_done", flag: rec.flag, data: { step: step.name } });
+            log.write(stepEvent("step_done", rec, step.name));
             return json;
           } catch (e) {
             stepError = e instanceof Error ? e.message : String(e);
-            log.write({ agent: "system", event: "step_failed", flag: rec.flag, data: { step: step.name, error: stepError } });
+            log.write(stepEvent("step_failed", rec, step.name, { error: stepError }));
             throw e;
           }
         },

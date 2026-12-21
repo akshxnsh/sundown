@@ -29,7 +29,7 @@ const ev = (min, flag, agent, event, data, costUsd) => ({
 
 const events = [
   ev(0, "demo-flag", "scout", "queue_entry", { decision: "queued" }),
-  ev(5, "demo-flag", "surgeon", "step_done", {
+  ev(5, "demo-flag", "surgeon", "step_result", {
     tirionSessionId: "demo-session",
     filesChanged: ["src/demo.ts"],
     linesRemoved: 10,

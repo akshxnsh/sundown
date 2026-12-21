@@ -177,7 +177,8 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
         case "step_failed":
           failedLine = l.line;
           break;
-        case "step_done":
+        case "step_result":
+        case "step_done": // older logs
           if (typeof d.tirionSessionId === "string") sessions.add(d.tirionSessionId);
           if (typeof d.linesRemoved === "number") {
             linesRemoved = d.linesRemoved;

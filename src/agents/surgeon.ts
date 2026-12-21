@@ -122,7 +122,7 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
   const sessionFile = resolveInside(sessionDir, opts.sessionFile ?? join(sessionDir, `${flag}.session.json`));
   const base = { agent: "surgeon" as const, flag };
 
-  log.write({ ...base, event: "step_start", data: { branch, baseBranch } });
+  log.write({ ...base, event: "work_start", data: { branch, baseBranch } });
 
   // 1. Branch: create from base or reuse.
   if (gitOk(repoDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])) {
@@ -224,6 +224,6 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
 
   const out: SurgeryResult = { branch, tirionSessionId, filesChanged: names, linesRemoved, linesAdded, tirionOk: result.ok };
   // Log only explicitly chosen fields.
-  log.write({ ...base, event: "step_done", data: { ...out } });
+  log.write({ ...base, event: "step_result", data: { ...out } });
   return out;
 }

@@ -173,7 +173,7 @@ function failedChecksOf(d: Data): string[] | null {
 const lastOf = (ls: LogLine[], name: string): LogLine | undefined => [...ls].reverse().find((l) => l.event.event === name);
 
 function statsOf(ls: LogLine[]): { linesRemoved: number | null; filesChanged: number | null } {
-  const done = ls.filter((l) => l.event.event === "step_done" && typeof dataOf(l).linesRemoved === "number");
+  const done = ls.filter((l) => (l.event.event === "step_result" || l.event.event === "step_done") && typeof dataOf(l).linesRemoved === "number");
   const last = done[done.length - 1];
   if (!last) return { linesRemoved: null, filesChanged: null };
   const d = dataOf(last);

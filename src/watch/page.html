@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sundown live view</title>
 <style>
-:root { --bg:#f7f7f5; --fg:#1d1d1b; --mut:#6b6b66; --card:#fff; --line:#dddcd6; --acc:#2b6cb0; --ok:#2f855a; --err:#c53030; }
+:root { --bg:#f7f7f5; --fg:#1d1d1b; --mut:#6b6b66; --card:#fff; --line:#dddcd6; --acc:#2b6cb0; --ok:#2f855a; --err:#c53030; --warn:#c05621; }
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#16171a; --fg:#e8e8e4; --mut:#9a9a94; --card:#1f2024; --line:#33353b; --acc:#63a4e8; --ok:#48bb78; --err:#fc8181; }
+  :root { --bg:#16171a; --fg:#e8e8e4; --mut:#9a9a94; --card:#1f2024; --line:#33353b; --acc:#63a4e8; --ok:#48bb78; --err:#fc8181; --warn:#f6ad55; }
 }
 * { box-sizing: border-box; }
 body { margin:0; padding:20px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
@@ -20,11 +20,20 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(-
 .dot.live { background:var(--ok); }
 .bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin:8px 0; }
 .bar > div { height:100%; background:var(--acc); width:0; }
-.graph { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-.node { padding:6px 10px; border:2px solid var(--line); border-radius:6px; }
+.graph { display:grid; grid-template-columns:repeat(11, auto); justify-content:start; align-items:center; gap:6px 6px; overflow-x:auto; overflow-y:hidden; padding:2px 0 8px; }
+.node { padding:6px 10px; border:2px solid var(--line); border-radius:6px; white-space:nowrap; text-align:center; }
 .node.done { background:var(--acc); border-color:var(--acc); color:#fff; }
 .node.run { border-color:var(--acc); }
-.arrow { color:var(--mut); }
+.arrow { color:var(--mut); text-align:center; }
+.back { grid-row:2; grid-column:3 / 10; height:26px; margin:0 28px; border:2px dashed var(--line); border-top:none; border-radius:0 0 8px 8px; position:relative; color:var(--mut); font-size:12px; text-align:center; line-height:30px; }
+.back::before { content:"▲"; position:absolute; left:-8px; top:-12px; font-size:12px; line-height:1; color:var(--line); }
+.back.lit { border-color:var(--warn); border-style:solid; color:var(--warn); }
+.back.lit::before { color:var(--warn); }
+.back.live { animation:pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity:.45; } }
+.ok { color:var(--ok); }
+.chips { display:flex; flex-wrap:wrap; gap:6px 14px; margin-top:6px; font-size:13px; }
+code { font:12px ui-monospace, Consolas, monospace; }
 pre { margin:0; font:12px/1.4 ui-monospace, Consolas, monospace; white-space:pre-wrap; word-break:break-word; max-height:260px; overflow:auto; }
 table { width:100%; border-collapse:collapse; }
 th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); }
@@ -34,21 +43,32 @@ a { color:var(--acc); }
 ul { list-style:none; margin:0; padding:0; max-height:340px; overflow:auto; }
 li { padding:2px 0; }
 .hidden { display:none; }
+.banner { padding:12px 16px; border-radius:8px; border:1px solid var(--line); background:var(--card); font-weight:600; }
+.banner.idle { font-size:18px; }
+.banner.warn { border-color:var(--warn); color:var(--warn); }
+.banner.note { font-weight:400; color:var(--acc); }
+.dot.amber { background:var(--warn); }
+main.stale > section { opacity:.55; filter:grayscale(1); }
+main.stale .dot.live { background:var(--mut); }
+button { font:inherit; margin-left:auto; cursor:pointer; }
 </style>
 </head>
 <body>
-<main>
+<main id="main">
+  <div id="banners" style="display:grid;gap:14px"></div>
   <section id="head">
-    <h1><span id="dot" class="dot"></span><span id="runId">Sundown</span></h1>
+    <h1><span id="dot" class="dot"></span><span id="runId">Sundown</span><button id="reset" class="hidden" type="button">Reset view</button></h1>
+    <div class="mut hidden" id="resetHint"></div>
     <div class="bar"><div id="prog"></div></div>
     <div class="mut" id="meta"></div>
+    <div class="chips mut" id="chips"></div>
   </section>
   <section><h2>Now</h2><div id="now" class="mut">idle</div></section>
   <section id="scoutBox" class="hidden"><h2>Scout</h2><div id="scout"></div></section>
-  <section><h2>Omega graph</h2><div id="graph" class="graph"></div><div id="pass" class="mut"></div></section>
+  <section><h2>Omega graph <span id="graphFlag"></span></h2><div id="graph" class="graph"></div><div id="pass" class="mut"></div></section>
   <section id="tirionBox" class="hidden"><h2>Tirion is writing</h2><pre id="tirion"></pre></section>
-  <section><h2>Flags</h2><table><thead><tr><th>Flag</th><th>Status</th><th>Pass</th><th>Send-backs</th><th>PR</th></tr></thead><tbody id="flags"></tbody></table></section>
-  <section id="errBox" class="hidden"><h2>Errors</h2><ul id="errors" class="err"></ul></section>
+  <section><h2>Flags</h2><table><thead><tr><th>Flag</th><th>Repo</th><th>Status</th><th>Pass</th><th>Send-backs</th><th>Sonar</th><th>PR</th></tr></thead><tbody id="flags"></tbody></table></section>
+  <section id="errBox" class="hidden"><h2>Errors, retries and holds</h2><ul id="errors" class="err"></ul></section>
   <section><h2>Timeline</h2><ul id="timeline"></ul></section>
 </main>
 <script>
@@ -57,6 +77,13 @@ var NODES = ["scout", "surgeon", "courtCheck", "testMedic", "courtVerdict", "rep
 var PR_RE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 var STALE_MS = 15 * 60 * 1000;
 var lastSize = -1, lastGrowth = Date.now();
+var KEY = "sundown.resetAt";
+var resetAt = null, lastRunId = null, noticeUntil = 0, noticeText = "";
+try { resetAt = localStorage.getItem(KEY); } catch (e) { resetAt = null; }
+function setResetAt(v) {
+  resetAt = v;
+  try { if (v) localStorage.setItem(KEY, v); else localStorage.removeItem(KEY); } catch (e) { /* storage unavailable: keep the JS variable */ }
+}
 
 function $(id) { return document.getElementById(id); }
 function el(tag, text, cls) {
@@ -74,6 +101,16 @@ function hhmm(iso) {
   var d = new Date(iso);
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
+function hhmmss(iso) {
+  var d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+function chip(box, label, value, cls) {
+  var c = el("span", null, cls);
+  c.appendChild(document.createTextNode(label + " "));
+  c.appendChild(el("strong", value));
+  box.appendChild(c);
+}
 
 function renderHead(s) {
   $("runId").textContent = s.runId || "Sundown";
@@ -84,6 +121,14 @@ function renderHead(s) {
   if (s.phase) parts.push("phase: " + s.phase);
   if (s.ended) parts.push("ended: " + s.ended.reason);
   $("meta").textContent = parts.join(" · ");
+  var box = $("chips");
+  clear(box);
+  var g = s.graph;
+  if (g && g.omegaRunId) chip(box, "Omega run", g.omegaRunId + (g.workflowRunId ? " (" + g.workflowRunId + ")" : ""));
+  var c = s.counts || {};
+  chip(box, "resumed after restart", String(c.restarts || 0) + (c.resumes ? " · " + c.resumes + " Omega run" + (c.resumes === 1 ? "" : "s") + " picked up from checkpoint" : ""), (c.restarts || c.resumes) ? "ok" : "");
+  chip(box, "last updated", s.logUpdatedAt ? hhmmss(s.logUpdatedAt) : "—");
+  chip(box, "checked", hhmmss(s.servedAt || new Date().toISOString()));
 }
 
 function renderLive(s) {
@@ -93,10 +138,75 @@ function renderLive(s) {
   $("dot").className = "dot" + (fresh && !s.ended ? " live" : "");
 }
 
+function banner(text, cls) { $("banners").appendChild(el("div", text, "banner " + cls)); }
+
+function renderView(v, empty, s) {
+  clear($("banners"));
+  var stale = false;
+  $("reset").className = v ? "" : "hidden";
+  var hint = $("resetHint");
+  clear(hint);
+  hint.className = v && resetAt ? "mut" : "mut hidden";
+  if (v && resetAt) {
+    hint.appendChild(document.createTextNode("View reset at " + hhmmss(resetAt) + " "));
+    var a = el("a", "Show all");
+    a.href = "#";
+    a.onclick = function (ev) { ev.preventDefault(); setResetAt(null); poll(); };
+    hint.appendChild(a);
+  }
+  if (v) {
+    if (Date.now() < noticeUntil) banner(noticeText, "note");
+    if (v.idle) {
+      stale = true;
+      banner("No run in progress", "idle");
+      if (!empty && v.finishedAt) banner("Last run finished at " + new Date(v.finishedAt).toLocaleString(), "note");
+    } else if (v.workerDown) {
+      var r = v.restart, t = "Worker down, restarting";
+      if (r) {
+        var d = [];
+        if (r.attempt !== null && r.attempt !== undefined) d.push("attempt " + r.attempt);
+        if (typeof r.backoffSec === "number") {
+          var left = r.at ? Math.max(0, Math.round(r.backoffSec - (Date.now() - Date.parse(r.at)) / 1000)) : r.backoffSec;
+          d.push("restart in " + left + " s");
+        }
+        if (d.length) t += " (" + d.join(", ") + ")";
+      }
+      if (v.liveReason) t += " · " + v.liveReason;
+      banner(t, "warn");
+    }
+  }
+  $("main").className = stale ? "stale" : "";
+  if (s && v) {
+    if (stale) { $("dot").className = "dot"; $("now").textContent = "idle"; }
+    else if (v.workerDown) $("dot").className = "dot amber";
+  }
+}
+
+function renderEmpty() {
+  $("runId").textContent = "Sundown";
+  $("prog").style.width = "0";
+  $("meta").textContent = "";
+  clear($("chips"));
+  $("dot").className = "dot";
+  $("now").textContent = "idle";
+  $("scoutBox").className = "hidden";
+  clear($("graph"));
+  $("graphFlag").textContent = "";
+  $("pass").textContent = "";
+  $("tirionBox").className = "hidden";
+  clear($("flags"));
+  $("errBox").className = "hidden";
+  clear($("errors"));
+  clear($("timeline"));
+}
+
 function renderNow(s) {
   var n = $("now");
   if (!s.current) { n.textContent = s.ended ? "run ended" : "idle"; return; }
-  n.textContent = "Flag " + s.current.flag + " · " + s.current.role + " · step " + s.current.step + " · since " + hhmm(s.current.since);
+  var cur = s.current;
+  n.textContent = cur.flag
+    ? "Flag " + cur.flag + " · " + cur.role + " · step " + cur.step + " · since " + hhmm(cur.since)
+    : cur.role + " examining candidates" + (cur.repo ? " in " + cur.repo : "") + " · step " + cur.step + " · since " + hhmm(cur.since);
 }
 
 function renderScout(s) {
@@ -104,15 +214,23 @@ function renderScout(s) {
   var sc = s.scout;
   box.className = sc && !s.ended ? "" : "hidden";
   if (!sc) return;
-  $("scout").textContent = sc.repo + ": examined " + sc.examined + (sc.total ? " of " + sc.total : "") + " · queued " + sc.queued + " · held " + sc.held;
+  var repo = sc.repo || s.repo;
+  $("scout").textContent = (repo ? repo + ": " : "") + "examined " + sc.examined + (sc.total ? " of " + sc.total : "") + " · queued " + sc.queued + " · held " + sc.held;
 }
 
 function graphState(s) {
   var g = s.graph;
-  if (g) return { done: g.completedNodeIds || [], next: g.nextNodeIds || [], pass: g.loopPass };
-  var cur = s.current ? s.current.step : null;
+  var f = null;
+  var name = (g && g.flag) || (s.current && s.current.flag) || s.graphFlag;
+  (s.flags || []).forEach(function (x) { if (x.flag === name) f = x; });
+  var sendBacks = Math.max(g ? g.sendBacks || 0 : 0, f ? f.sendBacks || 0 : 0);
+  var live = (g && g.sentBackNow) || (f && f.sentBackNow) || false;
+  if (g && (g.completedNodeIds || []).length) {
+    return { flag: name, done: g.completedNodeIds, next: g.nextNodeIds || [], pass: g.loopPass, max: g.maxPasses, sendBacks: sendBacks, live: live };
+  }
+  var cur = s.current && s.current.flag ? s.current.step : null;
   var i = cur ? NODES.indexOf(cur) : -1;
-  return { done: i > 0 ? NODES.slice(0, i) : [], next: cur ? [cur] : [], pass: null };
+  return { flag: name, done: i > 0 ? NODES.slice(0, i) : [], next: cur ? [cur] : [], pass: f && f.attempt > 1 ? f.attempt : null, max: null, sendBacks: sendBacks, live: live };
 }
 
 function renderGraph(s) {
@@ -124,7 +242,13 @@ function renderGraph(s) {
     var cls = "node" + (g.done.indexOf(name) >= 0 ? " done" : g.next.indexOf(name) === 0 ? " run" : "");
     box.appendChild(el("span", name, cls));
   });
-  $("pass").textContent = g.pass && g.pass > 1 ? "pass " + g.pass + " of 3" : "";
+  // Court's send-back edge: courtVerdict -> surgeon, lit once taken, pulsing while the flag is on its way back.
+  var label = "send back: courtVerdict → surgeon" + (g.sendBacks ? " · taken " + g.sendBacks + "×" : "");
+  var back = el("div", label, "back" + (g.sendBacks || g.live ? " lit" : "") + (g.live ? " live" : ""));
+  back.title = "Court sends the flag back to Surgeon with the reason";
+  box.appendChild(back);
+  $("graphFlag").textContent = g.flag ? "· " + g.flag : "";
+  $("pass").textContent = g.pass && g.pass > 1 ? "pass " + g.pass + " of " + (g.max || 3) : "";
 }
 
 function renderTirion(s) {
@@ -149,15 +273,27 @@ function prCell(url) {
   return td;
 }
 
+function sonarCell(sn) {
+  if (!sn) return el("td", "—", "mut");
+  if (sn.status === "waiting") return el("td", "waiting…", "mut");
+  if (sn.timedOut) return el("td", "timed out", "err");
+  var issues = typeof sn.issues === "number" ? " · " + sn.issues + " issue" + (sn.issues === 1 ? "" : "s") : "";
+  if (sn.status === "OK") return el("td", "passed" + issues, "ok");
+  if (sn.status === "ERROR") return el("td", "failed" + issues, "err");
+  return el("td", sn.status + issues);
+}
+
 function renderFlags(s) {
   var body = $("flags");
   clear(body);
   s.flags.forEach(function (f) {
     var tr = el("tr");
     tr.appendChild(el("td", f.flag));
+    tr.appendChild(el("td", f.repo || "—", f.repo ? "" : "mut"));
     tr.appendChild(el("td", f.status + (f.reason ? " (" + f.reason + ")" : "")));
-    tr.appendChild(el("td", f.attempt || ""));
+    tr.appendChild(el("td", f.attempt || "—", f.attempt ? "" : "mut"));
     tr.appendChild(el("td", f.sendBacks));
+    tr.appendChild(sonarCell(f.sonar));
     tr.appendChild(prCell(f.prUrl));
     body.appendChild(tr);
   });
@@ -182,10 +318,25 @@ function render(s) {
   fillList("timeline", s.timeline.slice().reverse(), function (t) { return hhmm(t.ts) + " " + t.text; });
 }
 
+function onState(d) {
+  var v = d.view || null;
+  if (v && v.runId !== lastRunId) {
+    if (lastRunId !== null && v.runId) { noticeText = "Switched to run " + v.runId; noticeUntil = Date.now() + 5000; }
+    lastRunId = v.runId;
+    lastSize = -1;
+    lastGrowth = Date.now();
+  }
+  if (d.empty) { renderEmpty(); renderView(v, true, null); return; }
+  render(d);
+  renderView(v, false, d);
+}
+
+$("reset").onclick = function () { setResetAt(new Date().toISOString()); poll(); };
+
 function poll() {
-  fetch("/api/state", { cache: "no-store" })
+  fetch("/api/state" + (resetAt ? "?since=" + encodeURIComponent(resetAt) : ""), { cache: "no-store" })
     .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)); })
-    .then(render)
+    .then(onState)
     .catch(function (e) { $("meta").textContent = "waiting for a run… (" + e.message + ")"; });
 }
 poll();

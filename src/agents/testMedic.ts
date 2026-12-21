@@ -138,7 +138,7 @@ export async function runTestMedic(opts: TestMedicOpts): Promise<TestMedicResult
   const sessionFile = resolveInside(sessionDir, opts.sessionFile ?? join(sessionDir, `${flag}.testmedic.session.json`));
   const base = { agent: "testMedic" as const, flag };
 
-  log.write({ ...base, event: "step_start", data: { branch } });
+  log.write({ ...base, event: "work_start", data: { branch } });
 
   if (!gitOk(repoDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])) {
     log.write({ ...base, event: "step_failed", data: { reason: "branch missing", branch } });
@@ -189,7 +189,7 @@ export async function runTestMedic(opts: TestMedicOpts): Promise<TestMedicResult
   if (excluded.length) log.write({ ...base, event: "excluded_paths", data: { files: excluded } });
   if (include.length === 0) {
     dropSession();
-    log.write({ ...base, event: "step_done", data: { ...out, filesChanged: [], noChanges: true } });
+    log.write({ ...base, event: "step_result", data: { ...out, filesChanged: [], noChanges: true } });
     return { ...out, filesChanged: [], linesRemoved: 0, linesAdded: 0, noChanges: true, summary };
   }
 
@@ -212,6 +212,6 @@ export async function runTestMedic(opts: TestMedicOpts): Promise<TestMedicResult
     }
   }
   const res: TestMedicResult = { ...out, filesChanged, linesRemoved, linesAdded, noChanges: false, summary };
-  log.write({ ...base, event: "step_done", data: res });
+  log.write({ ...base, event: "step_result", data: res });
   return res;
 }
