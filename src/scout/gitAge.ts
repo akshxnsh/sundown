@@ -1,11 +1,12 @@
 // Scout: first-seen dates for flag names from git history (one `git log -p` pass).
 import { execFileSync } from "node:child_process";
+import { GIT_BIN } from "../tools/bins.ts";
 import { resolveInside } from "../validate.ts";
 
 type RunGit = (args: string[], cwd: string, timeoutMs: number) => string;
 
 const defaultRunGit: RunGit = (args, cwd, timeoutMs) =>
-  execFileSync("git", args, {
+  execFileSync(GIT_BIN, args, {
     cwd,
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
