@@ -51,7 +51,7 @@ a{color:var(--fg)}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:0 24px}
 .kv{display:grid;grid-template-columns:160px 1fr;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
 footer{margin-top:32px;padding-top:12px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
-footer p{margin:0 0 4px}
+footer p{margin:0 0 4px}footer .fsmall{font-size:11px}
 @media (max-width:600px){
 main{padding:16px 12px 32px}
 .strip div{padding:0 10px}
@@ -121,7 +121,8 @@ td{overflow-wrap:anywhere}
 </section>
 
 <footer>
-<p>Raw log: <!--if footer.rawLog.link--><a href="{{footer.rawLog.href}}">{{footer.rawLog.text}}</a><!--/if--><!--if footer.rawLog.plain-->{{footer.rawLog.text}}<!--/if-->&nbsp;&nbsp; Config: {{footer.config.text}}&nbsp;&nbsp; Version: {{footer.version.text}}</p>
+<p><!--if footer.rawLog.link--><a href="{{footer.rawLog.href}}">{{footer.rawLog.text}}</a><!--/if--><!--if footer.rawLog.plain-->Raw log: {{footer.rawLog.text}}<!--/if-->&nbsp;&nbsp; Config: <!--if footer.config.link--><a href="{{footer.config.href}}">{{footer.config.text}}</a><!--/if--><!--if footer.config.plain-->{{footer.config.text}}<!--/if-->&nbsp;&nbsp; Version: <!--if footer.version.link--><a href="{{footer.version.href}}">{{footer.version.text}}</a><!--/if--><!--if footer.version.plain-->{{footer.version.text}}<!--/if--></p>
+<p class="fsmall"><!--if footer.rawFile.link--><a href="{{footer.rawFile.href}}">Raw .jsonl</a><!--/if--></p>
 <p>Every figure comes from the run log. Log links open the line it came from.</p>
 </footer>
 </main></body></html>

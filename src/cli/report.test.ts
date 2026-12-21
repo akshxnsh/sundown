@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trialNightSpecs } from "../report/testLog.ts";
-import { gitCommit, runReport } from "./report.ts";
+import { gitCommit, gitFullSha, gitRepoUrl, runReport } from "./report.ts";
 
 const events = trialNightSpecs().map(([time, agent, event, flag, data]) => ({
   ts: `2026-12-19T${time}Z`,
@@ -31,7 +31,7 @@ test("report CLI writes night.json, index.html, slack.txt and runs/index.html", 
   try {
     const r = runReport({ log: "runs/2026-12-19/run-aaaa-1.jsonl", out: "runs/2026-12-19", reportUrl: "https://reports.example/2026-12-19/", cwd, commit: () => "abc1234" });
     assert.equal(r.ok, true);
-    assert.equal(r.files.length, 4);
+    assert.equal(r.files.length, 5);
     for (const f of r.files) assert.ok(existsSync(f), f);
 
     const night = JSON.parse(readFileSync(join(day, "night.json"), "utf8"));
@@ -42,7 +42,7 @@ test("report CLI writes night.json, index.html, slack.txt and runs/index.html", 
     assert.equal(night.links.config, "sundown.targets.yml");
     assert.equal(night.links.rawLog, "run-aaaa-1.jsonl");
     const html = readFileSync(join(day, "index.html"), "utf8");
-    assert.ok(html.includes("Sundown Morning Report") && html.includes("Version: abc1234") && html.includes('href="run-aaaa-1.jsonl#L'));
+    assert.ok(html.includes("Sundown Morning Report") && html.includes("Version: abc1234") && html.includes('href="log.html#L'));
     const slack = readFileSync(join(day, "slack.txt"), "utf8");
     assert.ok(slack.includes("https://reports.example/2026-12-19/#flag-usesessionstorageforredirection"));
     const idx = readFileSync(join(cwd, "runs", "index.html"), "utf8");
@@ -104,6 +104,66 @@ test("gitCommit follows a worktree .git file to its common dir", () => {
     assert.equal(gitCommit(wt), "fedcba9");
     writeFileSync(join(wt, ".git"), "garbage\n");
     assert.equal(gitCommit(wt), undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("report CLI writes log.html and links the footer to the repo when it is known", () => {
+  const { cwd, day } = setup();
+  try {
+    const r = runReport({ log: "runs/2026-12-19/run-aaaa-1.jsonl", cwd, commit: () => SHA, repoUrl: "git@github.com:o/r.git" });
+    assert.equal(r.ok, true);
+    const log = readFileSync(join(day, "log.html"), "utf8");
+    assert.ok(log.includes("Sundown run log") && log.includes('id="L1"') && log.includes('href="index.html"') && log.includes('href="run-aaaa-1.jsonl"'));
+    const night = JSON.parse(readFileSync(join(day, "night.json"), "utf8"));
+    assert.equal(night.links.version, "0123456");
+    assert.equal(night.links.commit, SHA);
+    assert.equal(night.links.repoUrl, "https://github.com/o/r");
+    const html = readFileSync(join(day, "index.html"), "utf8");
+    assert.ok(html.includes(`href="https://github.com/o/r/blob/${SHA}/sundown.targets.yml"`));
+    assert.ok(html.includes(`href="https://github.com/o/r/commit/${SHA}"`));
+    assert.ok(html.includes('href="log.html"') && html.includes('href="run-aaaa-1.jsonl">Raw .jsonl'));
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("report CLI copies a log from outside the out dir and rejects a non-github repo url", () => {
+  const { cwd } = setup();
+  try {
+    const r = runReport({ log: "runs/2026-12-19/run-aaaa-1.jsonl", out: "out/2026-12-19", cwd, commit: () => null });
+    assert.equal(r.ok, true);
+    const copy = join(cwd, "out", "2026-12-19", "run-aaaa-1.jsonl");
+    assert.equal(readFileSync(copy, "utf8"), readFileSync(join(cwd, "runs", "2026-12-19", "run-aaaa-1.jsonl"), "utf8"));
+    const html = readFileSync(join(cwd, "out", "2026-12-19", "index.html"), "utf8");
+    assert.ok(html.includes('href="run-aaaa-1.jsonl">Raw .jsonl') && !html.includes("/blob/") && !html.includes("/commit/"));
+    const bad = runReport({ log: "runs/2026-12-19/run-aaaa-1.jsonl", cwd, repoUrl: "https://gitlab.com/o/r" });
+    assert.equal(bad.ok, false);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("gitFullSha and gitRepoUrl read the worktree's common dir config", () => {
+  const root = mkdtempSync(join(tmpdir(), "sundown-git-"));
+  try {
+    const common = join(root, "main", ".git");
+    const wtGit = join(common, "worktrees", "wt");
+    const wt = join(root, "wt");
+    mkdirSync(join(common, "refs", "heads"), { recursive: true });
+    mkdirSync(wtGit, { recursive: true });
+    mkdirSync(wt, { recursive: true });
+    writeFileSync(join(common, "refs", "heads", "feat"), SHA2 + "\n");
+    writeFileSync(join(common, "config"), '[core]\n\tbare = false\n[remote "upstream"]\n\turl = https://github.com/x/y\n[remote "origin"]\n\turl = git@github.com:o/r.git\n');
+    writeFileSync(join(wtGit, "HEAD"), "ref: refs/heads/feat\n");
+    writeFileSync(join(wtGit, "commondir"), "../..\n");
+    writeFileSync(join(wt, ".git"), `gitdir: ${wtGit}\n`);
+    assert.equal(gitFullSha(wt), SHA2);
+    assert.equal(gitRepoUrl(wt), "https://github.com/o/r");
+    writeFileSync(join(common, "config"), '[remote "origin"]\n\turl = https://example.com/o/r\n');
+    assert.equal(gitRepoUrl(wt), undefined);
+    assert.equal(gitRepoUrl(root), undefined);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

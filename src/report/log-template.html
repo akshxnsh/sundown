@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sundown run log {{date}}</title>
+<style>
+:root{--fg:#1f2328;--muted:#59636e;--line:#d8dee4;--band:#f3f4f6;--amber:#fff1c2;--amberline:#b7791f;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;--sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--fg);font:14px/1.5 var(--sans)}
+main{max-width:1100px;margin:0 auto;padding:24px 16px 40px}
+header{border-bottom:4px solid var(--fg);padding-bottom:14px;margin-bottom:16px}
+h1{font-size:24px;line-height:1.2;margin:0 0 6px}
+.meta{color:var(--muted);margin:0 0 8px}
+.nav a{margin-right:16px}
+a{color:var(--fg)}
+table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12px}
+th,td{text-align:left;vertical-align:top;padding:2px 8px;border-bottom:1px solid var(--line);border-left:4px solid transparent}
+th{font-family:var(--sans);color:var(--muted);font-weight:600}
+td.n{width:1%;white-space:nowrap;text-align:right;color:var(--muted)}
+td.t{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+tr:target td{background:var(--amber)}
+tr:target td.n{border-left-color:var(--amberline)}
+@media (max-width:600px){main{padding:16px 12px 32px}}
+@media print{main{max-width:none;padding:0}tr{break-inside:avoid}}
+</style></head><body><main>
+<header>
+<h1>Sundown run log</h1>
+<p class="meta">Night of {{date}} · run {{runId}} · {{count}} lines</p>
+<p class="nav"><a href="index.html">Back to the report</a><!--if raw.link--><a href="{{raw.href}}">Raw .jsonl</a><!--/if--></p>
+</header>
+<!--empty rows--><p>This log has no events.</p><!--/empty-->
+<!--if rows--><table><thead><tr><th scope="col">Line</th><th scope="col">Event</th></tr></thead><tbody>
+<!--each rows--><tr id="L{{item.n}}"><td class="n"><a href="#L{{item.n}}">{{item.n}}</a></td><td class="t">{{item.text}}</td></tr>
+<!--/each-->
+</tbody></table><!--/if-->
+</main></body></html>

@@ -59,7 +59,7 @@ test("buildNightJson derives every section from a synthetic log", () => {
   assert.deepEqual(n.waits, [{ startIso: "2026-12-19T10:15:30Z", endIso: "2026-12-19T10:25:30.000Z", waitSec: 600 }]);
   assert.deepEqual(n.repoSwitches, [{ repo: "repo-b", atIso: "2026-12-19T10:20:00Z" }]);
   assert.deepEqual(n.run, { queued: 3, left: 1, tirionCalls: 1, sendBacks: 1, limitPauses: 1, limitWaitSec: 600, costUsd: null, endReason: null });
-  assert.deepEqual(n.links, { rawLog: "../x.jsonl", config: null, version: "abc1234" });
+  assert.deepEqual(n.links, { rawLog: "../x.jsonl", config: null, version: "abc1234", commit: null, repoUrl: null });
   assert.doesNotThrow(() => JSON.parse(JSON.stringify(n)));
 });
 
@@ -141,7 +141,7 @@ test("buildNightJson reports null for data the log does not hold", () => {
   assert.deepEqual(f.details, { ageDays: null, owner: null, definedAt: null, line: null });
   assert.equal(n.run.costUsd, null);
   assert.equal(n.run.queued, null);
-  assert.deepEqual(n.links, { rawLog: null, config: null, version: null });
+  assert.deepEqual(n.links, { rawLog: null, config: null, version: null, commit: null, repoUrl: null });
 
   const empty = buildNightJson([]);
   assert.equal(empty.date, null);

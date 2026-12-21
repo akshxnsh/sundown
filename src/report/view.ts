@@ -1,5 +1,10 @@
 // Turns night.json into the plain data the fixed report template is filled from. All class names, widths and wording come from here.
 import type { NightFlag, NightJson, Outcome } from "./nightJson.ts";
+import { normalizeRepoUrl } from "./repoUrl.ts";
+
+export const LOG_PAGE = "log.html";
+const FULL_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const CONFIG_PATH = /^[A-Za-z0-9_.\-/]+$/;
 
 export interface Part {
   cls: string;
@@ -73,7 +78,7 @@ const ref = (text: string, href: string | null): Part => (href === null ? part(t
 function chip(raw: string | null, line: number | null): Part[] {
   const base = raw === null ? null : safeHref(raw);
   if (base === null) return [];
-  return [{ cls: "chip", text: line === null ? "log ↗" : `log L${line}`, href: line === null ? base : `${base}#L${line}`, link: true, plain: false }];
+  return [{ cls: "chip", text: line === null ? "log ↗" : `log L${line}`, href: line === null ? LOG_PAGE : `${LOG_PAGE}#L${line}`, link: true, plain: false }];
 }
 
 const row = (label: string, parts: Part[], extra: Partial<Row> = {}): Row => ({ label, rowCls: "", parts, items: [], hasItems: false, tail: [], ...extra });
@@ -307,9 +312,28 @@ function skipGroups(night: NightJson): { count: number; reason: string }[] {
     .map(([reason, n]) => ({ count: n, reason: SKIP_WORDS[reason] ?? reason }));
 }
 
-function footerRef(value: string | null, fallback: string, linkable: boolean): Part {
-  if (value === null) return part(fallback);
-  return linkable ? ref(value, safeHref(value)) : part(value);
+function footerRef(value: string | null, fallback: string, href: string | null): Part {
+  return value === null ? part(fallback) : ref(value, href);
+}
+
+/** Links into the repo, only when the repo url (github https) and the full commit are both known. */
+function repoLinks(night: NightJson): { config: string | null; version: string | null } {
+  const { repoUrl, commit, config } = night.links;
+  const base = repoUrl === null ? null : normalizeRepoUrl(repoUrl);
+  if (base === null || commit === null || !FULL_SHA.test(commit)) return { config: null, version: null };
+  const configOk = config !== null && CONFIG_PATH.test(config);
+  return { config: configOk ? `${base}/blob/${commit}/${config}` : null, version: `${base}/commit/${commit}` };
+}
+
+function footerView(night: NightJson) {
+  const raw = night.links.rawLog === null ? null : safeHref(night.links.rawLog);
+  const links = repoLinks(night);
+  return {
+    rawLog: raw === null ? part("not recorded") : ref("Raw log", LOG_PAGE),
+    rawFile: footerRef(raw, "not recorded", raw),
+    config: footerRef(night.links.config, "not recorded", links.config),
+    version: footerRef(night.links.version, "not recorded", links.version),
+  };
 }
 
 export function buildView(night: NightJson) {
@@ -321,10 +345,6 @@ export function buildView(night: NightJson) {
     timeline: timelineView(night),
     details: detailsView(night),
     skipped: { count: night.skipped.length, groups: skipGroups(night) },
-    footer: {
-      rawLog: footerRef(raw, "not recorded", true),
-      config: footerRef(night.links.config, "not recorded", false),
-      version: footerRef(night.links.version, "not recorded", false),
-    },
+    footer: footerView(night),
   };
 }

@@ -56,7 +56,7 @@ test("trial-night-like report has the final format and no placeholders left", ()
   assert.ok(html.includes("Quality gate passed") && html.includes(", 0 new issues"));
   assert.ok(html.includes("Age 817 days · owner identityAccessTeam · defined at "));
   assert.ok(html.includes("pkg/services/featuremgmt/registry.go:1393"));
-  assert.ok(html.includes('href="../x/trial.jsonl#L19"') && html.includes("log L19"));
+  assert.ok(html.includes('href="log.html#L19"') && html.includes("log L19"));
   assert.ok(html.includes("OAuth login redirect tests fail") && html.includes(" when the flag is removed."));
   assert.ok(html.includes("<li>TestOAuthLogin_Redirect</li>") && !html.includes("(touched units)") && !html.includes("TestLo<"));
   assert.ok(html.includes("The log cut this list short, so more tests may have failed."));

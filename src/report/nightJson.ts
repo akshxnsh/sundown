@@ -73,11 +73,13 @@ export interface NightJson {
     costUsd: number | null;
     endReason: string | null;
   };
-  links: { rawLog: string | null; config: string | null; version: string | null };
+  links: { rawLog: string | null; config: string | null; version: string | null; commit: string | null; repoUrl: string | null };
 }
 
 export interface NightMeta {
   version?: string;
+  commit?: string;
+  repoUrl?: string;
   configPath?: string;
   rawLog?: string;
   date?: string;
@@ -367,6 +369,6 @@ export function buildNightJson(lines: LogLine[], meta: NightMeta = {}): NightJso
     repoSwitches: scan.switches,
     skipped,
     run: runOf(lines, facts, sendBacks),
-    links: { rawLog: meta.rawLog ?? null, config: meta.configPath ?? null, version: meta.version ?? null },
+    links: { rawLog: meta.rawLog ?? null, config: meta.configPath ?? null, version: meta.version ?? null, commit: meta.commit ?? null, repoUrl: meta.repoUrl ?? null },
   };
 }
