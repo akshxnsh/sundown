@@ -354,7 +354,7 @@ export function buildNightJson(lines: LogLine[], meta: NightMeta = {}): NightJso
 
   return {
     date: meta.date ?? (first ? first.slice(0, 10) : null),
-    status: statusOf(lines, heldCount > 0 || count > 0 || sendBacks > 0),
+    status: statusOf(lines, heldCount > 0 || count > 0),
     repos,
     tiles: {
       durationSec: lines.length ? facts.totals.durationSec : null,
