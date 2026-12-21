@@ -43,6 +43,7 @@ import type { PrConfig } from "../targets/config.ts";
 import { realPreflightDeps, runNightPreflight, runPreflight } from "./preflight.ts";
 import type { CheckResult } from "./preflight.ts";
 import { fakeAdapter } from "../targets/fake.ts";
+import { fakeHold, fakeScoutScan, fakeSendBackOnce } from "./fakeHold.ts";
 import { runTirion } from "../tools/tirion.ts";
 import { createGithub } from "../tools/github.ts";
 import { reportToPullRequest } from "./prReport.ts";
@@ -816,13 +817,23 @@ function fakeCourtDeps(ctx: CourtContext, effect: (step: string, flag: string) =
   return {
     log: ctx.log,
     flag,
-    checks123: async () => [pass("boundaries"), pass("build"), pass("behaviour")],
+    checks123: async (role) => {
+      await fakeHold("courtCheck");
+      const behaviour: Check = process.env.SUNDOWN_FAKE_HOLD === "testMedic" && role === "surgeon" ? { name: "behaviour", passed: false, detail: "fake behaviour failure" } : pass("behaviour");
+      return [pass("boundaries"), pass("build"), behaviour];
+    },
     leftovers: async () => pass("leftovers"),
     flagGone: async () => pass("flagGone"),
     openPr: async () => pr,
-    sonar: async () => { effect("court", flag); return pass("sonar"); },
-    reason: async () => "",
+    sonar: async () => {
+      await fakeHold("courtVerdict");
+      effect("court", flag);
+      const red = fakeSendBackOnce(join(ctx.target.repoDir, ".git", "sundown", `${flag}.fake-sendback`));
+      return red ? { name: "sonar", passed: false, detail: "fake sonar red" } : pass("sonar");
+    },
+    reason: async () => "fake send-back reason",
     testMedic: async () => {
+      await fakeHold("testMedic");
       effect("testMedic", flag);
     },
     ...(ctx.onPr ? { onPr: ctx.onPr } : {}),
@@ -840,31 +851,39 @@ export function fakeEnv(o: { runsRoot: string; repoDir: string; effectsFile?: st
   const flag = "fake_flag";
   return {
     runsRoot: o.runsRoot,
-    scout: async () => {
+    scout: async (s) => {
       effect("scout", flag);
+      if (s.scoutDir && s.omega?.scoutGraph) return fakeScoutScan({ repoDir: o.repoDir, flag, scoutDir: s.scoutDir, log: s.log, ...(s.extras ? { extras: s.extras } : {}) });
       return [{ repo: "fake", flag, decision: "queued", evidence: ["flags.txt:1"], baselineTests: [] }];
     },
     makeDeps: () => ({
-      runSurgeon: (a) =>
-        runSurgeon({
+      runSurgeon: async (a) => {
+        await fakeHold("surgeon");
+        return runSurgeon({
           repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence,
           adapter: fakeAdapter, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag),
           runTirion: (t) => runTirion({ ...t, bin: process.execPath, binArgs: [FAKE_TIRION] }),
         }).then((r) => {
           effect("surgeon", a.flag);
           return r;
-        }),
+        });
+      },
       retrySurgeon: async (ctx) => {
+        await fakeHold("surgeon");
         effect("retrySurgeon", ctx.entry.flag);
         return ctx.surgery;
       },
-      scoutRecheck: async () => undefined,
+      scoutRecheck: async () => {
+        await fakeHold("scout");
+        return undefined;
+      },
       court: { make: (ctx) => fakeCourtDeps(ctx, effect) },
       runCourtLoop: async (ctx) => {
         effect("court", ctx.entry.flag);
         return { outcome: "ready", attempt: 1, checks: [] };
       },
       report: async (c) => {
+        await fakeHold("report");
         effect("report", c.entry.flag);
         return { flag: c.entry.flag, outcome: c.verdict.outcome, prUrl: null };
       },

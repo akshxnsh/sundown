@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test \"src/**/*.test.ts\""
+    "test": "node --test \"src/**/*.test.ts\"",
+    "plug-all": "node scripts/plug-all.mjs"
   },
   "engines": {
     "node": ">=22.18"
