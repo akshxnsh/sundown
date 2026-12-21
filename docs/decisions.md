@@ -153,3 +153,6 @@ The night fills its hours with real work: an ordered repo list plus an end time 
 
 ## 2026-12-21 Hand edit: Scout holds flags with unknown age
 Hand edit made with Claude Code (not Tirion), approved by Akshansh. `decideFlag` in `src/scout/decide.ts` only held a flag when `ageDays` was set and below the minimum, so a flag with no age (for example Mattermost flags, which have no age source) skipped the check and could be removed. Added a rule before the "too new" check: `ageDays === undefined` now holds with "age unknown: no age source for this flag, so it can't be proven old enough". Added a unit test in `src/scout/decide.test.ts` (no `ageDays`, usable baseline, no issue text gives hold, source rule). Nothing else in `decideFlag`, `discover.ts`, the adapters or `sundown.night.yml` changed. `npm test`: 435 pass, 0 fail.
+
+## 2026-12-21 Phase 5.1: held PR wording
+A held or still-open PR no longer claims "Tests passing with the flag on, before and after". buildPrBody takes an outcome (ready, held, pending) and picks the heading. Built by Tirion (docs/tirion-log, prompt prompts/omega-p5/p5-1-held-pr-wording.txt); planned and checked with Claude Code. The plan expected one old heading assertion to update; none existed, so no existing test was edited.

@@ -604,7 +604,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
             body: buildPrBody({
               flag, evidence: ctx.entry.evidence, filesChanged: ctx.surgery.filesChanged, linesRemoved: ctx.surgery.linesRemoved,
               linesAdded: ctx.surgery.linesAdded, testsKept: ctx.entry.baselineTests, testsChanged: [], gate: "pending",
-              retries: 0, tirionSessionId: ctx.surgery.tirionSessionId,
+              retries: 0, tirionSessionId: ctx.surgery.tirionSessionId, outcome: "pending",
               review: { adapter, changedPaths: ctx.surgery.filesChanged, generatedPaths: o.generatedPaths },
               ...(o.pr?.bodyFooter ? { bodyFooter: o.pr.bodyFooter } : {}),
               ...(o.runId !== undefined ? { runId: o.runId } : {}),
