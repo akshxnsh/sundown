@@ -102,6 +102,11 @@ const REASON_PHRASES: [prefix: string, key: string][] = [
   ["sonar", "The SonarQube quality gate fails"],
 ];
 
+/** Go output meaning the tests never ran: a package or build could not be set up. */
+const NOT_RUN_MARKS = ["does not contain package", "no required module provides package", "[setup failed]", "[build failed]"];
+const couldNotRun = (reason: string): boolean =>
+  reason.startsWith("behaviour") && !reason.includes("--- FAIL:") && NOT_RUN_MARKS.some((m) => reason.includes(m));
+
 export function slug(flag: string): string {
   const dashed = flag.toLowerCase().replace(/[^a-z0-9]+/g, "-");
   let start = 0;
@@ -138,6 +143,7 @@ export function testWords(name: string): string {
 export function holdPhrase(reason: string | null, firstTest: string | null): { key: string; rest: string } {
   if (firstTest) return { key: `${testWords(firstTest)} tests fail`, rest: " when the flag is removed." };
   if (reason === null) return { key: "No reason was recorded", rest: "." };
+  if (couldNotRun(reason)) return { key: "Tests could not be run", rest: "." };
   const hit = REASON_PHRASES.find(([prefix]) => reason.startsWith(prefix));
   return hit ? { key: hit[1], rest: "." } : { key: reason, rest: "" };
 }
@@ -156,8 +162,7 @@ function parseDetails(ls: LogLine[]): FlagDetails {
   return out;
 }
 
-function isInterruption(l: LogLine): boolean {
-  if (l.event.event === "supervisor_restart") return true;
+function isSkipResume(l: LogLine): boolean {
   const d = dataOf(l);
   return l.event.event === "resume" && Array.isArray(d.skipped) && typeof d.resumedAt === "string";
 }
@@ -287,16 +292,45 @@ function reachedCrew(ls: LogLine[]): boolean {
   });
 }
 
+/** One recovery from a crash, however many resume markers it logged. */
+interface Episode {
+  at: number;
+  restart?: LogLine;
+  runResume?: LogLine;
+  resume?: LogLine;
+}
+
+function episodesOf(lines: LogLine[]): Episode[] {
+  const episodes: Episode[] = [];
+  let open: Episode | null = null;
+  const start = (e: Episode) => {
+    episodes.push(e);
+    open = e;
+  };
+  lines.forEach((l, at) => {
+    const name = l.event.event;
+    if (name === "step_done") open = null;
+    else if (name === "supervisor_restart") start({ at, restart: l });
+    else if (name === "run_resume") {
+      if (open?.restart && !open.runResume) open.runResume = l;
+      else start({ at, runResume: l });
+    } else if (isSkipResume(l)) {
+      if (open) open.resume ??= l;
+      else start({ at, resume: l });
+    }
+  });
+  return episodes;
+}
+
 function interruptionGaps(lines: LogLine[]): { count: number; gaps: Span[] } {
   const gaps: Span[] = [];
-  let count = 0;
-  lines.forEach((l, i) => {
-    if (!isInterruption(l)) return;
-    count += 1;
-    const prev = lines[i - 1];
-    if (prev && ms(l.event.ts) > ms(prev.event.ts)) gaps.push({ startIso: prev.event.ts, endIso: l.event.ts });
-  });
-  return { count, gaps };
+  const episodes = episodesOf(lines);
+  for (const e of episodes) {
+    const prev = lines.slice(0, e.at).findLast((l) => !l.event.event.startsWith("supervisor_"));
+    const back = (e.runResume ?? e.resume ?? e.restart)!.event.ts;
+    if (prev && ms(back) > ms(prev.event.ts)) gaps.push({ startIso: prev.event.ts, endIso: back });
+  }
+  return { count: episodes.length, gaps };
 }
 
 function rateWaits(lines: LogLine[]): NightJson["waits"] {

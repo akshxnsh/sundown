@@ -1,4 +1,5 @@
 // Turns night.json into the plain data the fixed report template is filled from. All class names, widths and wording come from here.
+import { endWords } from "./endWords.ts";
 import type { NightFlag, NightJson, Outcome } from "./nightJson.ts";
 import { normalizeRepoUrl } from "./repoUrl.ts";
 
@@ -33,15 +34,6 @@ const STATUS: Record<Outcome, { cls: string; label: string }> = {
   ready: { cls: "ok", label: "PR ready" },
   held: { cls: "warn", label: "Held" },
   failed: { cls: "bad", label: "Failed" },
-};
-
-const END_WORDS: Record<string, string> = {
-  repos_exhausted: "Every repo on the list was scanned",
-  end_time: "The end time arrived",
-  budget: "The budget cap was reached",
-  limit_exhausted: "The usage limit ran out and did not clear",
-  error: "The run stopped on an error",
-  stopped: "The run was stopped",
 };
 
 const SKIP_WORDS: Record<string, string> = {
@@ -303,7 +295,7 @@ function detailsView(night: NightJson): { label: string; value: string }[] {
     { label: "Interruptions", value: String(night.tiles.interruptions) },
     { label: "Rate-limit pauses", value: `${r.limitPauses} (${hms(r.limitWaitSec)})` },
     { label: "Cost", value: r.costUsd === null ? "Not tracked" : `$${r.costUsd.toFixed(2)}` },
-    { label: "Why the run ended", value: r.endReason === null ? NOT_RECORDED : (END_WORDS[r.endReason] ?? r.endReason) },
+    { label: "Why the run ended", value: r.endReason === null ? NOT_RECORDED : (endWords(r.endReason) ?? r.endReason) },
   ];
 }
 

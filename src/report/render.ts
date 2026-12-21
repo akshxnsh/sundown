@@ -1,4 +1,5 @@
 // Fixed-template renderer: a tiny deterministic engine, a Slack text renderer (never sends) and the nights index.
+import { endWords } from "./endWords.ts";
 import type { NightFlag, NightJson, NightStatus } from "./nightJson.ts";
 import { buildView, hms, safeHref } from "./view.ts";
 
@@ -100,17 +101,8 @@ export function renderReport(night: NightJson, template: string): string {
 const STATUS_LABEL: Record<NightStatus, string> = { completed: "Completed", completed_with_issues: "Completed with issues", stopped: "Stopped" };
 const SLACK_MAX = 5;
 
-function slackActions(night: NightJson): string[] {
-  const held = night.flags.filter((f) => f.outcome !== "ready").map((f) => `Decide ${f.flag}: ${f.holdKey ?? "no reason logged"}`);
-  return [...held, ...night.flags.filter((f) => f.outcome === "ready").map((f) => `Review ${f.flag}`)];
-}
-
 function slackReady(f: NightFlag): string {
   return `- ${f.repo ? `${f.repo} / ` : ""}${f.flag}: ${f.prUrl ?? "no PR link logged"}`;
-}
-
-function slackHeld(f: NightFlag, reportUrl: string): string {
-  return `- ${f.flag}${f.holdKey ? ` (${f.holdKey})` : ""}: ${reportUrl}#flag-${f.slug}`;
 }
 
 function capped(items: string[]): string[] {
@@ -118,19 +110,34 @@ function capped(items: string[]): string[] {
   return items.length > SLACK_MAX ? [...shown, `and ${items.length - SLACK_MAX} more, see the report`] : shown;
 }
 
+const counted = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+function slackHeadline(night: NightJson): string {
+  const n = night.tiles.prsReady;
+  const prs = `${counted(n, "PR", "PRs")} ready`;
+  if (night.status === "stopped") return `night stopped early, ${n > 0 ? prs : "nothing ready"}`;
+  return n > 0 ? prs : "nothing ready for review";
+}
+
 export function renderSlack(night: NightJson, reportUrl: string): string {
   const t = night.tiles;
   const ready = night.flags.filter((f) => f.outcome === "ready");
-  const held = night.flags.filter((f) => f.outcome !== "ready");
-  const actions = slackActions(night);
+  const held = night.flags.filter((f) => f.outcome === "held").length;
+  const failed = night.flags.filter((f) => f.outcome === "failed").length;
+  const crashes = t.interruptions > 0 ? `, recovered from ${counted(t.interruptions, "crash", "crashes")}` : "";
   const out: string[] = [
-    `Sundown nightly report ${night.date ?? "(date unknown)"}: ${STATUS_LABEL[night.status]}`,
-    `${t.flagsWorked} flags processed, ${t.prsReady} PRs ready, ${t.held} held or failed, ${t.interruptions} interruptions recovered, duration ${hms(t.durationSec)}`,
+    `Sundown nightly report ${night.date ?? "(date unknown)"}: ${slackHeadline(night)}`,
+    `${counted(t.flagsWorked, "flag", "flags")} worked on in ${hms(t.durationSec)}${crashes}`,
   ];
-  if (ready.length) out.push("", "Ready for review:", ...ready.map(slackReady));
-  if (held.length) out.push("", "Held:", ...capped(held.map((f) => slackHeld(f, reportUrl))));
-  if (actions.length) out.push("", "Recommended actions:", ...capped(actions.map((a) => `- ${a}`)));
-  if (night.skipped.length) out.push("", `${night.skipped.length} flags skipped by Scout (see the report)`);
+  const why = night.run.endReason === null ? undefined : endWords(night.run.endReason);
+  if (why) out.push(why);
+  if (ready.length) out.push("", "Ready for review:", ...capped(ready.map(slackReady)));
+  const counts = [
+    held ? `${counted(held, "flag", "flags")} held for a decision` : "",
+    failed ? `${failed} failed` : "",
+    night.skipped.length ? `${night.skipped.length} skipped by Scout` : "",
+  ].filter(Boolean);
+  if (counts.length) out.push("", counts.join(", "));
   out.push("", `Full report: ${reportUrl}`);
   return out.join("\n") + "\n";
 }

@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { buildNightJson } from "./nightJson.ts";
 import type { NightJson } from "./nightJson.ts";
 import { renderIndex, renderReport, renderSlack, renderTemplate } from "./render.ts";
-import { mk, trialNightLog } from "./testLog.ts";
+import { mk, rehearsalSpecs, SETUP_FAILED_REASON, trialNightLog } from "./testLog.ts";
+import type { Spec } from "./testLog.ts";
 import { hms } from "./view.ts";
 
 const TEMPLATE = readFileSync(new URL("./report-template.html", import.meta.url), "utf8");
@@ -132,8 +133,8 @@ test("data is escaped and only https links become links", () => {
 
 test("each night-end reason shows its words and a missing one shows Not recorded", () => {
   const words: Record<string, string> = {
-    repos_exhausted: "Every repo on the list was scanned",
-    end_time: "The end time arrived",
+    repos_exhausted: "All flags are finished",
+    end_time: "Work was left, but no new flag could finish before the end time",
     budget: "The budget cap was reached",
     limit_exhausted: "The usage limit ran out and did not clear",
     error: "The run stopped on an error",
@@ -166,15 +167,100 @@ test("template is self-contained: no http://, scripts or external src/href", () 
   for (const m of TEMPLATE.matchAll(/\b(?:src|href)="([^"]*)"/g)) assert.match(m[1]!, /^\{\{[\w.]+\}\}$/);
 });
 
-test("renderSlack links held flags to the report anchor and ready PRs to their URL", () => {
-  const text = renderSlack(trial(), "https://reports.example/2026-12-19/");
-  assert.ok(text.startsWith("Sundown nightly report 2026-12-19: Completed with issues\n"));
-  assert.ok(text.includes("2 flags processed, 1 PRs ready, 1 held or failed"));
-  assert.ok(text.includes("- grafana-go / readyFlag: https://github.com/o/r/pull/7"));
-  assert.ok(text.includes("https://reports.example/2026-12-19/#flag-usesessionstorageforredirection"));
-  assert.ok(text.includes("- Review readyFlag"));
-  assert.ok(text.includes("4 flags skipped by Scout"));
-  assert.ok(text.trimEnd().endsWith("Full report: https://reports.example/2026-12-19/"));
+const URL_ = "https://reports.example/n/";
+
+/** A night of 10 minutes with the given number of flags per outcome. */
+function slackNight(ready: number, held = 0, failed = 0, finished = true): NightJson {
+  const specs: Spec[] = [["10:00:00", "system", "run_start", undefined, { target: "r" }]];
+  for (let i = 1; i <= ready; i++) specs.push(["10:01:00", "court", "court_verdict", `ready${i}`, { outcome: "ready" }]);
+  for (let i = 1; i <= held; i++) specs.push(["10:02:00", "court", "court_verdict", `held${i}`, { outcome: "held" }]);
+  for (let i = 1; i <= failed; i++) specs.push(["10:03:00", "system", "step_failed", `failed${i}`, { error: "boom" }]);
+  specs.push(["10:10:00", "system", finished ? "run_summary" : "limit_pause"]);
+  return buildNightJson(mk(specs), META);
+}
+
+test("renderSlack writes the headline, totals, ready PRs, counts and report link", () => {
+  assert.equal(renderSlack(trial(), URL_), [
+    "Sundown nightly report 2026-12-19: 1 PR ready",
+    "2 flags worked on in 32m 9s",
+    "",
+    "Ready for review:",
+    "- grafana-go / readyFlag: https://github.com/o/r/pull/7",
+    "",
+    "1 flag held for a decision, 4 skipped by Scout",
+    "",
+    `Full report: ${URL_}`,
+    "",
+  ].join("\n"));
+});
+
+test("renderSlack adds the end-reason sentence only when the reason is known", () => {
+  const night = slackNight(1);
+  night.run.endReason = "repos_exhausted";
+  assert.equal(renderSlack(night, URL_).split("\n")[2], "All flags are finished");
+  night.run.endReason = "something_else";
+  assert.ok(!renderSlack(night, URL_).includes("something_else"));
+});
+
+test("renderSlack puts the totals directly under the headline", () => {
+  assert.deepEqual(renderSlack(slackNight(1), URL_).split("\n").slice(0, 2), ["Sundown nightly report 2026-12-19: 1 PR ready", "1 flag worked on in 10m 0s"]);
+});
+
+test("the Morning Report says when tests could not be run", () => {
+  const report = (reason: string) => renderReport(buildNightJson(mk([["10:00:00", "court", "court_verdict", "h", { outcome: "held", reason }]]), META), TEMPLATE);
+  const notRun = report(SETUP_FAILED_REASON);
+  assert.ok(notRun.includes("Tests could not be run") && !notRun.includes("Tests fail when the flag is removed"));
+  const ran = report(`${SETUP_FAILED_REASON}\n--- FAIL: TestX (0.00s)`);
+  assert.ok(ran.includes("Tests fail when the flag is removed") && !ran.includes("Tests could not be run"));
+});
+
+test("renderSlack uses singular and plural forms", () => {
+  const one = slackNight(1);
+  one.tiles.interruptions = 1;
+  const single = renderSlack(one, URL_);
+  assert.ok(single.includes(": 1 PR ready\n") && single.includes("\n1 flag worked on in 10m 0s, recovered from 1 crash\n"));
+  const many = slackNight(2, 2, 1);
+  many.tiles.interruptions = 2;
+  const plural = renderSlack(many, URL_);
+  assert.ok(plural.includes(": 2 PRs ready\n") && plural.includes("\n5 flags worked on in 10m 0s, recovered from 2 crashes\n"));
+  assert.ok(plural.includes("\n2 flags held for a decision, 1 failed\n"));
+  assert.ok(!plural.includes("held1") && !plural.includes("Recommended actions") && !plural.includes("Held:"));
+});
+
+test("renderSlack says when nothing is ready and omits zero parts", () => {
+  const text = renderSlack(slackNight(0, 1), URL_);
+  assert.ok(text.includes(": nothing ready for review\n"));
+  assert.ok(text.includes("\n1 flag worked on in 10m 0s\n\n1 flag held for a decision\n\nFull report:"));
+  assert.ok(!text.includes("crash") && !text.includes("Ready for review:") && !text.includes("failed") && !text.includes("skipped"));
+});
+
+test("renderSlack leaves out the counts line when every count is zero", () => {
+  assert.equal(
+    renderSlack(slackNight(1), URL_),
+    `Sundown nightly report 2026-12-19: 1 PR ready\n1 flag worked on in 10m 0s\n\nReady for review:\n- r / ready1: no PR link logged\n\nFull report: ${URL_}\n`,
+  );
+});
+
+test("renderSlack marks a stopped night", () => {
+  assert.ok(renderSlack(slackNight(0, 0, 0, false), URL_).includes(": night stopped early, nothing ready\n"));
+  assert.ok(renderSlack(slackNight(1, 0, 0, false), URL_).includes(": night stopped early, 1 PR ready\n"));
+  assert.ok(renderSlack(slackNight(2, 0, 0, false), URL_).includes(": night stopped early, 2 PRs ready\n"));
+});
+
+test("renderSlack caps the ready list at five", () => {
+  const text = renderSlack(slackNight(7), URL_);
+  assert.ok(text.includes("- r / ready5:") && !text.includes("- r / ready6:"));
+  assert.ok(text.includes("\nand 2 more, see the report\n"));
+});
+
+test("a rehearsal plug-pull reads as one crash in Slack and one interruption in the report", () => {
+  const night = buildNightJson(mk(rehearsalSpecs()), META);
+  assert.equal(night.tiles.interruptions, 1);
+  assert.equal(night.gaps.length, 1);
+  assert.ok(renderSlack(night, URL_).includes("recovered from 1 crash\n"));
+  const html = renderReport(night, TEMPLATE);
+  assert.ok(html.includes("<b>1</b><span>interruption</span>") && html.includes("1 interruption, recovered automatically"));
+  assert.ok(!html.includes("2 interruption"));
 });
 
 test("renderIndex lists newest first, escapes, and uses status pills", () => {

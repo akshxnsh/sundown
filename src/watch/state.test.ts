@@ -54,13 +54,12 @@ test("fake engine run reduces to one ready flag and no current step", async () =
   assert.ok(s.timeline.length > 0);
 });
 
-test("run_start gives startedAt, endAtIso and minHours; heartbeat sets phase", () => {
-  const s = reduce([ev("run_start", undefined, { endAtIso: "2026-12-21T07:00:00.000Z", minHours: 6 }), ev("heartbeat", undefined, { phase: "waiting_for_min_length" })]);
+test("run_start gives startedAt and endAtIso; heartbeat sets phase", () => {
+  const s = reduce([ev("run_start", undefined, { endAtIso: "2026-12-21T07:00:00.000Z" }), ev("heartbeat", undefined, { phase: "surgeon" })]);
   assert.equal(s.startedAt, "2026-12-21T01:00:00.000Z");
   assert.equal(s.endAtIso, "2026-12-21T07:00:00.000Z");
-  assert.equal(s.minHours, 6);
-  assert.equal(s.phase, "waiting_for_min_length");
-  assert.equal(s.timeline.at(-1)!.text, "Still working: waiting_for_min_length");
+  assert.equal(s.phase, "surgeon");
+  assert.equal(s.timeline.at(-1)!.text, "Still working: surgeon");
   assert.equal(s.elapsedSec, 3600);
 });
 
@@ -370,7 +369,7 @@ test("no crash events gives no crashes", () => {
 
 test("story: an ended night", () => {
   const s = reduce([ev("court_verdict", "a", { outcome: "ready" }), ev("night_end", undefined, { reason: "end_time" })]);
-  assert.deepEqual(s.story, { text: "The night is over (end time): 1 PR ready, 0 held." });
+  assert.deepEqual(s.story, { text: "The night is over. Work was left, but no new flag could finish before the end time. 1 PR ready, 0 held." });
 });
 
 test("story: a run summary ending names no internal reason", () => {
@@ -378,9 +377,10 @@ test("story: a run summary ending names no internal reason", () => {
   assert.equal(s.story.text, "The run is over: 0 PRs ready, 0 held.");
 });
 
-test("story: end_time reads as end time", () => {
-  const s = reduce([ev("night_end", undefined, { reason: "end_time" })]);
-  assert.equal(s.story.text, "The night is over (end time): 0 PRs ready, 0 held.");
+test("story and timeline keep the night_end sentence after supervisor_end", () => {
+  const s = reduce([ev("night_end", undefined, { reason: "repos_exhausted" }), ev("supervisor_end", undefined, { reason: "finished" })]);
+  assert.equal(s.story.text, "The night is over. All flags are finished. 0 PRs ready, 0 held.");
+  assert.equal(s.timeline[0]!.text, "Night ended: All flags are finished");
 });
 
 test("story: a Surgeon step", () => {
@@ -400,6 +400,61 @@ test("story: waiting for SonarQube", () => {
 
 test("story: no events", () => {
   assert.deepEqual(reduce([]).story, { text: "Waiting for the run to start" });
+});
+
+test("timeline follows a night with a crash, send-backs and a hold", () => {
+  const why = "build: go test failed\n--- FAIL: TestIssuer (0.01s)\n    issuer_test.go:42: got nil\nFAIL\nexit status 1";
+  const sendBack = (pass: number) => [
+    ev("send_back_reason", "A", { reason: why }, "court"),
+    ev("send_back", "A", { attempt: pass - 1, failedChecks: ["build"] }, "court"),
+    ev("court_verdict", "A", { outcome: "retry", attempt: pass - 1, failedChecks: ["build"], reason: why }, "court"),
+  ];
+  const step = (name: string) => [ev("step_start", "A", { step: name }), ev("step_done", "A", { step: name })];
+  const s = reduce([
+    ev("run_start", undefined, { target: "cert-manager" }),
+    ev("night_repo_start", undefined, { repo: "cert-manager" }),
+    // written late, at restart time
+    { ...ev("supervisor_start"), ts: "2026-12-21T01:59:00.000Z" },
+    ev("queue_entry", "H", { decision: "held", holdReason: "too big" }, "scout"),
+    ev("queue_entry", "A", { decision: "queued" }, "scout"),
+    ev("queue_entry", "B", { decision: "queued" }, "scout"),
+    ev("step_start", "A", { step: "surgeon" }),
+    ev("tirion_prompt", "A", { prompt: "Remove..." }, "surgeon"),
+    ev("supervisor_restart", undefined, { attempt: 1, exitCode: 1, backoffSec: 30, mode: "resume" }),
+    ev("run_resume"),
+    ev("resume", undefined, { skipped: ["scout"], resumedAt: "surgeon" }),
+    ...step("surgeon"),
+    ...step("courtCheck"),
+    ev("pr_opened", "A", { prNumber: 3, prUrl: "https://github.com/a/b/pull/3" }, "court"),
+    ...sendBack(2),
+    ...step("surgeon"),
+    ...sendBack(3),
+    ...step("surgeon"),
+    ...step("courtVerdict"),
+    ev("court_verdict", "A", { outcome: "held", reason: why }, "court"),
+    ev("night_repo_done", undefined, { repo: "cert-manager" }),
+    ev("night_end", undefined, { reason: "end_time" }),
+    ev("run_summary"),
+    ev("supervisor_publish", undefined, { ok: true }),
+    ev("supervisor_archive", undefined, { ok: true }),
+    ev("supervisor_end", undefined, { reason: "finished", restarts: 1 }),
+  ]);
+  const texts = s.timeline.map((t) => t.text);
+  const times = s.timeline.map((t) => Date.parse(t.ts));
+  assert.deepEqual(times, [...times].sort((a, b) => a - b));
+  assert.equal(texts.filter((t) => t.includes("Worker down")).length, 1);
+  assert.equal(texts.filter((t) => t === "Run resumed after a restart").length, 1);
+  assert.ok(!texts.some((t) => /Supervisor start|Night repo|TestMedic summary/.test(t)));
+  assert.equal(texts.filter((t) => t.startsWith("Court sent ") && t.includes(" back")).length, 2);
+  assert.ok(!texts.some((t) => /[\r\n]/.test(t)));
+  assert.deepEqual(texts.filter((t) => t.startsWith("Court held ")), ["Court held A: build: go test failed"]);
+  assert.deepEqual(texts.slice(-3), ["Morning Report published", "Night log archived", "Night supervisor finished (1 restart)"]);
+  assert.deepEqual(s.errors.map((x) => x.text), [
+    "Scout held H: too big",
+    `Court sent A back for pass 2: ${why}`,
+    `Court sent A back for pass 3: ${why}`,
+    `Court held A: ${why}`,
+  ]);
 });
 
 test("publish is set only by supervisor_publish and keeps a failure's reason", () => {
