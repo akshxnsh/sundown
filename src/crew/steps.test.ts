@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Budget, NeedsInputError, StepTimeout, flagSteps, isRetryableHold, runFlags, withTimeLimit, limitFor } from "./steps.ts";
+import { execFileSync } from "node:child_process";
+import { Budget, NeedsInputError, StepTimeout, flagSteps, isRetryableHold, runFlags, withTimeLimit, limitFor, recheckScout } from "./steps.ts";
+import { fallbackReason } from "../agents/reason.ts";
+import type { Check } from "../agents/court.ts";
+import type { OmegaSwitches } from "./omegaConfig.ts";
 import type { Json } from "./omega.ts";
 import type { HoldInfo, StepDeps } from "./steps.ts";
 import type { CourtVerdict, QueueEntry, SurgeryResult } from "../types.ts";
@@ -296,4 +300,141 @@ test("canStart is also asked before a retry and stops the retry pass", async () 
   assert.equal(out[0]!.status, "held");
   assert.equal(s.events.filter((e) => e.event === "flag_not_started").length, 1);
   assert.equal(s.events.filter((e) => e.event === "retry_flag").length, 0);
+});
+
+// ---- Court graph (Phase 3) ----
+const GRAPH_ON: OmegaSwitches = { tirionWorker: false, runStore: false, courtGraph: true, scoutGraph: false };
+const okCheck = (name: Check["name"]): Check => ({ name, passed: true, detail: "ok" });
+const redSonar = (keys: string[]): Check => ({ name: "sonar", passed: false, detail: "quality gate ERROR", sonarStatus: "ERROR", sonarIssueKeys: keys });
+const gPr = { number: 7, url: "https://example.test/pr/7", headSha: "abc123" };
+
+interface GraphScenario { reds?: number; behaviourFailsOnce?: boolean; scoutHold?: string; killFirst?: string }
+
+/** Fake deps and fake court deps with call counters; `killFirst` makes the first call of that fake throw once. */
+function graphHarness(sc: GraphScenario = {}) {
+  const calls: Record<string, number> = {};
+  const roles: string[] = [];
+  const reasons: string[] = [];
+  let killed = false;
+  const hit = (name: string) => {
+    calls[name] = (calls[name] ?? 0) + 1;
+    if (sc.killFirst === name && !killed) { killed = true; throw new Error("killed"); }
+  };
+  let sonarCalls = 0;
+  let behaviourDone = false;
+  const d = deps({
+    runSurgeon: async (o) => { hit("runSurgeon"); return surgery(o.flag); },
+    retrySurgeon: async (c) => { hit("retrySurgeon"); reasons.push(c.retryReason); return surgery(c.entry.flag); },
+    scoutRecheck: async () => { hit("scoutRecheck"); return sc.scoutHold; },
+    report: async (c) => { hit("report"); d.reported.push(c.entry.flag); return { ok: true }; },
+    court: {
+      make: (ctx) => ({
+        flag: ctx.entry.flag,
+        log: ctx.log,
+        sleep: async () => {},
+        checks123: async (role) => {
+          hit("checks123");
+          roles.push(role);
+          const bad = sc.behaviourFailsOnce && !behaviourDone && role === "surgeon";
+          if (bad) behaviourDone = true;
+          return [okCheck("boundaries"), okCheck("build"), bad ? { name: "behaviour", passed: false, detail: "FAIL TestX" } : okCheck("behaviour")];
+        },
+        leftovers: async () => { hit("leftovers"); return okCheck("leftovers"); },
+        flagGone: async () => okCheck("flagGone"),
+        openPr: async () => { hit("openPr"); return gPr; },
+        sonar: async () => { sonarCalls++; return sonarCalls <= (sc.reds ?? 0) ? redSonar(["AZ1", "AZ2"]) : okCheck("sonar"); },
+        reason: async (checks) => fallbackReason(checks),
+        testMedic: async () => { hit("testMedic"); return {}; },
+        ...(ctx.onPr ? { onPr: ctx.onPr } : {}),
+      }),
+    },
+  });
+  return { d, calls, roles, reasons };
+}
+
+const stepOrder = (events: NewLogEvent[]) => events.filter((e) => e.event === "step_start").map((e) => (e.data as { step: string }).step);
+const runGraph = (s: ReturnType<typeof setup>, d: StepDeps, flag = "f") =>
+  runFlags({ target: s.target, entries: [entry(flag)], log: s.log, deps: d, runsDir: s.runsDir, omega: GRAPH_ON, omegaExtras: {} });
+
+test("graph: ready on pass 1 runs the steps in order with one omega handoff per edge taken", async () => {
+  const s = setup();
+  const h = graphHarness();
+  const out = await runGraph(s, h.d);
+  assert.deepEqual(out, [{ flag: "f", status: "done" }]);
+  assert.deepEqual(stepOrder(s.events), ["scout", "surgeon", "courtCheck", "testMedic", "courtVerdict", "report"]);
+  const handoffs = s.events.filter((e) => e.event === "handoff").map((e) => e.data as { from: string; to: string; source: string });
+  assert.deepEqual(handoffs.map((x) => `${x.from}>${x.to}`), ["scout>surgeon", "surgeon>courtCheck", "courtCheck>testMedic", "testMedic>courtVerdict", "courtVerdict>report"]);
+  assert.ok(handoffs.every((x) => x.source === "omega"));
+  assert.equal(h.calls.testMedic, undefined);
+});
+
+test("graph: Sonar red on pass 1 and green on pass 2 runs Surgeon twice with the issue keys", async () => {
+  const s = setup();
+  const h = graphHarness({ reds: 1 });
+  const out = await runGraph(s, h.d);
+  assert.equal(out[0]!.status, "done");
+  assert.equal(h.calls.runSurgeon, 1);
+  assert.equal(h.calls.retrySurgeon, 1);
+  assert.ok(h.reasons[0]!.includes("AZ1") && h.reasons[0]!.includes("AZ2"));
+  assert.equal(s.events.filter((e) => e.event === "send_back").length, 1);
+  assert.equal(stepOrder(s.events).filter((n) => n === "surgeon").length, 2);
+});
+
+test("graph: three reds hold the flag, report runs once and the verdict is kept", async () => {
+  const s = setup();
+  const h = graphHarness({ reds: 3 });
+  const out = await runGraph(s, h.d);
+  assert.equal(out[0]!.status, "held");
+  assert.equal(out[0]!.hold?.verdict?.outcome, "held");
+  assert.equal(stepOrder(s.events).filter((n) => n === "report").length, 1);
+  assert.equal(h.calls.report, undefined); // held flags skip the report body
+  assert.equal(h.calls.retrySurgeon, 2);
+});
+
+test("graph: a behaviour failure runs Test Medic once and Court then checks as testMedic", async () => {
+  const s = setup();
+  const h = graphHarness({ behaviourFailsOnce: true });
+  const out = await runGraph(s, h.d);
+  assert.equal(out[0]!.status, "done");
+  assert.equal(h.calls.testMedic, 1);
+  assert.deepEqual(h.roles, ["surgeon", "testMedic"]);
+});
+
+test("graph: a held scout runs only scout and report", async () => {
+  const s = setup();
+  const h = graphHarness({ scoutHold: "flag already removed on the base branch" });
+  const out = await runGraph(s, h.d);
+  assert.equal(out[0]!.status, "held");
+  assert.equal(out[0]!.reason, "flag already removed on the base branch");
+  assert.deepEqual(stepOrder(s.events), ["scout", "report"]);
+  assert.equal(h.calls.runSurgeon, undefined);
+});
+
+for (const kill of ["retrySurgeon", "openPr", "testMedic", "leftovers", "report"]) {
+  test(`graph: a kill inside ${kill} resumes without repeating finished steps`, async () => {
+    const sc = { reds: 1, behaviourFailsOnce: true };
+    const clean = graphHarness(sc);
+    const cleanOut = await runGraph(setup(), clean.d);
+    const s = setup();
+    const h = graphHarness({ ...sc, killFirst: kill });
+    const first = await runGraph(s, h.d);
+    assert.equal(first[0]!.status, "failed");
+    const second = await runGraph(s, h.d);
+    assert.deepEqual(second, cleanOut);
+    for (const [name, n] of Object.entries(clean.calls)) assert.equal(h.calls[name], n + (name === kill || (kill === "leftovers" && name === "checks123") ? 1 : 0), name);
+    assert.equal(s.events.filter((e) => e.event === "resume").length, 1);
+  });
+}
+
+test("recheckScout holds a flag removed on the base branch or with an open PR", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "recheck-"));
+  const git = (...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe" });
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(dir, "flags.go"), "var x = flagA\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "init");
+  const base = { repoDir: dir, baseBranch: "main", listOpen: async () => [] as string[] };
+  assert.equal(await recheckScout({ ...base, flag: "flagA" }), undefined);
+  assert.equal(await recheckScout({ ...base, flag: "flagGone" }), "flag already removed on the base branch");
+  assert.match((await recheckScout({ ...base, flag: "flagA", listOpen: async () => ["sundown/flagA"] }))!, /pull request is already open/);
 });

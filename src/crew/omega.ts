@@ -243,7 +243,9 @@ export async function runWorker(opts: {
     }
 
     const results: Record<string, Json> = {};
-    for (const n of skipped) results[n] = (checkpoint.state.nodes[n]?.content ?? null) as Json;
+    // On a graph, a loop pass clears completion marks, so restore every node's newest output (steps read only earlier ones).
+    const restored = graph ? steps.filter((s) => checkpoint?.state?.nodes?.[s.name]?.content !== undefined).map((s) => s.name) : skipped;
+    for (const n of restored) results[n] = (checkpoint.state.nodes[n]?.content ?? null) as Json;
     let stepError: string | undefined;
     let workflowRunId: string | undefined;
 
