@@ -17,18 +17,21 @@ Not source code: steps for Akshansh. Rules: agents run unattended at least 6 hou
 
 The organic fill: `--night` reads `sundown.night.yml` (an ordered repo list of target names, `endTime`, `flagEstimateMin`) and ignores `--target`. Preflight checks every repo on the list up front (Docker image, clone present, origin, clean; Sonar token and Tirion sign-in once), and labels are ensured per repo at start. Check it yourself with `node src/cli/preflight.ts --night`. Scout scans repo 1, the crew clears its safe flags, then Scout moves to the next repo. No rescans, no waiting to fill time. The night stops at the end time or when the list runs out, and never starts a flag whose estimate (`flagEstimateMin`) would pass the end time. A flag already running is never interrupted. The Morning Report says why the night ended (`repos_exhausted`, `end_time`, `budget`, `limit_exhausted`, `error` or `stopped`, from the `night_end` log event). To add repos, add target names to the list.
 
+Optional, in a second terminal: `node src/cli/watch.ts` and open http://127.0.0.1:4400/ for a live view (read-only, loopback only). Omega switches come from `sundown.omega.json` (all on); `SUNDOWN_OMEGA_OFF=1` in the environment of the start command runs the earlier path instead. The switches a night starts with are fixed in its `meta.json`, so a resume keeps them.
+
 ## One real unplug (for the video and the log)
 
-Around hour 2, with a flag mid-edit (a `surgeon` or `court` step running), hard-kill the run process tree yourself (Task Manager, end process tree on the node process; not Docker). The supervisor restarts it with `resume`. Check the log shows `resume`/`supervisor_restart` and that steps already finished are skipped. Screen-record this (OBS). This is the real pull-the-plug, on top of the scripted `make plug-test`.
+Around hour 2, with a flag mid-edit (a `surgeon` or `court` step running), hard-kill the run process tree yourself (Task Manager, end process tree on the node process; not Docker). The supervisor restarts it with `resume`. Check the log shows `resume`/`supervisor_restart` and that steps already finished are skipped. With the switches on, a kill during a Court send-back pass resumes in that pass, and a kill during Scout's scan resumes at the next `examine-NNN` step. Screen-record this (OBS). This is the real pull-the-plug, on top of the scripted `make plug-test`.
 
 ## During the night
 
-Do not touch the target clone, the branch, or the forks. Do not merge anything. If it stops for good, look at `runs/<date>/<id>.supervisor.log` first.
+Do not touch the target clone, the branch, or the forks. Do not merge anything. A `heartbeat` event appears every 10 minutes, also during a usage-limit wait; a gap longer than that in the log means the run is stuck. If it stops for good, look at `runs/<date>/<id>.supervisor.log` first.
 
 ## In the morning
 
 1. Open `runs/<date>/report/index.html`; check every PR link opens and the SonarQube gate matches the PR.
 2. Commit the official run. `.gitignore` keeps `runs/*` local (practice and trial runs) except folders named `runs/official-*/`. Copy the official run's folder: `cp -r runs/<date> runs/official-<date>`, then `git add runs/official-<date>` (log `<id>.jsonl`, report; no `.env`, no tokens). Do not edit the log by hand. Leave `runs/omega/` (checkpoints) uncommitted.
 3. Publish the night: `node src/cli/publish.ts --log runs/<date>/<id>.jsonl`. It generates the report, pushes only the Pages branch (default `gh-pages`, via a temporary git worktree; your working tree and branch are untouched) with `runs/<date>/{index.html,log.html,<id>.jsonl,night.json}` plus the rebuilt root `index.html`, waits until `<pages-url>runs/<date>/index.html` is live (`--wait-sec 600`, `--poll-sec 15`; exit 3 on timeout), then posts `slack.txt` to Slack if `SLACK_WEBHOOK_URL` (an `https://hooks.slack.com/` url) is set; unset means "Slack skipped", not an error. Add `--dry-run` to do everything except the push and the Slack post. The repo is public, so the published log and report are public too. Exit codes: 2 bad arguments, 3 page not live, 4 Slack failed.
-4. Check main's SonarQube gate again after the commit.
-5. Revoke the personal Sonar token (expires Jan 18) after the hackathon.
+4. List the Omega run store if you want to see it: `npx @future-agi/omega workflow list --run-store runs/crew/<id>/omega/workflow-runs.json` (the store is unencrypted). A hard-killed process saves no record; the resumed one does.
+5. Check main's SonarQube gate again after the commit.
+6. Revoke the personal Sonar token (expires Jan 18) after the hackathon.
