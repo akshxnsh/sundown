@@ -11,7 +11,7 @@ export const CHECK_DEPENDS_ON: Record<string, readonly string[]> = {
 };
 
 /** `skipped (build failed)` when a dependency of `name` failed in `results`, else undefined. */
-function skipDetail(name: string, results: Check[]): string | undefined {
+export function skipDetail(name: string, results: Check[]): string | undefined {
   for (const dep of CHECK_DEPENDS_ON[name] ?? []) {
     if (results.some((c) => c.name === dep && !c.passed && !c.skipped)) return `skipped (${dep} failed)`;
   }
@@ -19,7 +19,7 @@ function skipDetail(name: string, results: Check[]): string | undefined {
 }
 
 /** Adds a skipped entry for each listed check that has no result because a dependency failed. */
-function withSkips(results: Check[], names: Check["name"][]): Check[] {
+export function withSkips(results: Check[], names: Check["name"][]): Check[] {
   const out = [...results];
   for (const name of names) {
     if (out.some((c) => c.name === name)) continue;
@@ -85,6 +85,90 @@ export function verdictLogData(v: CourtVerdict): Record<string, unknown> {
   const summary = failed.map((c) => `${c.name}: ${c.detail.slice(0, 200)}`).join("; ");
   const reason = v.reasonForSurgeon?.trim() || summary;
   return { outcome: v.outcome, attempt: v.attempt, failedChecks: failed.map((c) => c.name), ...(reason ? { reason } : {}) };
+}
+
+type CourtLog = CourtLoopOpts["log"];
+
+/** Runs Sonar on the PR head and retries infra failures (of Sonar or of the local checks) up to maxInfraRetries times. `local` is the first local result set. */
+export async function waitSonarWithInfraRetry(o: {
+  pr: CourtPr; sonar: CourtLoopOpts["sonar"]; local: Check[]; rerunLocal(): Promise<Check[]>; log: CourtLog; flag: string; attempt: number;
+  sleep(ms: number): Promise<void>; infraWaitMs: number; maxInfraRetries: number;
+}): Promise<{ checks: Check[]; sonarMs: number }> {
+  const runSonar = async (): Promise<Check> => {
+    try {
+      return await o.sonar(o.pr);
+    } catch (e) {
+      // Error name only: the message may carry URLs or tokens.
+      return { name: "sonar", passed: false, infra: true, detail: `SonarQube check failed (${e instanceof Error ? e.name : "error"})` };
+    }
+  };
+  const t0 = Date.now();
+  let local = o.local;
+  let sonar = await runSonar();
+  let sonarMs = Date.now() - t0;
+  for (let retry = 0; retry < o.maxInfraRetries; retry++) {
+    const retryable = [...local, sonar].filter((c) => !c.passed && c.infra && !c.timedOut);
+    if (!retryable.length) break;
+    for (const c of retryable) o.log.write({ agent: "court", event: "infra_retry", flag: o.flag, data: { check: c.name, attempt: o.attempt, retry: retry + 1 } } as NewLogEvent);
+    await o.sleep(o.infraWaitMs);
+    if (local.some((c) => !c.passed && c.infra && !c.skipped)) local = await o.rerunLocal();
+    if (retryable.some((c) => c.name === "sonar")) {
+      const t1 = Date.now();
+      sonar = await runSonar();
+      sonarMs = Date.now() - t1;
+    }
+  }
+  return { checks: [...local, sonar], sonarMs };
+}
+
+/** Logs send_back and the lesson; returns the reason for Surgeon with every Sonar issue key in it. */
+export async function sendBack(o: { flag: string; attempt: number; checks: Check[]; reason: CourtLoopOpts["reason"]; onLesson?: CourtLoopOpts["onLesson"]; log: CourtLog }): Promise<string> {
+  const failed = o.checks.filter((c) => !c.passed && !c.skipped);
+  let text = await o.reason(o.checks);
+  o.log.write({
+    agent: "court",
+    event: "send_back",
+    flag: o.flag,
+    data: {
+      attempt: o.attempt,
+      failedChecks: failed.map((c) => c.name),
+      sonarIssueKeys: failed.flatMap((c) => c.sonarIssueKeys ?? []),
+    },
+  });
+  const first = failed[0];
+  if (first) {
+    const lesson = first.sonarIssueKeys?.length ? `SonarQube issues ${first.sonarIssueKeys.join(", ")}` : (first.detail.split("\n")[0] ?? "");
+    try {
+      await o.onLesson?.(first.name, lesson);
+    } catch {
+      // a failing lesson write never fails a flag
+    }
+  }
+  // Sonar issue keys must reach the surgeon even if the reason writer dropped them.
+  const missing = failed.flatMap((c) => c.sonarIssueKeys ?? []).filter((k) => !text.includes(k));
+  if (missing.length) text += `\nSonarQube issue keys: ${missing.join(", ")}`;
+  return text;
+}
+
+/** The held verdict for infra failures (Sonar timeout or unavailable, tool errors); real failures stay visible next to them. */
+export function infraHold(o: { checks: Check[]; attempt: number; prUrl?: string; sonarMs: number; headSha: string; log: CourtLog; flag: string }): CourtVerdict {
+  const lines = o.checks.filter((c) => !c.passed && c.infra).map((c) => {
+    if (c.name !== "sonar") return c.detail;
+    const secs = Math.round(o.sonarMs / 1000);
+    if (c.timedOut) {
+      o.log.write({ agent: "court", event: "sonar_timeout", flag: o.flag, data: { attempt: o.attempt, headSha: o.headSha, detail: c.detail } } as NewLogEvent);
+      return `SonarQube timed out or was unavailable for head ${o.headSha} after ${secs}s: ${c.detail}`;
+    }
+    return `SonarQube result unavailable for head ${o.headSha}: ${c.detail}`;
+  });
+  const real = o.checks.filter((c) => !c.passed && !c.infra && !c.skipped).map((c) => `Check "${c.name}" failed: ${c.detail}`);
+  return {
+    outcome: "held",
+    attempt: o.attempt,
+    checks: o.checks,
+    ...(o.prUrl ? { prUrl: o.prUrl } : {}),
+    reasonForSurgeon: [...lines, ...real].join("\n"),
+  };
 }
 
 export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
@@ -236,28 +320,9 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
     const sequentialMs = localMs + sonarMs;
     ev("court_timing", { attempt, localMs, sonarMs, waitedMs, wallMs, sequentialMs, savedMs: Math.max(0, sequentialMs - wallMs) });
 
-    const infra = checks.filter((c) => !c.passed && c.infra);
-    if (infra.length) {
-      const sha = sonarRun.pr.headSha;
-      const lines = infra.map((c) => {
-        if (c.name !== "sonar") return c.detail;
-        const secs = Math.round(sonarMs / 1000);
-        if (c.timedOut) {
-          ev("sonar_timeout", { attempt, headSha: sha, detail: c.detail });
-          return `SonarQube timed out or was unavailable for head ${sha} after ${secs}s: ${c.detail}`;
-        }
-        return `SonarQube result unavailable for head ${sha}: ${c.detail}`;
-      });
-      // Real failures stay visible next to the infra one.
-      const real = checks.filter((c) => !c.passed && !c.infra && !c.skipped).map((c) => `Check "${c.name}" failed: ${c.detail}`);
+    if (checks.some((c) => !c.passed && c.infra)) {
       o.state?.clear?.();
-      return {
-        outcome: "held",
-        attempt,
-        checks,
-        ...(prUrl ? { prUrl } : {}),
-        reasonForSurgeon: [...lines, ...real].join("\n"),
-      };
+      return infraHold({ checks, attempt, prUrl, sonarMs, headSha: sonarRun.pr.headSha, log: o.log, flag: o.flag });
     }
 
     const verdict = decideVerdict({ checks, attempt, maxRetries });
@@ -267,30 +332,7 @@ export async function runCourtLoop(o: CourtLoopOpts): Promise<CourtVerdict> {
       return verdict;
     }
 
-    const failed = checks.filter((c) => !c.passed && !c.skipped);
-    retryReason = await o.reason(checks);
-    o.log.write({
-      agent: "court",
-      event: "send_back",
-      flag: o.flag,
-      data: {
-        attempt,
-        failedChecks: failed.map((c) => c.name),
-        sonarIssueKeys: failed.flatMap((c) => c.sonarIssueKeys ?? []),
-      },
-    });
-    const first = failed[0];
-    if (first) {
-      const text = first.sonarIssueKeys?.length ? `SonarQube issues ${first.sonarIssueKeys.join(", ")}` : (first.detail.split("\n")[0] ?? "");
-      try {
-        await o.onLesson?.(first.name, text);
-      } catch {
-        // a failing lesson write never fails a flag
-      }
-    }
-    // Sonar issue keys must reach the surgeon even if the reason writer dropped them.
-    const missing = failed.flatMap((c) => c.sonarIssueKeys ?? []).filter((k) => !retryReason!.includes(k));
-    if (missing.length) retryReason += `\nSonarQube issue keys: ${missing.join(", ")}`;
+    retryReason = await sendBack({ flag: o.flag, attempt, checks, reason: o.reason, onLesson: o.onLesson, log: o.log });
     persist(attempt + 1, false, retryReason);
   }
 }
