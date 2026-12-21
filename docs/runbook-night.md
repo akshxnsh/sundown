@@ -29,5 +29,6 @@ Do not touch the target clone, the branch, or the forks. Do not merge anything. 
 
 1. Open `runs/<date>/report/index.html`; check every PR link opens and the SonarQube gate matches the PR.
 2. Commit the official run. `.gitignore` keeps `runs/*` local (practice and trial runs) except folders named `runs/official-*/`. Copy the official run's folder: `cp -r runs/<date> runs/official-<date>`, then `git add runs/official-<date>` (log `<id>.jsonl`, report; no `.env`, no tokens). Do not edit the log by hand. Leave `runs/omega/` (checkpoints) uncommitted.
-3. Check main's SonarQube gate again after the commit.
-4. Revoke the personal Sonar token (expires Jan 18) after the hackathon.
+3. Publish the night: `node src/cli/publish.ts --log runs/<date>/<id>.jsonl`. It generates the report, pushes only the Pages branch (default `gh-pages`, via a temporary git worktree; your working tree and branch are untouched) with `runs/<date>/{index.html,log.html,<id>.jsonl,night.json}` plus the rebuilt root `index.html`, waits until `<pages-url>runs/<date>/index.html` is live (`--wait-sec 600`, `--poll-sec 15`; exit 3 on timeout), then posts `slack.txt` to Slack if `SLACK_WEBHOOK_URL` (an `https://hooks.slack.com/` url) is set; unset means "Slack skipped", not an error. Add `--dry-run` to do everything except the push and the Slack post. The repo is public, so the published log and report are public too. Exit codes: 2 bad arguments, 3 page not live, 4 Slack failed.
+4. Check main's SonarQube gate again after the commit.
+5. Revoke the personal Sonar token (expires Jan 18) after the hackathon.
