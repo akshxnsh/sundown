@@ -1,4 +1,4 @@
-# The real unplug for the video and the log: hard-kills ONLY the `run.ts start` process tree. The supervisor (night.mjs) and Docker stay up,
+# The real unplug for the video and the log: hard-kills ONLY the `run.ts start` (or `resume`) process tree of this checkout. The supervisor (night.mjs) and Docker stay up,
 # so the supervisor restarts the run with `resume`. Not Sundown source. Run it from a NEW PowerShell window while a Surgeon or Court step is running.
 # Usage:  .\scripts\pull-plug.ps1 [-WaitSec 60] [-RunId night-YYYY-MM-DD] [-DryRun]
 #   -DryRun  lists the processes it would kill and the supervisor log it would read; kills nothing (safe to test any time).
@@ -12,9 +12,11 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $taskkill = Join-Path ($(if ($env:SystemRoot) { $env:SystemRoot } else { "C:\Windows" })) "System32\taskkill.exe"
 
 function Get-RunProcess {
-  # Same filter as the runbook: only node.exe whose command line is src/cli/run.ts start.
+  # Only node.exe running this checkout's src/cli/run.ts. The supervisor starts it with an absolute path under $root, so another
+  # checkout's run is left alone. A path with spaces is quoted on the command line (run.ts" start), so the closing quote is allowed,
+  # and a restarted worker runs `resume`, not `start`.
   Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
-    Where-Object { $_.CommandLine -match 'src[\\/]cli[\\/]run\.ts start' }
+    Where-Object { $_.CommandLine -match 'src[\\/]cli[\\/]run\.ts"?\s+(start|resume)(\s|$)' -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
 }
 function Get-SupervisorLog {
   $runs = Join-Path $root "runs"
@@ -26,7 +28,7 @@ function Get-SupervisorLog {
 
 $targets = @(Get-RunProcess)
 if ($targets.Count -eq 0) {
-  Write-Host "No 'run.ts start' process found. Is the night running?" -ForegroundColor Red
+  Write-Host "No 'run.ts start|resume' process found. Is the night running?" -ForegroundColor Red
   exit 1
 }
 $sup = Get-SupervisorLog
