@@ -4,7 +4,7 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { FileWorkflowRunStore } from "@future-agi/omega-core";
@@ -29,6 +29,10 @@ export interface WatchOptions {
 }
 
 export const STALE_MS = 15 * 60 * 1000;
+
+// Mirrors the default pages URL in src/cli/publish.ts.
+const DEFAULT_PAGES_URL = "https://akshxnsh.github.io/sundown/";
+const RUN_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface WatchView {
   live: boolean;
@@ -323,6 +327,13 @@ function viewOf(opts: WatchOptions, runsDir: string, tail: Tail, state: WatchSta
   };
 }
 
+/** The published report of this run, only once the log says publishing worked. */
+function reportOf(tail: Tail, state: WatchState): { url: string } | null {
+  if (state.publish?.ok !== true) return null;
+  const date = [basename(dirname(tail.logFile)), String(tail.events[0]?.ts).slice(0, 10)].find((d) => RUN_DATE.test(d));
+  return date ? { url: `${DEFAULT_PAGES_URL}runs/${date}/` } : null;
+}
+
 async function buildState(opts: WatchOptions, runsDir: string, tail: Tail): Promise<unknown> {
   advance(runsDir, tail);
   const state = reduceEvents(tail.events, { runId: tail.runId, now: (opts.now ?? (() => new Date()))() });
@@ -331,6 +342,7 @@ async function buildState(opts: WatchOptions, runsDir: string, tail: Tail): Prom
   return {
     ...(opts.liveView ? { view: viewOf(opts, runsDir, tail, state, logMtime, runs) } : {}),
     ...state,
+    report: reportOf(tail, state),
     logUpdatedAt: logMtime >= 0 ? new Date(logMtime).toISOString() : null,
     servedAt: (opts.now ?? (() => new Date()))().toISOString(),
     omega: { runs },

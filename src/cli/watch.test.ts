@@ -394,3 +394,19 @@ test("liveView: pull-the-plug sequence on one run id never goes idle while the s
   assert.equal(e.finishedAt, at("00:50"));
   rmSync(root, { recursive: true, force: true });
 });
+
+test("report url appears only after a successful publish", async () => {
+  const { root, log } = setup();
+  const w = await startWatchServer({ runsDir: root, port: 0, now: () => NOW });
+  const report = async (): Promise<unknown> => (JSON.parse((await get(w.port, "/api/state")).body) as { report: unknown }).report;
+  try {
+    assert.equal(await report(), null);
+    appendFileSync(log, ev("supervisor_publish", undefined, { ok: true }));
+    assert.deepEqual(await report(), { url: "https://akshxnsh.github.io/sundown/runs/2026-12-21/" });
+    appendFileSync(log, ev("supervisor_publish", undefined, { ok: false, reason: "push refused" }));
+    assert.equal(await report(), null);
+  } finally {
+    await w.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
