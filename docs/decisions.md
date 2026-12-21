@@ -166,4 +166,10 @@ A held or still-open PR no longer claims "Tests passing with the flag on, before
 
 ## 2026-12-21 Phase 5.4: preflight checks
 Preflight now checks gh sign-in, that each container target's database container is running, at least 20 GiB free on each local directory's drive, and that runs/ is writable. Built by Tirion (docs/tirion-log, prompt prompts/omega-p5/p5-4-preflight.txt); planned and checked with Claude Code.
+<<<<<<< HEAD
 >>>>>>> 1c841a8 (Preflight: gh sign-in, database container, free disk, runs folder (Tirion, Claude Code))
+=======
+
+## 2026-12-21 Phase 5.2: heartbeat
+A heartbeat event (phase, flag, elapsed seconds) is written every 10 minutes during a run, so a quiet stretch such as a limit wait still shows signs of life. Built by Tirion (docs/tirion-log, prompt prompts/omega-p5/p5-2-heartbeat.txt); planned and checked with Claude Code.
+>>>>>>> ba60e64 (Heartbeat events during a run (Tirion, Claude Code))

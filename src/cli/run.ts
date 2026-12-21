@@ -20,6 +20,7 @@ import { defaultGitRun } from "../tools/git.ts";
 import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, checkTestIntegrity, runChecks123 } from "../agents/court.ts";
 import { writeReason } from "../agents/reason.ts";
 import { defineSundownCrew, handoffLog } from "../crew/crew.ts";
+import { startHeartbeat } from "../crew/heartbeat.ts";
 import { appendLesson, loadLessons } from "../crew/lessons.ts";
 import { Pacer, realSleep } from "../crew/pacing.ts";
 import type { Sleep } from "../crew/pacing.ts";
@@ -187,6 +188,8 @@ function openLog(env: RunEnv, meta: Meta): RunLogger {
 /** Works through the queued flags (one durable run each) and writes the run_summary event. */
 async function work(env: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<RunCounts> {
   const log = openLog(env, meta);
+  const hb = startHeartbeat({ log });
+  try {
   const crew = defineSundownCrew();
   const stepLog = handoffLog(env.wrapLog ? env.wrapLog(log) : log, crew);
   const deps = countingDeps(env.makeDeps(log, { crewDir: crewDir(env, meta.runId), runId: meta.runId, memoryDir: memoryDir(env) }), log);
@@ -201,12 +204,16 @@ async function work(env: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<Run
     limit: env.limit,
     limitsSec: env.limitsSec,
     retryHeld: true,
+    onPhase: (phase, flag) => hb.setPhase(phase, flag),
     ...(env.maxTotalWaitSec !== undefined ? { maxTotalWaitSec: env.maxTotalWaitSec } : {}),
   });
   const counts = summarize(log, meta.runId, entries, outcomes);
   const { queued, ready, held, send_backs, limit_pauses, tirion_calls } = counts;
   log.write({ agent: "system", event: "run_summary", data: { queued, ready, held, send_backs, limit_pauses, tirion_calls } });
   return counts;
+  } finally {
+    hb.stop();
+  }
 }
 
 export async function startRun(env: RunEnv, o: StartOpts): Promise<RunCounts> {
@@ -318,6 +325,8 @@ async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date, s
   const night = meta.night!;
   const firstEnv = envFor(night.repos[0]!);
   const log = openLog(firstEnv, meta);
+  const hb = startHeartbeat({ log });
+  try {
   const dir = crewDir(firstEnv, meta.runId);
   const statePath = join(dir, "night-state.json");
   const state: NightState = existsSync(statePath) ? (JSON.parse(readFileSync(statePath, "utf8")) as NightState) : { done: {} };
@@ -395,6 +404,7 @@ async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date, s
       limit: env.limit,
       limitsSec: env.limitsSec,
       retryHeld: true,
+      onPhase: (phase, flag) => hb.setPhase(phase, flag),
       canStart: () => {
         if (signal?.aborted) {
           refused = true;
@@ -429,6 +439,9 @@ async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date, s
   const { queued, ready, held, send_backs, limit_pauses, tirion_calls } = counts;
   log.write({ agent: "system", event: "run_summary", data: { queued, ready, held, send_backs, limit_pauses, tirion_calls } });
   return counts;
+  } finally {
+    hb.stop();
+  }
 }
 
 // ---- Real dependencies (used by the CLI only; tests inject fakes) ----

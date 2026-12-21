@@ -207,6 +207,8 @@ export interface LimitPauseOpts<T> {
   flag?: string;
   /** The step time limit; paused while waiting so waiting never counts against it. */
   timer?: PausableTimer;
+  /** Called with true when a limit wait starts and false when it ends. */
+  onWait?: (waiting: boolean) => void;
   /** Optional: turn a "successful" result that is really a limit or early stream error into error text. */
   resultError?: (result: T) => string | undefined;
 }
@@ -254,9 +256,11 @@ export async function withLimitPause<T>(fn: () => Promise<T>, opts: LimitPauseOp
     }
     opts.log.write({ agent: "system", event: "limit_pause", ...(opts.flag ? { flag: opts.flag } : {}), data: { waitSec, attempt, ...(until ? { until: until.toISOString() } : {}) } });
     opts.timer?.pause();
+    opts.onWait?.(true);
     try {
       await sleep(waitSec * 1000);
     } finally {
+      opts.onWait?.(false);
       opts.timer?.resume();
     }
     waited += waitSec;

@@ -145,6 +145,10 @@ export interface StepArgs {
   limit?: { sleep?: Sleep; backoffSec?: number[]; maxWaitSec?: number };
   /** Per-step limit overrides in seconds (tests use small values). */
   limitsSec?: Record<string, number>;
+  /** Phase changes: a step starts, or a limit wait starts/ends. */
+  onPhase?: (phase: string, flag: string) => void;
+  /** Step currently running (set by flagSteps). */
+  currentPhase?: { name: string };
 }
 
 /** Where runSurgeon saves the Tirion session id for a flag. */
@@ -169,7 +173,12 @@ function tirionCall<T>(a: StepArgs, timer: PausableTimer, fn: () => Promise<T>):
       await a.pacer?.beforeTirionCall();
       return fn();
     },
-    { log: a.log, flag: a.entry.flag, timer, ...(a.pacer ? { wall: a.pacer } : {}), ...a.limit },
+    {
+      log: a.log,
+      flag: a.entry.flag,
+      timer,
+      ...(a.onPhase ? { onWait: (w: boolean) => a.onPhase!(w ? "limit_wait" : a.currentPhase?.name ?? "running", a.entry.flag) } : {}),
+      ...(a.pacer ? { wall: a.pacer } : {}), ...a.limit },
   );
 }
 
@@ -281,7 +290,8 @@ export function heldFromResults(results: Record<string, Json>): { reason: string
 }
 
 /** The ordered Omega steps for one flag. A hold is a normal result: later steps skip and the loop moves on. */
-export function flagSteps(a: StepArgs, state: FlagState = {}): Step[] {
+export function flagSteps(a0: StepArgs, state: FlagState = {}): Step[] {
+  const a: StepArgs = { ...a0, currentPhase: { name: "running" } };
   const guarded = (name: string, body: (timer: PausableTimer, results: Record<string, Json>) => Promise<Json>): Step => ({
     name,
     async run(ctx) {
@@ -295,6 +305,8 @@ export function flagSteps(a: StepArgs, state: FlagState = {}): Step[] {
         }
       }
       if (state.heldReason) return { skipped: true, reason: state.heldReason };
+      a.currentPhase!.name = name;
+      a.onPhase?.(name, a.entry.flag);
       try {
         return await withTimeLimit(name, limitFor(name, a.limitsSec), (timer) => body(timer, ctx.results));
       } catch (e) {
@@ -341,13 +353,15 @@ export interface RunFlagsOpts {
   retryHeld?: boolean;
   /** Called before each flag starts; a returned reason means this flag and every later one are not started. */
   canStart?: (entry: QueueEntry) => string | undefined;
+  /** Called when a step starts (step name as phase) and around limit waits ("limit_wait"). */
+  onPhase?(phase: string, flag: string): void;
 }
 
 /** Runs one flag as a durable Omega run (resumable) and reports how it ended. */
 async function runOne(o: RunFlagsOpts, log: StepLog, entry: QueueEntry, runId: string, earlierReason?: string): Promise<FlagOutcome> {
     const flag = safeFlagName(entry.flag);
     const state: FlagState = earlierReason ? { earlierReason } : {};
-    const args: StepArgs = { target: o.target, entry, log, deps: o.deps, pacer: o.pacer, limit: o.limit, limitsSec: o.limitsSec };
+    const args: StepArgs = { target: o.target, entry, log, deps: o.deps, pacer: o.pacer, limit: o.limit, limitsSec: o.limitsSec, ...(o.onPhase ? { onPhase: o.onPhase } : {}) };
     const store = createRunStore(join(o.runsDir, runId));
     await submitFlagRun({ runId, flag, target: o.target.baseBranch }, store);
     await runWorker({ steps: flagSteps(args, state), store, log });
