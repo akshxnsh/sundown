@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { AgentWorkflowRunner, createOmega, defineWorkflow, inputStep, outputStep, tool, toolStep } from "@future-agi/omega-core";
 import { resolveInside, safeRef, safeSessionId } from "../validate.ts";
 import type { NewLogEvent } from "../log.ts";
+import { currentOmegaContext, omegaContext } from "./omegaContext.ts";
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 export interface RunRecord {
@@ -106,6 +107,15 @@ export function stepResults(runId: string, store: RunStore = lastStore ?? create
   return out;
 }
 
+/** The Omega role a Sundown step works as. */
+function roleOfStep(name: string): string | undefined {
+  if (name === "scout" || name.startsWith("examine-")) return "scout";
+  if (name === "surgeon" || name === "testMedic") return name;
+  if (name === "court" || name === "courtCheck" || name === "courtVerdict") return "court";
+  if (name === "report") return "nightEditor";
+  return undefined;
+}
+
 /** Process every unfinished run in the store. A failing step is recorded and leaves the run resumable. */
 export async function runWorker(opts: {
   steps: Step[];
@@ -134,6 +144,7 @@ export async function runWorker(opts: {
     const results: Record<string, Json> = {};
     for (const n of skipped) results[n] = (checkpoint.state.nodes[n]?.content ?? null) as Json;
     let stepError: string | undefined;
+    let workflowRunId: string | undefined;
 
     const tools = steps.map((step) =>
       tool({
@@ -144,7 +155,9 @@ export async function runWorker(opts: {
           if (signal?.aborted) throw new Error("aborted");
           log.write({ agent: "system", event: "step_start", flag: rec.flag, data: { step: step.name } });
           try {
-            const result = await step.run({ runId: rec.runId, flag: rec.flag, target: rec.target, results });
+            const role = roleOfStep(step.name);
+            const ctx = { ...currentOmegaContext(), flag: rec.flag, nodeId: step.name, ...(role !== undefined ? { role } : {}), ...(workflowRunId !== undefined ? { workflowRunId } : {}) };
+            const result = await omegaContext.run(ctx, () => step.run({ runId: rec.runId, flag: rec.flag, target: rec.target, results }));
             const json = JSON.parse(JSON.stringify(result ?? null)) as Json;
             results[step.name] = json;
             log.write({ agent: "system", event: "step_done", flag: rec.flag, data: { step: step.name } });
@@ -171,7 +184,8 @@ export async function runWorker(opts: {
     const cpFile = join(runDir(store, id), "checkpoint.json");
     const runner = new AgentWorkflowRunner({
       runtime: createOmega({ tools }).runtime,
-      onEvent: (event: { kind: string; checkpoint?: unknown }) => {
+      onEvent: (event: { kind: string; checkpoint?: unknown; workflowRunId?: string }) => {
+        if (event.kind === "workflow.started" && typeof event.workflowRunId === "string") workflowRunId = event.workflowRunId;
         if (event.kind === "workflow.checkpointed") writeAtomic(cpFile, event.checkpoint);
       },
     });

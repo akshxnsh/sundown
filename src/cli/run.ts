@@ -24,6 +24,8 @@ import { startHeartbeat } from "../crew/heartbeat.ts";
 import { appendLesson, loadLessons } from "../crew/lessons.ts";
 import { ALL_OFF, loadOmegaSwitches } from "../crew/omegaConfig.ts";
 import type { OmegaSwitches } from "../crew/omegaConfig.ts";
+import { configureOmegaWorkers } from "../crew/omegaWorkers.ts";
+import { omegaContext } from "../crew/omegaContext.ts";
 import { Pacer, realSleep } from "../crew/pacing.ts";
 import type { Sleep } from "../crew/pacing.ts";
 import { Budget, runFlags, sessionFilePath } from "../crew/steps.ts";
@@ -187,6 +189,12 @@ function summarize(log: RunLogger, runId: string, entries: QueueEntry[], outcome
   };
 }
 
+/** Once per run: Tirion worker supervision on or off, and the run id as ambient context. */
+function enableOmegaRun(runsRoot: string, runId: string, switches: OmegaSwitches): void {
+  configureOmegaWorkers({ enabled: switches.tirionWorker, omegaDir: join(runsRoot, "crew", runId, "omega") });
+  omegaContext.enterWith({ nightRunId: runId });
+}
+
 function openLog(env: RunEnv, meta: Meta): RunLogger {
   return createRunLog(resolve(env.runsRoot, meta.logPath), meta.runId, env.runsRoot) as unknown as RunLogger;
 }
@@ -235,6 +243,7 @@ export async function startRun(env: RunEnv, o: StartOpts): Promise<RunCounts> {
   if (existsSync(metaPath)) throw new Error(`run ${runId} already exists; use resume --run-id ${runId}`);
   const day = now().toISOString().slice(0, 10);
   const omega = env.omega ?? loadOmegaSwitches();
+  enableOmegaRun(env.runsRoot, runId, omega);
   const meta: Meta = {
     runId,
     omega,
@@ -259,6 +268,7 @@ export async function resumeRun(env: RunEnv, o: { runId: string }): Promise<RunC
   const metaPath = join(dir, "meta.json");
   if (!existsSync(metaPath)) throw new Error(`no run ${o.runId} to resume`);
   const meta = JSON.parse(readFileSync(metaPath, "utf8")) as Meta;
+  enableOmegaRun(env.runsRoot, meta.runId, meta.omega ?? ALL_OFF);
   const log = openLog(env, meta);
   log.write({ agent: "system", event: "run_resume", data: { target: meta.targetName } });
   const queuePath = join(dir, "queue.json");
@@ -310,6 +320,7 @@ export async function startNight(envFor: NightEnvFactory, o: NightStartOpts): Pr
   const metaPath = join(dir, "meta.json");
   if (existsSync(metaPath)) throw new Error(`run ${runId} already exists; use resume --run-id ${runId}`);
   const omega = env.omega ?? loadOmegaSwitches();
+  enableOmegaRun(env.runsRoot, runId, omega);
   const meta: Meta = {
     runId,
     omega,
@@ -328,6 +339,7 @@ export async function resumeNight(envFor: NightEnvFactory, o: { runId: string; r
   if (!existsSync(metaPath)) throw new Error(`no run ${o.runId} to resume`);
   const meta = JSON.parse(readFileSync(metaPath, "utf8")) as Meta;
   if (!meta.night) throw new Error(`run ${o.runId} is not a night run`);
+  enableOmegaRun(o.runsRoot, meta.runId, meta.omega ?? ALL_OFF);
   const first = envFor(meta.night.repos[0]!);
   openLog(first, meta).write({ agent: "system", event: "run_resume", data: { target: meta.targetName, night: meta.night } });
   return nightWork(envFor, meta, o.now ?? first.now ?? (() => new Date()), o.signal);
