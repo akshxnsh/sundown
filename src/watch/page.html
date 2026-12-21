@@ -72,7 +72,7 @@ function fmtDur(sec) {
 }
 function hhmm(iso) {
   var d = new Date(iso);
-  return isNaN(d) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 function renderHead(s) {

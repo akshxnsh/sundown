@@ -40,24 +40,29 @@ function asObj(v: unknown): Obj | undefined {
   return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : undefined;
 }
 
-function readJson(p: string): unknown {
+function inside(root: string, ...parts: string[]): string {
+  return resolveInside(root, join(root, ...parts));
+}
+
+function readJson(root: string, p: string): unknown {
   try {
-    return JSON.parse(readFileSync(p, "utf8")) as unknown;
+    return JSON.parse(readFileSync(resolveInside(root, p), "utf8")) as unknown;
   } catch {
     return undefined;
   }
 }
 
-function mtimeOf(p: string): number {
+function mtimeOf(root: string, p: string): number {
   try {
-    return statSync(p).mtimeMs;
+    return statSync(resolveInside(root, p)).mtimeMs;
   } catch {
     return -1;
   }
 }
 
-function pickRun(crew: string, wanted?: string): string | undefined {
-  if (wanted) return existsSync(join(crew, wanted, "meta.json")) ? wanted : undefined;
+function pickRun(runsDir: string, wanted?: string): string | undefined {
+  const crew = inside(runsDir, "crew");
+  if (wanted) return mtimeOf(runsDir, join(crew, safeSessionId(wanted), "meta.json")) >= 0 ? wanted : undefined;
   let best: { id: string; t: number } | undefined;
   for (const d of existsSync(crew) ? readdirSync(crew) : []) {
     try {
@@ -65,7 +70,7 @@ function pickRun(crew: string, wanted?: string): string | undefined {
     } catch {
       continue;
     }
-    const t = mtimeOf(join(crew, d, "meta.json"));
+    const t = mtimeOf(runsDir, join(crew, d, "meta.json"));
     if (t >= 0 && (!best || t > best.t)) best = { id: d, t };
   }
   return best?.id;
@@ -83,8 +88,8 @@ function parseLines(text: string, into: LogEvent[]): void {
   }
 }
 
-function readChunk(file: string, from: number, size: number): Buffer {
-  const fd = openSync(file, "r");
+function readChunk(root: string, file: string, from: number, size: number): Buffer {
+  const fd = openSync(resolveInside(root, file), "r");
   try {
     const buf = Buffer.alloc(size - from);
     readSync(fd, buf, 0, buf.length, from);
@@ -94,30 +99,36 @@ function readChunk(file: string, from: number, size: number): Buffer {
   }
 }
 
-function advance(t: Tail): void {
-  if (!existsSync(t.logFile)) return;
-  const size = statSync(t.logFile).size;
+function advance(root: string, t: Tail): void {
+  const file = resolveInside(root, t.logFile);
+  if (!existsSync(file)) return;
+  const size = statSync(file).size;
   if (size < t.offset) {
     t.offset = 0;
     t.events = [];
   }
   if (size === t.offset) return;
-  const buf = readChunk(t.logFile, t.offset, size);
+  const buf = readChunk(root, file, t.offset, size);
   const end = buf.lastIndexOf(10);
   if (end < 0) return;
   parseLines(buf.subarray(0, end).toString("utf8"), t.events);
   t.offset += end + 1;
 }
 
-function openTail(runsDir: string, crew: string, runId: string): Tail | undefined {
-  const meta = asObj(readJson(join(crew, runId, "meta.json")));
+function openTail(runsDir: string, runId: string): Tail | undefined {
+  const id = safeSessionId(runId);
+  const meta = asObj(readJson(runsDir, join(runsDir, "crew", id, "meta.json")));
   if (typeof meta?.logPath !== "string") return undefined;
-  return { runId, logFile: resolveInside(runsDir, join(runsDir, meta.logPath)), offset: 0, events: [] };
+  try {
+    return { runId: id, logFile: inside(runsDir, meta.logPath), offset: 0, events: [] };
+  } catch {
+    return undefined;
+  }
 }
 
-async function omegaRuns(crewRun: string): Promise<{ id: string; status: string; flag: string | null; steps: number }[]> {
+async function omegaRuns(runsDir: string, runId: string): Promise<{ id: string; status: string; flag: string | null; steps: number }[]> {
   try {
-    const file = join(crewRun, "omega", "workflow-runs.json");
+    const file = inside(runsDir, "crew", safeSessionId(runId), "omega", "workflow-runs.json");
     if (!existsSync(file)) return [];
     const list = await new FileWorkflowRunStore(file).list();
     return list.map((r) => {
@@ -137,11 +148,11 @@ function strList(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
 }
 
-function graphFor(crewRun: string, state: WatchState): unknown {
+function graphFor(runsDir: string, runId: string, state: WatchState): unknown {
   try {
     const flag = state.current?.flag ?? state.flags.filter((f) => f.status === "running").pop()?.flag;
     if (!flag) return null;
-    const cp = asObj(readJson(join(crewRun, "flags", safeFlagName(flag), "checkpoint.json")));
+    const cp = asObj(readJson(runsDir, join(runsDir, "crew", safeSessionId(runId), "flags", safeFlagName(flag), "checkpoint.json")));
     if (!cp) return null;
     const pass = cp.loopPass;
     return {
@@ -154,17 +165,16 @@ function graphFor(crewRun: string, state: WatchState): unknown {
   }
 }
 
-function tirionLive(crewRun: string): unknown {
-  const o = asObj(readJson(join(crewRun, "omega", "live-tirion.json")));
+function tirionLive(runsDir: string, runId: string): unknown {
+  const o = asObj(readJson(runsDir, join(runsDir, "crew", safeSessionId(runId), "omega", "live-tirion.json")));
   return o && !o.ended ? o : null;
 }
 
-async function buildState(opts: WatchOptions, crew: string, tail: Tail): Promise<unknown> {
-  advance(tail);
+async function buildState(opts: WatchOptions, runsDir: string, tail: Tail): Promise<unknown> {
+  advance(runsDir, tail);
   const state = reduceEvents(tail.events, { runId: tail.runId, now: (opts.now ?? (() => new Date()))() });
-  const crewRun = join(crew, tail.runId);
-  const logMtime = mtimeOf(tail.logFile);
-  return { ...state, logUpdatedAt: logMtime >= 0 ? new Date(logMtime).toISOString() : null, omega: { runs: await omegaRuns(crewRun) }, graph: graphFor(crewRun, state), tirion: tirionLive(crewRun) };
+  const logMtime = mtimeOf(runsDir, tail.logFile);
+  return { ...state, logUpdatedAt: logMtime >= 0 ? new Date(logMtime).toISOString() : null, omega: { runs: await omegaRuns(runsDir, tail.runId) }, graph: graphFor(runsDir, tail.runId, state), tirion: tirionLive(runsDir, tail.runId) };
 }
 
 function send(res: ServerResponse, code: number, type: string, body: string): void {
@@ -174,21 +184,20 @@ function send(res: ServerResponse, code: number, type: string, body: string): vo
 
 export async function startWatchServer(opts: WatchOptions): Promise<WatchServer> {
   const runsDir = resolve(opts.runsDir);
-  const crew = join(runsDir, "crew");
   const wanted = opts.runId === undefined ? undefined : safeSessionId(opts.runId);
   let tail: Tail | undefined;
 
   const current = (): Tail | undefined => {
-    const id = pickRun(crew, wanted);
+    const id = pickRun(runsDir, wanted);
     if (!id) return undefined;
-    if (!tail || tail.runId !== id) tail = openTail(runsDir, crew, id);
+    if (!tail || tail.runId !== id) tail = openTail(runsDir, id);
     return tail;
   };
 
   const api = async (res: ServerResponse): Promise<void> => {
     const t = current();
     if (!t) return send(res, 404, "application/json", '{"error":"no run found"}');
-    send(res, 200, "application/json", JSON.stringify(await buildState(opts, crew, t)));
+    send(res, 200, "application/json", JSON.stringify(await buildState(opts, runsDir, t)));
   };
 
   const server = createServer((req, res) => {

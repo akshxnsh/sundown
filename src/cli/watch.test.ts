@@ -73,6 +73,24 @@ test("serves state, page, 404, loopback only, writes nothing, sees appended line
   rmSync(root, { recursive: true, force: true });
 });
 
+test("a ../ meta.logPath or run id reads nothing", async () => {
+  const { root } = setup();
+  const outside = join(root, "..", `outside-${RUN}.jsonl`);
+  writeFileSync(outside, ev("step_start", "secret_flag", { step: "surgeon" }));
+  writeFileSync(join(root, "crew", RUN, "meta.json"), JSON.stringify({ runId: RUN, targetName: "t", logPath: `../outside-${RUN}.jsonl` }));
+  const w = await startWatchServer({ runsDir: root, port: 0 });
+  try {
+    const r = await get(w.port, "/api/state");
+    assert.equal(r.status, 404);
+    assert.ok(!r.body.includes("secret_flag"));
+  } finally {
+    await w.close();
+    rmSync(outside, { force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+  await assert.rejects(startWatchServer({ runsDir: root, runId: "..%2f..%2fx", port: 0 }));
+});
+
 test("rejects an unsafe run id", async () => {
   await assert.rejects(startWatchServer({ runsDir: tmpdir(), runId: "../x", port: 0 }));
 });
