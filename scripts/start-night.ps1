@@ -2,6 +2,8 @@
 # Not Sundown source; it only wraps the documented start block (docs/runbook-night.md).
 # Usage (from the Sundown folder):  .\scripts\start-night.ps1 [-Until HH:MM] [-Hours 6.5] [-Target grafana-go] [-RunId night-YYYY-MM-DD] [-DryRun]
 #   -Until   end time, local HH:MM (default: now + -Hours). Under 6 hours of run time is refused unless -AllowShort.
+#   -NightFile  a night file other than sundown.night.yml (for a rehearsal); passed to preflight and the run.
+#   -NoPublish  passes --no-publish to the supervisor: no Pages publish, Slack post or log archive (for a rehearsal).
 #   -DryRun  does the git, env and time checks, then prints what it would start. Starts nothing, runs no preflight.
 param(
   [string]$Until,
@@ -9,6 +11,8 @@ param(
   [string]$Target = "grafana-go",
   [string]$RunId,
   [switch]$AllowShort,
+  [string]$NightFile,
+  [switch]$NoPublish,
   [switch]$DryRun
 )
 $ErrorActionPreference = "Stop"
@@ -71,7 +75,10 @@ if ($Until) {
 $runHours = ($untilAt - $started).TotalHours
 if ($runHours -lt 6 -and -not $AllowShort) { Stop-Night ("end time {0} is only {1:N1} h away; the rules need at least 6 h. Use -AllowShort for a trial." -f $Until, $runHours) }
 $clipDir = "media\clips\$RunId"
-$nightArgs = @("scripts\night.mjs", "--target", $Target, "--run-id", $RunId, "--", "--night", "--until", $Until)
+if ($NightFile -and -not (Test-Path -LiteralPath $NightFile)) { Stop-Night "night file not found: $NightFile" }
+$ownArgs = @(); if ($NoPublish) { $ownArgs = @("--no-publish", "--no-archive") }
+$nightFileArgs = @(); if ($NightFile) { $nightFileArgs = @("--night-file", $NightFile) }
+$nightArgs = @("scripts\night.mjs", "--target", $Target, "--run-id", $RunId) + $ownArgs + @("--", "--night") + $nightFileArgs + @("--until", $Until)
 
 if ($DryRun) {
   Write-Host ""
@@ -81,7 +88,7 @@ if ($DryRun) {
   Write-Host "run id     : $RunId"
   Write-Host "TIRION_HOME: $env:TIRION_HOME"
   Write-Host "workspace  : $env:SUNDOWN_WORKSPACE_ROOT"
-  Write-Host "would run  : node src\cli\preflight.ts --night"
+  Write-Host "would run  : node src\cli\preflight.ts --night $($nightFileArgs -join ' ')"
   Write-Host "would open : recorder (-OutDir $clipDir), watch.ts, http://127.0.0.1:4400/"
   Write-Host "would run  : node $($nightArgs -join ' ')"
   exit 0
@@ -89,7 +96,7 @@ if ($DryRun) {
 
 # 4. Preflight: every check must pass.
 Write-Host "running preflight..."
-& node src\cli\preflight.ts --night
+& node src\cli\preflight.ts --night @nightFileArgs
 if ($LASTEXITCODE -ne 0) { Stop-Night "preflight failed (exit $LASTEXITCODE). Fix every FAIL line above and run this again." }
 
 # 5. Recorder, live page, browser. Each in its own window.
