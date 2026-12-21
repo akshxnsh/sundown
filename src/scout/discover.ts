@@ -1,7 +1,8 @@
 // Scout part 1: rules-based discovery of feature flags that are on by default.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import type { TargetConfig } from "../targets/config.ts";
+import { DEFAULT_STAGE_OK } from "../targets/config.ts";
+import type { FlagDiscovery, TargetConfig } from "../targets/config.ts";
 import { matchesGlob } from "../targets/glob.ts";
 import { resolveInside } from "../validate.ts";
 import { gitFirstSeen } from "./gitAge.ts";
@@ -16,18 +17,22 @@ export interface Candidate {
   owner?: string;
 }
 
-type Detector = (text: string, file: string) => Candidate[];
+type Detector = (text: string, file: string, stageOk: readonly string[]) => Candidate[];
 
 const DAY_MS = 86_400_000;
 const SKIP_DIRS = new Set([".git", "node_modules"]);
 
 const lineOf = (text: string, index: number) => text.slice(0, index).split("\n").length;
 
-/** Grafana-style registry.go: `{ Name: "x", Stage: FeatureStageGeneralAvailability, Expression: "true" }`. */
-const registryGo: Detector = (text, file) => {
-  // Blank comments (same length, newlines kept) so offsets and line numbers stay valid.
+/** Blanks comments (same length, newlines kept) so offsets and line numbers stay valid; strings are kept. */
+function blankComments(text: string): string {
   const blank = (s: string) => s.replace(/[^\n]/g, " ");
-  const clean = text.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|`[^`]*`/g, (s) => (s[0] === "/" ? blank(s) : s));
+  return text.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`[^`]*`/g, (s) => (s[0] === "/" ? blank(s) : s));
+}
+
+/** Grafana-style registry.go: `{ Name: "x", Stage: FeatureStageGeneralAvailability, Expression: "true" }`. */
+const registryGo: Detector = (text, file, stageOk) => {
+  const clean = blankComments(text);
   type Frame = { start: number; kids: Array<[number, number]> };
   const stack: Frame[] = [];
   const out: Candidate[] = [];
@@ -53,7 +58,7 @@ const registryGo: Detector = (text, file) => {
       const stage = /\bStage:\s*(?:\w+\.)?FeatureStage(\w+)/.exec(body);
       const expr = /\bExpression:\s*"([^"]*)"/.exec(body);
       if (!name || !stage || !expr) continue;
-      if (expr[1] !== "true" || stage[1] !== "GeneralAvailability") continue;
+      if (expr[1] !== "true" || !stageOk.includes(stage[1]!)) continue;
       // Offset in body differs from text once kids are collapsed; locate the name in the original span.
       const span = clean.slice(f.start, t.index);
       const at = f.start + (new RegExp(`\\bName:\\s*"${name[1]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`).exec(span)?.index ?? 0);
@@ -156,6 +161,45 @@ function readAges(path: string, read: (p: string) => string): Map<string, Date> 
 
 const GIT_AGE_RE = /^git(\s+log)?(:.+)?$/i;
 
+export interface CardEntry {
+  name: string;
+  file: string;
+  line: number;
+  stage?: string;
+  ok: boolean;
+}
+
+/** Flag card finder: one entry per flag name matched by fd.entryPattern; not ok if any registration's stage is not allowed. */
+export function readCardEntries(repoDir: string, fd: FlagDiscovery, readFile?: (p: string) => string): CardEntry[] {
+  if (!fd.entryPattern) return [];
+  const read = readFile ?? ((p: string) => readFileSync(p, "utf8"));
+  const stageOk = fd.stageOk ?? DEFAULT_STAGE_OK;
+  // "d" records group offsets, so the line reported is the name's.
+  const re = new RegExp(fd.entryPattern, "dgm");
+  const entries = new Map<string, CardEntry>();
+  for (const file of expandGlobs(repoDir, fd.globs)) {
+    const clean = blankComments(read(resolveInside(repoDir, file)));
+    // matchAll steps past empty matches by itself.
+    for (const m of clean.matchAll(re)) {
+      const name = m.groups?.name;
+      if (!name) continue;
+      const stage = m.groups!.stage;
+      // A stage group that exists but captured nothing cannot prove the stage is allowed.
+      const ok = !Object.hasOwn(m.groups!, "stage") || (stage !== undefined && stageOk.includes(stage));
+      const entry: CardEntry = { name, file, line: lineOf(clean, m.indices!.groups!.name![0]), ...(stage !== undefined ? { stage } : {}), ok };
+      const first = entries.get(name);
+      if (!first) {
+        entries.set(name, entry);
+      } else if (first.ok && !ok) {
+        first.ok = false;
+        if (stage === undefined) delete first.stage;
+        else first.stage = stage;
+      }
+    }
+  }
+  return [...entries.values()];
+}
+
 export function discoverFlags(o: {
   repoDir: string;
   target: TargetConfig;
@@ -164,7 +208,8 @@ export function discoverFlags(o: {
   gitAges?: typeof gitFirstSeen;
 }): Candidate[] {
   const read = o.readFile ?? ((p: string) => readFileSync(p, "utf8"));
-  const detect = pickDetector(o.target.flagDiscovery.onByDefault);
+  const fd = o.target.flagDiscovery;
+  const detect = fd.entryPattern ? null : pickDetector(fd.onByDefault);
   const now = o.now ?? new Date();
   const src = o.target.flagDiscovery.ageSource.trim();
   const isCsv = src.toLowerCase().endsWith(".csv");
@@ -172,10 +217,16 @@ export function discoverFlags(o: {
   let ages = isCsv ? readAges(resolveInside(o.repoDir, src), read) : new Map<string, Date>();
 
   const out: Candidate[] = [];
-  for (const file of expandGlobs(o.repoDir, o.target.flagDiscovery.globs)) {
-    const text = read(resolveInside(o.repoDir, file));
-    for (const c of detect(text, file)) {
-      out.push(c);
+  if (detect) {
+    for (const file of expandGlobs(o.repoDir, fd.globs)) {
+      const text = read(resolveInside(o.repoDir, file));
+      for (const c of detect(text, file, fd.stageOk ?? DEFAULT_STAGE_OK)) {
+        out.push(c);
+      }
+    }
+  } else {
+    for (const { ok, ...c } of readCardEntries(o.repoDir, fd, read)) {
+      if (ok) out.push(c);
     }
   }
   if (gitMatch) {

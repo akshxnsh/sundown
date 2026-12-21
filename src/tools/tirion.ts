@@ -10,6 +10,8 @@ import { omegaWorkersEnabled, runSupervisedCommand } from "../crew/omegaWorkers.
 
 const LIMIT_EXTRA_RE = /hit your limit|resets? (at )?\d|usage limit|5-hour limit|weekly limit/i;
 const STDERR_KEEP = 2048;
+// Events showing the model did something else; only these end a run of text_delta chunks.
+const TEXT_RUN_END = new Set(["tool_call_started", "tool_call_completed", "started"]);
 
 /** First line of the text that looks like a usage-limit message, if any. */
 function findLimitLine(text: string): string | undefined {
@@ -90,10 +92,10 @@ function safeCwd(dir: string): string {
 }
 
 /** Line-splits streamed jsonl stdout and folds the events into `out` (shared by the direct and worker paths). */
-function createJsonlParser(out: Attempt, o: TirionOpts): { push(chunk: string): void; end(): void } {
+export function createJsonlParser(out: Attempt, o: Pick<TirionOpts, "onSessionId">): { push(chunk: string): void; end(): void } {
   let buf = "";
   let firstLine = true;
-  let run = ""; // current contiguous run of text_delta chunks
+  let run = ""; // current run of text_delta chunks (one reply)
   let inText = false;
   const handle = (line: string) => {
     if (!line.trim()) return;
@@ -113,7 +115,7 @@ function createJsonlParser(out: Attempt, o: TirionOpts): { push(chunk: string): 
       out.finalText = run.trim();
       return;
     }
-    inText = false;
+    if (TEXT_RUN_END.has(ev?.type)) inText = false;
     if (ev?.type === "run_outcome") {
       const s = ev.data?.outcome?.status;
       if (typeof s === "string") out.outcomeStatus = s;

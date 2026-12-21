@@ -1,0 +1,5 @@
+TypeScript run directly by Node 22 (imports end in .ts), no new dependencies, node:test next to the source, hermetic tests, no suppression comments. Read only src/tools/tirion.ts (createJsonlParser) and its test file.
+
+BUG: Tirion's final reply gets truncated to its tail. createJsonlParser ends the current run of text_delta chunks on ANY other event, and Tirion emits bookkeeping events such as pricing_status (also reasoning_delta) in the middle of one reply. A real 2 KB JSON reply came back as only its last sentence.
+FIX: a text run ends only when the model does something else: a tool_call_started or tool_call_completed event, or a new `started` event (a new model request). Other events leave the run open. finalText stays the last run. Add a test for a reply split by pricing_status and reasoning_delta, and one showing text before a tool call is still dropped.
+Done check: run that test file, then `npm.cmd test`. Reply with the test summary and changed files only.
