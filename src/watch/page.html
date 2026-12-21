@@ -5,25 +5,56 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sundown live view</title>
 <style>
-:root { --bg:#f7f7f5; --fg:#1d1d1b; --mut:#6b6b66; --card:#fff; --line:#dddcd6; --acc:#2b6cb0; --ok:#2f855a; --err:#c53030; --warn:#c05621; }
+:root { --bg:#fff; --fg:#1f2328; --mut:#59636e; --line:#d8dee4; --band:#f3f4f6; --acc:#0969da; --ok:#1a7f37; --err:#cf222e; --warn:#b7791f; --okbg:#e6f4ea; --warnbg:#fdf3dc; --errbg:#fde8e8; --accbg:#ddf4ff; --mono:ui-monospace, SFMono-Regular, Consolas, monospace; }
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#16171a; --fg:#e8e8e4; --mut:#9a9a94; --card:#1f2024; --line:#33353b; --acc:#63a4e8; --ok:#48bb78; --err:#fc8181; --warn:#f6ad55; }
+  :root { --bg:#0d1117; --fg:#e6edf3; --mut:#9198a1; --line:#30363d; --band:#161b22; --acc:#4493f8; --ok:#3fb950; --err:#f85149; --warn:#d29922; --okbg:#12261a; --warnbg:#2b2111; --errbg:#2d1516; --accbg:#121d2f; }
 }
 * { box-sizing: border-box; }
-body { margin:0; padding:20px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
-main { max-width:1000px; margin:0 auto; display:grid; gap:14px; }
-section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
-h1 { font-size:18px; margin:0; display:flex; gap:10px; align-items:center; }
-h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:0 0 8px; }
+body { margin:0; padding:28px 20px 48px; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width:1000px; margin:0 auto; display:grid; grid-template-columns:minmax(0, 1fr); gap:20px; }
+header { border-bottom:4px solid var(--fg); padding-bottom:16px; }
+.top { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+h1 { font-size:28px; line-height:1.2; margin:0; }
+h2 { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--mut); margin:6px 0 8px; }
 .mut { color:var(--mut); }
-.dot { width:10px; height:10px; border-radius:50%; background:var(--mut); display:inline-block; }
-.dot.live { background:var(--ok); }
-.bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin:8px 0; }
-.bar > div { height:100%; background:var(--acc); width:0; }
+.pill { display:inline-flex; align-items:center; gap:6px; padding:1px 10px; border-radius:999px; font-size:12px; font-weight:700; white-space:nowrap; background:var(--band); color:var(--mut); }
+#pill { padding:2px 12px; font-size:13px; }
+.pill.p-ok { background:var(--okbg); color:var(--ok); }
+.pill.p-warn { background:var(--warnbg); color:var(--warn); }
+.pill.p-bad { background:var(--errbg); color:var(--err); }
+.pill.p-run { background:var(--accbg); color:var(--acc); }
+.dot { width:9px; height:9px; border-radius:50%; background:var(--mut); display:inline-block; }
+.dot.live { background:var(--ok); animation:pulse 1.4s ease-in-out infinite; }
+.sub { color:var(--mut); margin:4px 0 14px; overflow-wrap:anywhere; }
+.strip { display:flex; flex-wrap:wrap; row-gap:8px; margin-bottom:6px; }
+.strip div { padding:0 20px; border-left:1px solid var(--line); }
+.strip div:first-child { padding-left:0; border-left:0; }
+.strip b { font-size:30px; margin-right:6px; font-variant-numeric:tabular-nums; }
+.strip span { color:var(--mut); }
+.quiet { font-size:13px; color:var(--mut); }
+.bar { height:8px; background:var(--band); border:1px solid var(--line); border-radius:4px; overflow:hidden; margin:10px 0 4px; }
+.bar > div { height:100%; background:var(--fg); width:0; }
+.story { border:1px solid var(--line); border-left:6px solid var(--acc); background:var(--band); padding:14px 18px; }
+.story h2 { margin:0; font-size:11px; }
+.story p { margin:2px 0 0; font-size:21px; font-weight:600; overflow-wrap:anywhere; }
+.card { border:1px solid var(--line); border-left:6px solid var(--ok); }
+.card.down { border-left-color:var(--warn); }
+.card .band { background:var(--band); padding:10px 14px; display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; font-size:16px; font-weight:700; }
+.card .band span { font-size:13px; font-weight:400; }
+.kv { display:flex; flex-wrap:wrap; border-top:1px solid var(--line); }
+.kv div { flex:1 1 170px; padding:10px 14px; }
+.kv b { display:block; font-size:22px; font-variant-numeric:tabular-nums; }
+.kv span, .kv small { display:block; color:var(--mut); font-size:12px; }
+.kv .amber { color:var(--warn); }
+.repeated { padding:0 14px 10px; font-size:12px; color:var(--mut); overflow-wrap:anywhere; }
+.report { border:1px solid var(--ok); background:var(--okbg); padding:14px 18px; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; }
+.report strong { display:block; font-size:17px; color:var(--ok); }
+.report a { font-weight:700; color:var(--fg); }
+.publishFail { border:1px solid var(--warn); background:var(--warnbg); color:var(--warn); padding:8px 14px; font-size:13px; }
 .graph { display:grid; grid-template-columns:repeat(11, auto); justify-content:start; align-items:center; gap:6px 6px; overflow-x:auto; overflow-y:hidden; padding:2px 0 8px; }
-.node { padding:6px 10px; border:2px solid var(--line); border-radius:6px; white-space:nowrap; text-align:center; }
-.node.done { background:var(--acc); border-color:var(--acc); color:#fff; }
-.node.run { border-color:var(--acc); }
+.node { padding:6px 12px; border:2px solid var(--line); border-radius:6px; white-space:nowrap; text-align:center; font:13px var(--mono); }
+.node.done { background:var(--fg); border-color:var(--fg); color:var(--bg); }
+.node.run { border-color:var(--acc); color:var(--acc); font-weight:700; }
 .arrow { color:var(--mut); text-align:center; }
 .back { grid-row:2; grid-column:3 / 10; height:26px; margin:0 28px; border:2px dashed var(--line); border-top:none; border-radius:0 0 8px 8px; position:relative; color:var(--mut); font-size:12px; text-align:center; line-height:30px; }
 .back::before { content:"▲"; position:absolute; left:-8px; top:-12px; font-size:12px; line-height:1; color:var(--line); }
@@ -32,37 +63,54 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(-
 .back.live { animation:pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity:.45; } }
 .ok { color:var(--ok); }
-.chips { display:flex; flex-wrap:wrap; gap:6px 14px; margin-top:6px; font-size:13px; }
-code { font:12px ui-monospace, Consolas, monospace; }
-pre { margin:0; font:12px/1.4 ui-monospace, Consolas, monospace; white-space:pre-wrap; word-break:break-word; max-height:260px; overflow:auto; }
+.chips { display:flex; flex-wrap:wrap; gap:4px 14px; margin-top:4px; }
+code { font:12px var(--mono); }
+pre { margin:0; border:1px solid var(--line); background:var(--band); padding:10px 14px; font:12px/1.4 var(--mono); white-space:pre-wrap; word-break:break-word; max-height:260px; overflow:auto; }
 table { width:100%; border-collapse:collapse; }
-th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); }
-th { color:var(--mut); font-weight:500; }
-a { color:var(--acc); }
+th, td { text-align:left; vertical-align:top; padding:8px 10px; border-bottom:1px solid var(--line); }
+th { color:var(--mut); font-size:12px; font-weight:600; }
+#flags td:first-child { font:13px var(--mono); overflow-wrap:anywhere; }
+#flags td:last-child { overflow-wrap:anywhere; }
+#flags .reason { display:block; font-size:12px; color:var(--mut); }
+#graphFlag { font-family:var(--mono); text-transform:none; letter-spacing:0; }
+a { color:var(--fg); }
 .err { color:var(--err); }
-ul { list-style:none; margin:0; padding:0; max-height:340px; overflow:auto; }
-li { padding:2px 0; }
-.hidden { display:none; }
-.banner { padding:12px 16px; border-radius:8px; border:1px solid var(--line); background:var(--card); font-weight:600; }
+ul { list-style:none; margin:0; padding:0; max-height:340px; overflow:auto; border:1px solid var(--line); }
+ul:empty { display:none; }
+li { padding:5px 14px; border-bottom:1px solid var(--band); overflow-wrap:anywhere; }
+.hidden { display:none !important; }
+.banner { padding:12px 16px; border:1px solid var(--line); border-left-width:6px; background:var(--band); font-weight:600; }
 .banner.idle { font-size:18px; }
-.banner.warn { border-color:var(--warn); color:var(--warn); }
+.banner.warn { border-color:var(--warn); background:var(--warnbg); color:var(--warn); }
 .banner.note { font-weight:400; color:var(--acc); }
+#banners:empty { display:none !important; }
 .dot.amber { background:var(--warn); }
-main.stale > section { opacity:.55; filter:grayscale(1); }
-main.stale .dot.live { background:var(--mut); }
-button { font:inherit; margin-left:auto; cursor:pointer; }
+main.stale > header, main.stale > section { opacity:.55; filter:grayscale(1); }
+main.stale .dot.live { background:var(--mut); animation:none; }
+button { font:inherit; font-size:13px; margin-left:auto; cursor:pointer; }
+@media (max-width:720px) {
+  body { padding:18px 12px 32px; }
+  th:nth-child(2), td:nth-child(2), th:nth-child(5), td:nth-child(5) { display:none; }
+  th, td { padding:6px; }
+  .strip div { padding:0 12px; }
+}
 </style>
 </head>
 <body>
 <main id="main">
+  <div id="report" class="hidden"></div>
   <div id="banners" style="display:grid;gap:14px"></div>
-  <section id="head">
-    <h1><span id="dot" class="dot"></span><span id="runId">Sundown</span><button id="reset" class="hidden" type="button">Reset view</button></h1>
+  <header id="head">
+    <div class="top"><h1>Sundown live run</h1><span id="pill" class="pill"><span id="dot" class="dot"></span><span id="pillText">Idle</span></span><button id="reset" class="hidden" type="button">Reset view</button></div>
+    <div class="sub"><span id="runId">Sundown</span><span id="sub"></span></div>
     <div class="mut hidden" id="resetHint"></div>
+    <div class="strip hidden" id="totals"></div>
     <div class="bar"><div id="prog"></div></div>
-    <div class="mut" id="meta"></div>
-    <div class="chips mut" id="chips"></div>
-  </section>
+    <div class="quiet" id="meta"></div>
+    <div class="chips quiet" id="chips"></div>
+  </header>
+  <section id="storyBox" class="story hidden"><h2>Right now</h2><p id="story"></p></section>
+  <section id="crashBox" class="hidden"><h2>Crash proof</h2><div id="crash" class="card"></div></section>
   <section><h2>Now</h2><div id="now" class="mut">idle</div></section>
   <section id="scoutBox" class="hidden"><h2>Scout</h2><div id="scout"></div></section>
   <section><h2>Omega graph <span id="graphFlag"></span></h2><div id="graph" class="graph"></div><div id="pass" class="mut"></div></section>
@@ -75,6 +123,8 @@ button { font:inherit; margin-left:auto; cursor:pointer; }
 "use strict";
 var NODES = ["scout", "surgeon", "courtCheck", "testMedic", "courtVerdict", "report"];
 var PR_RE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
+var REPORT_RE = /^https:\/\/akshxnsh\.github\.io\/sundown\/runs\/\d{4}-\d{2}-\d{2}\/$/;
+var STATUS = { ready: ["PR ready", "p-ok"], held: ["Held", "p-warn"], running: ["Working", "p-run"], queued: ["Queued", ""], failed: ["Failed", "p-bad"] };
 var STALE_MS = 15 * 60 * 1000;
 var lastSize = -1, lastGrowth = Date.now();
 var KEY = "sundown.resetAt";
@@ -129,6 +179,117 @@ function renderHead(s) {
   chip(box, "resumed after restart", String(c.restarts || 0) + (c.resumes ? " · " + c.resumes + " Omega run" + (c.resumes === 1 ? "" : "s") + " picked up from checkpoint" : ""), (c.restarts || c.resumes) ? "ok" : "");
   chip(box, "last updated", s.logUpdatedAt ? hhmmss(s.logUpdatedAt) : "—");
   chip(box, "checked", hhmmss(s.servedAt || new Date().toISOString()));
+}
+
+function renderSub(s) {
+  var parts = [];
+  if (s.repo) parts.push("repo " + s.repo);
+  if (s.startedAt) parts.push("started " + hhmm(s.startedAt));
+  if (s.endAtIso) parts.push("ends " + hhmm(s.endAtIso));
+  parts.push("checked " + hhmmss(s.servedAt || new Date().toISOString()));
+  $("sub").textContent = " · " + parts.join(" · ");
+}
+
+// The pill says what the dot shows, so it runs after renderView has had its say on the dot.
+function renderPill(s) {
+  var cls = $("dot").className;
+  var state = cls.indexOf("live") >= 0 ? ["Live", "p-ok"] : cls.indexOf("amber") >= 0 ? ["Worker restarting", "p-warn"] : [s && s.ended ? "Night finished" : "Idle", ""];
+  $("pillText").textContent = state[0];
+  $("pill").className = "pill " + state[1];
+}
+
+function renderTotals(s) {
+  var box = $("totals");
+  clear(box);
+  var t = s && s.totals;
+  box.className = t ? "strip" : "strip hidden";
+  if (!t) return;
+  function item(value, label) {
+    var d = el("div");
+    d.appendChild(el("b", value));
+    d.appendChild(el("span", label));
+    box.appendChild(d);
+  }
+  item(fmtDur(s.elapsedSec), "running");
+  item(t.prsReady, t.prsReady === 1 ? "PR ready" : "PRs ready");
+  item(t.flagsHeld, t.flagsHeld === 1 ? "flag held" : "flags held");
+  item(t.sendBacks, t.sendBacks === 1 ? "Court send-back" : "Court send-backs");
+  item(t.crashesSurvived, t.crashesSurvived === 1 ? "crash survived" : "crashes survived");
+}
+
+function renderStory(s) {
+  var text = s && s.story && s.story.text;
+  $("storyBox").className = text ? "story" : "story hidden";
+  $("story").textContent = text || "";
+}
+
+function later(sec) {
+  var s = Math.round(sec);
+  if (s < 60) return s + " s later";
+  var r = s % 60;
+  return Math.floor(s / 60) + "m " + (r < 10 ? "0" : "") + r + "s later";
+}
+
+function renderCrashes(s) {
+  var box = $("crash");
+  clear(box);
+  var list = s && Array.isArray(s.crashes) ? s.crashes : [];
+  $("crashBox").className = list.length ? "" : "hidden";
+  if (!list.length) return;
+  var down = list.some(function (c) { return !c.backAt; });
+  box.className = down ? "card down" : "card";
+  var title = list.length === 1
+    ? (down ? "Worker down now" : "Killed once, picked up where it left off")
+    : "Killed " + list.length + " times, " + (down ? "worker down now" : "picked up each time");
+  var band = el("div", null, "band");
+  band.appendChild(el("div", title));
+  band.appendChild(el("span", "Computed from the run log", "mut"));
+  box.appendChild(band);
+  list.forEach(function (c) {
+    var kv = el("div", null, "kv");
+    function cell(value, label, note, cls) {
+      var d = el("div");
+      d.appendChild(el("b", value, cls));
+      d.appendChild(el("span", label));
+      if (note) d.appendChild(el("small", note));
+      kv.appendChild(d);
+    }
+    cell(hhmmss(c.downAt), "went down", c.downSource === "last_event" ? "last log line before the kill" : c.downSource === "supervisor" ? "supervisor noticed" : "");
+    if (c.backAt) cell(hhmmss(c.backAt), "came back", typeof c.downSec === "number" ? later(c.downSec) : "");
+    else cell("still down", "came back", "", "amber");
+    cell(c.stepsRepeated, "finished steps repeated");
+    cell(c.stepsInterrupted, "interrupted steps redone");
+    if (typeof c.stepsSkipped === "number") cell(c.stepsSkipped, "steps skipped as already done");
+    box.appendChild(kv);
+    if (Array.isArray(c.repeated) && c.repeated.length) box.appendChild(el("div", "Repeated: " + c.repeated.join(", "), "repeated"));
+  });
+}
+
+// The link comes from the server as it is; the page only checks it and never builds one.
+function renderReport(d) {
+  var box = $("report");
+  var url = d && d.report && typeof d.report.url === "string" && REPORT_RE.test(d.report.url) ? d.report.url : null;
+  var failed = !url && d && d.publish && d.publish.ok === false;
+  var cls = url ? "report" : failed ? "publishFail" : "hidden";
+  // Rebuilt only on change, so a poll never swaps the link out from under a click or keyboard focus.
+  var key = url || (failed ? "failed: " + (d.publish.reason || "") : "");
+  if (box.getAttribute("data-key") === key && box.className === cls) return;
+  box.setAttribute("data-key", key);
+  box.className = cls;
+  clear(box);
+  if (url) {
+    var text = el("div");
+    text.appendChild(el("strong", "The Morning Report is ready"));
+    text.appendChild(el("div", "Published to GitHub Pages after the night ended", "mut"));
+    box.appendChild(text);
+    var a = el("a", "Open the Morning Report →");
+    a.href = url;
+    a.rel = "noopener noreferrer";
+    a.target = "_blank";
+    box.appendChild(a);
+  } else if (failed) {
+    box.textContent = "Report publishing failed" + (d.publish.reason ? ": " + d.publish.reason : "");
+  }
 }
 
 function renderLive(s) {
@@ -187,6 +348,11 @@ function renderEmpty() {
   $("prog").style.width = "0";
   $("meta").textContent = "";
   clear($("chips"));
+  $("sub").textContent = "";
+  renderTotals(null);
+  renderStory(null);
+  renderCrashes(null);
+  renderReport(null);
   $("dot").className = "dot";
   $("now").textContent = "idle";
   $("scoutBox").className = "hidden";
@@ -290,7 +456,11 @@ function renderFlags(s) {
     var tr = el("tr");
     tr.appendChild(el("td", f.flag));
     tr.appendChild(el("td", f.repo || "—", f.repo ? "" : "mut"));
-    tr.appendChild(el("td", f.status + (f.reason ? " (" + f.reason + ")" : "")));
+    var st = STATUS[f.status] || [f.status, ""];
+    var status = el("td");
+    status.appendChild(el("span", st[0], "pill " + st[1]));
+    if (f.reason) status.appendChild(el("span", f.reason, "reason"));
+    tr.appendChild(status);
     tr.appendChild(el("td", f.attempt || "—", f.attempt ? "" : "mut"));
     tr.appendChild(el("td", f.sendBacks));
     tr.appendChild(sonarCell(f.sonar));
@@ -307,6 +477,11 @@ function fillList(id, rows, fmt) {
 
 function render(s) {
   renderHead(s);
+  renderSub(s);
+  renderTotals(s);
+  renderStory(s);
+  renderCrashes(s);
+  renderReport(s);
   renderLive(s);
   renderNow(s);
   renderScout(s);
@@ -326,9 +501,10 @@ function onState(d) {
     lastSize = -1;
     lastGrowth = Date.now();
   }
-  if (d.empty) { renderEmpty(); renderView(v, true, null); return; }
+  if (d.empty) { renderEmpty(); renderView(v, true, null); renderPill(null); return; }
   render(d);
   renderView(v, false, d);
+  renderPill(d);
 }
 
 $("reset").onclick = function () { setResetAt(new Date().toISOString()); poll(); };

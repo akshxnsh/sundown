@@ -281,3 +281,129 @@ test("supervisor_end ends the run at its ts", () => {
   assert.equal(s.ended?.reason, "supervisor_end");
   assert.equal(s.ended?.at, s.timeline[1]!.ts);
 });
+
+test("totals are computed from the log", () => {
+  const s = reduce([
+    ev("run_start"),
+    ev("court_verdict", "a", { outcome: "ready" }),
+    ev("court_verdict", "b", { outcome: "held" }),
+    ev("send_back", "c", {}, "court"),
+  ]);
+  const hours = Math.round(s.elapsedSec / 360) / 10;
+  assert.ok(hours > 0);
+  assert.deepEqual(s.totals, { hoursRunning: hours, prsReady: 1, flagsHeld: 1, sendBacks: 1, crashesSurvived: 0 });
+});
+
+test("a supervised crash has its down time and the steps skipped on resume", () => {
+  const events = [
+    ev("run_start"),
+    ev("supervisor_restart"),
+    ev("run_resume"),
+    ev("resume", undefined, { skipped: ["examine-000", "examine-001"], resumedAt: "examine-002" }),
+  ];
+  const s = reduce(events);
+  assert.deepEqual(s.crashes, [
+    {
+      downAt: events[1]!.ts,
+      downSource: "supervisor",
+      backAt: events[2]!.ts,
+      downSec: 1,
+      stepsRepeated: 0,
+      stepsInterrupted: 0,
+      stepsSkipped: 2,
+      repeated: [],
+    },
+  ]);
+  assert.equal(s.totals.crashesSurvived, 1);
+});
+
+test("a finished step started again after a crash counts once as repeated", () => {
+  const events = [
+    ev("step_start", "f", { step: "surgeon" }),
+    ev("step_done", "f", { step: "surgeon" }),
+    ev("run_resume"),
+    ev("step_start", "f", { step: "surgeon" }),
+    ev("step_start", "f", {}, "surgeon"),
+  ];
+  const c = reduce(events).crashes[0]!;
+  assert.equal(c.downSource, "last_event");
+  assert.equal(c.downAt, events[1]!.ts);
+  assert.equal(c.stepsRepeated, 1);
+  assert.equal(c.stepsInterrupted, 0);
+  assert.deepEqual(c.repeated, ["f: surgeon"]);
+  assert.equal(c.stepsSkipped, null);
+});
+
+test("a step in flight at the crash and started again counts as interrupted", () => {
+  const s = reduce([ev("step_start", "f", { step: "surgeon" }), ev("supervisor_restart"), ev("run_resume"), ev("step_start", "f", { step: "surgeon" })]);
+  assert.equal(s.crashes.length, 1);
+  assert.equal(s.crashes[0]!.stepsInterrupted, 1);
+  assert.equal(s.crashes[0]!.stepsRepeated, 0);
+});
+
+test("a Court send-back loop with no crash gives no crashes and no repeats", () => {
+  const loop = [
+    ev("step_start", "f", { step: "courtVerdict" }),
+    ev("send_back", "f", {}, "court"),
+    ev("step_done", "f", { step: "courtVerdict" }),
+  ];
+  assert.deepEqual(reduce([...loop, ev("step_start", "f", { step: "courtVerdict" })]).crashes, []);
+  // the next pass of a step is new work even when a crash falls before it
+  const crashed = reduce([...loop, ev("run_resume"), ev("step_start", "f", { step: "courtVerdict" })]);
+  assert.equal(crashed.crashes[0]!.stepsRepeated, 0);
+  assert.equal(crashed.crashes[0]!.stepsInterrupted, 0);
+});
+
+test("a restart with no run_resume yet is a pending crash", () => {
+  const s = reduce([ev("run_start"), ev("supervisor_restart"), ev("supervisor_restart")]);
+  assert.equal(s.crashes.length, 1);
+  assert.equal(s.crashes[0]!.backAt, null);
+  assert.equal(s.crashes[0]!.downSec, null);
+  assert.equal(s.totals.crashesSurvived, 0);
+});
+
+test("no crash events gives no crashes", () => {
+  const s = reduce([ev("run_start"), ev("step_start", "f", { step: "surgeon" })]);
+  assert.deepEqual(s.crashes, []);
+  assert.equal(s.totals.crashesSurvived, 0);
+});
+
+test("story: an ended night", () => {
+  const s = reduce([ev("court_verdict", "a", { outcome: "ready" }), ev("night_end", undefined, { reason: "end_time" })]);
+  assert.deepEqual(s.story, { text: "The night is over (end time): 1 PR ready, 0 held." });
+});
+
+test("story: a run summary ending names no internal reason", () => {
+  const s = reduce([ev("run_summary")]);
+  assert.equal(s.story.text, "The run is over: 0 PRs ready, 0 held.");
+});
+
+test("story: end_time reads as end time", () => {
+  const s = reduce([ev("night_end", undefined, { reason: "end_time" })]);
+  assert.equal(s.story.text, "The night is over (end time): 0 PRs ready, 0 held.");
+});
+
+test("story: a Surgeon step", () => {
+  const s = reduce([ev("run_start", undefined, { target: "r" }), ev("send_back", "f", {}, "court"), ev("step_start", "f", { step: "surgeon" })]);
+  assert.deepEqual(s.story, { text: "Surgeon is rewriting f in r (pass 2, after a Court send-back)", ts: s.current!.since });
+});
+
+test("story: a scan", () => {
+  const s = reduce([ev("scout_rank", undefined, { target: "r", flags: [{}, {}] }), ev("step_start", undefined, { step: "examine-000", repo: "r" })]);
+  assert.equal(s.story.text, "Scout is examining candidates in r (0 of 2 done)");
+});
+
+test("story: waiting for SonarQube", () => {
+  const s = reduce([ev("step_start", "f", { step: "courtCheck" }), ev("step_done", "f", { step: "courtCheck" }), ev("sonar_wait", "f", { prNumber: 7 })]);
+  assert.equal(s.story.text, "Waiting for SonarQube on PR #7");
+});
+
+test("story: no events", () => {
+  assert.deepEqual(reduce([]).story, { text: "Waiting for the run to start" });
+});
+
+test("publish is set only by supervisor_publish and keeps a failure's reason", () => {
+  assert.equal(reduce([ev("run_start")]).publish, undefined);
+  const s = reduce([ev("supervisor_publish", undefined, { ok: true }), ev("supervisor_publish", undefined, { ok: false, reason: "push refused" })]);
+  assert.deepEqual(s.publish, { ok: false, at: s.timeline[1]!.ts, reason: "push refused" });
+});
