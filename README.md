@@ -8,7 +8,7 @@ A five-role crew runs one flag at a time, on [Omega](https://www.npmjs.com/packa
 
 | Agent | What it does |
 | --- | --- |
-| **Scout** | Finds flags through the target's adapter, checks that each is on by default and old enough, and records the tests that pass with the flag on. Queues the flag with evidence, or holds it with a reason. Read-only. |
+| **Scout** | Finds flags through the target's adapter, checks that each is on by default and old enough (when the target has a flag-age source; a flag whose age is unknown is held, not passed), and records the tests that pass with the flag on. Queues the flag with evidence, or holds it with a reason. Read-only. |
 | **Surgeon** | Runs Tirion in a fresh branch `sundown/<flag>`: keeps the "on" path, deletes the "off" path and the flag. Touches non-test source only, never generated files. |
 | **Test Medic** | A second Tirion session that fixes tests which switched the flag. Touches test files only, as the adapter defines them. |
 | **Court** | Checks boundaries, build, tests, leftovers (dead code), opens the pull request into the fork's `main`, and waits for the SonarQube gate. Verdict: ready, send back to Surgeon with reasons (limited retries), or held. |
@@ -96,11 +96,11 @@ From `.env.example` (names only): `GITHUB_TOKEN`, `SONAR_TOKEN`, `SONAR_ORGANIZA
 
 ## Built with
 
-1. **Tirion** (Sonar), the main coding tool: every source file was written by Tirion headless (`tirion --prompt`). Logs are in [`docs/tirion-log/`](docs/tirion-log/).
+1. **Tirion** (Sonar), the main coding tool: every source file was written by Tirion headless (`tirion --prompt`), except the hand edits logged in [`docs/decisions.md`](docs/decisions.md). Logs are in [`docs/tirion-log/`](docs/tirion-log/).
 2. **Claude Code** (Anthropic), a secondary tool: wrote the prompts and ran the commands. Exceptions are logged in [`docs/decisions.md`](docs/decisions.md).
 3. **Omega** (`@future-agi/omega-core`) for the durable night: named workflow steps, checkpoints and resume after a kill (`src/crew/omega.ts`). The five roles are plain data in `src/crew/crew.ts`, not Omega agents. **Omega Memory** (`SqliteMemoryStore`) keeps the lessons the crew learns from failed checks, tagged by repo or `general` and kept across nights (`src/crew/lessons.ts`).
 4. **SonarQube Cloud** for the quality gate on every pull request.
-5. **Models:** every model call goes through Tirion (its configured provider, see [`docs/decisions.md`](docs/decisions.md)). Surgeon and Test Medic use it for edits, and Scout's and Court's small judgment calls also go through Tirion. The model is Claude Sonnet 5.5 (`claude-sonnet-5-5`), through Tirion's Claude Code provider.
+5. **Models:** Surgeon and Test Medic edits go through Tirion (its configured provider, see [`docs/decisions.md`](docs/decisions.md)). Scout and Court decide by rules and exit codes; their optional model hooks (a linked-issue check, a plain-language reason for a send-back) are not connected, so no model call is made for them. The model Tirion uses is Claude Sonnet 5.5 (`claude-sonnet-5-5`), through Tirion's Claude Code provider.
 
 ## License
 
