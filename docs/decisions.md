@@ -150,3 +150,6 @@ Conflicts in imports, `realDeps` signature/call and `TARGET_KEYS`. Kept both sid
 
 ## 2026-12-20: Organic 6-hour fill instead of padding or rescans
 The night fills its hours with real work: an ordered repo list plus an end time (`sundown.night.yml`). Scout scans one repo, the crew clears its safe flags, then the next repo. A rescan pass was dropped as ambiguous; more repos on the list is the lever. The night never waits to pad time and never starts a flag whose estimate would pass the end time; the Morning Report states why it ended. Built by Tirion (docs/tirion-log, prompt prompts/night/organic-fill.txt).
+
+## 2026-12-21 Hand edit: Scout holds flags with unknown age
+Hand edit made with Claude Code (not Tirion), approved by Akshansh. `decideFlag` in `src/scout/decide.ts` only held a flag when `ageDays` was set and below the minimum, so a flag with no age (for example Mattermost flags, which have no age source) skipped the check and could be removed. Added a rule before the "too new" check: `ageDays === undefined` now holds with "age unknown: no age source for this flag, so it can't be proven old enough". Added a unit test in `src/scout/decide.test.ts` (no `ageDays`, usable baseline, no issue text gives hold, source rule). Nothing else in `decideFlag`, `discover.ts`, the adapters or `sundown.night.yml` changed. `npm test`: 435 pass, 0 fail.
