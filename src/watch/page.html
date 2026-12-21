@@ -30,16 +30,6 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.1em; color:var(--
 .story { border-left:3px solid var(--acc); background:var(--surface); padding:18px 22px; }
 .story h2 { margin:0 0 6px; }
 .story p { margin:0; font-size:24px; line-height:1.4; font-weight:600; overflow-wrap:anywhere; }
-.card { border-left:3px solid var(--ok); background:var(--surface); padding:6px 0; }
-.card.down { border-left-color:var(--warn); }
-.card .band { padding:12px 22px; display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; font-weight:700; }
-.card .band span { font-size:13px; font-weight:400; }
-.kv { display:flex; flex-wrap:wrap; }
-.kv div { flex:1 1 170px; padding:10px 22px; }
-.kv b { display:block; font-size:22px; }
-.kv span, .kv small { display:block; color:var(--mut); font-size:13px; }
-.kv .amber { color:var(--warn); }
-.repeated { padding:0 22px 10px; font-size:13px; color:var(--mut); overflow-wrap:anywhere; }
 .report { background:var(--okbg); padding:18px 22px; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; }
 .report strong { display:block; font-size:18px; color:var(--ok); }
 .report a { font-weight:700; }
@@ -100,7 +90,6 @@ button { font:inherit; font-size:13px; cursor:pointer; background:var(--surface)
     <div class="strip hidden" id="totals"></div>
   </header>
   <section id="storyBox" class="story hidden"><h2>Right now</h2><p id="story"></p></section>
-  <section id="crashBox" class="hidden"><h2>Crash proof</h2><div id="crash" class="card"></div></section>
   <section id="scoutBox" class="hidden"><h2>Scout</h2><div id="scout"></div></section>
   <section><h2>Where it is <span id="graphFlag"></span></h2><div id="graph" class="graph"></div><div id="pass" class="mut"></div></section>
   <section id="tirionBox" class="hidden"><h2>Tirion is writing</h2><pre id="tirion"></pre></section>
@@ -180,52 +169,28 @@ function renderTotals(s) {
   item(t.crashesSurvived, t.crashesSurvived === 1 ? "crash survived" : "crashes survived");
 }
 
+// "attempt N" and "restart in M s", as far as the restart record has numbers.
+function restartParts(r) {
+  var d = [];
+  if (!r) return d;
+  if (r.attempt !== null && r.attempt !== undefined) d.push("attempt " + r.attempt);
+  if (typeof r.backoffSec === "number") {
+    var left = r.at ? Math.max(0, Math.round(r.backoffSec - (Date.now() - Date.parse(r.at)) / 1000)) : r.backoffSec;
+    d.push("restart in " + left + " s");
+  }
+  return d;
+}
+
 function renderStory(s) {
   var text = s && s.story && s.story.text;
+  var v = s && s.view;
+  // While the worker is down nothing is running, so the log's last story line would be wrong.
+  if (v && v.live && v.workerDown === true) {
+    var d = restartParts(v.restart);
+    text = "The worker is down and restarting" + (d.length ? " (" + d.join(", ") + ")" : "");
+  }
   $("storyBox").className = text ? "story" : "story hidden";
   $("story").textContent = text || "";
-}
-
-function later(sec) {
-  var s = Math.round(sec);
-  if (s < 60) return s + " s later";
-  var r = s % 60;
-  return Math.floor(s / 60) + "m " + (r < 10 ? "0" : "") + r + "s later";
-}
-
-function renderCrashes(s) {
-  var box = $("crash");
-  clear(box);
-  var list = s && Array.isArray(s.crashes) ? s.crashes : [];
-  $("crashBox").className = list.length ? "" : "hidden";
-  if (!list.length) return;
-  var down = list.some(function (c) { return !c.backAt; });
-  box.className = down ? "card down" : "card";
-  var title = list.length === 1
-    ? (down ? "Worker down now" : "Killed once, picked up where it left off")
-    : "Killed " + list.length + " times, " + (down ? "worker down now" : "picked up each time");
-  var band = el("div", null, "band");
-  band.appendChild(el("div", title));
-  band.appendChild(el("span", "Computed from the run log", "mut"));
-  box.appendChild(band);
-  list.forEach(function (c) {
-    var kv = el("div", null, "kv");
-    function cell(value, label, note, cls) {
-      var d = el("div");
-      d.appendChild(el("b", value, cls));
-      d.appendChild(el("span", label));
-      if (note) d.appendChild(el("small", note));
-      kv.appendChild(d);
-    }
-    cell(hhmmss(c.downAt), "went down", c.downSource === "last_event" ? "last log line before the kill" : c.downSource === "supervisor" ? "supervisor noticed" : "");
-    if (c.backAt) cell(hhmmss(c.backAt), "came back", typeof c.downSec === "number" ? later(c.downSec) : "");
-    else cell("still down", "came back", "", "amber");
-    cell(c.stepsRepeated, "finished steps repeated");
-    cell(c.stepsInterrupted, "interrupted steps redone");
-    if (typeof c.stepsSkipped === "number") cell(c.stepsSkipped, "steps skipped as already done");
-    box.appendChild(kv);
-    if (Array.isArray(c.repeated) && c.repeated.length) box.appendChild(el("div", "Repeated: " + c.repeated.join(", "), "repeated"));
-  });
 }
 
 // The link comes from the server as it is; the page only checks it and never builds one.
@@ -270,8 +235,9 @@ function renderView(v, empty, s) {
   $("reset").className = v ? "" : "hidden";
   var hint = $("resetHint");
   clear(hint);
-  hint.className = v && resetAt ? "mut" : "mut hidden";
-  if (v && resetAt) {
+  var hiding = !!(v && resetAt && (empty || v.hiddenByReset === true));
+  hint.className = hiding ? "mut" : "mut hidden";
+  if (hiding) {
     hint.appendChild(document.createTextNode("View reset at " + hhmmss(resetAt) + " "));
     var a = el("a", "Show all");
     a.href = "#";
@@ -285,16 +251,8 @@ function renderView(v, empty, s) {
       banner("No run in progress", "idle");
       if (!empty && v.finishedAt) banner("Last run finished at " + new Date(v.finishedAt).toLocaleString(), "note");
     } else if (v.workerDown) {
-      var r = v.restart, t = "Worker down, restarting";
-      if (r) {
-        var d = [];
-        if (r.attempt !== null && r.attempt !== undefined) d.push("attempt " + r.attempt);
-        if (typeof r.backoffSec === "number") {
-          var left = r.at ? Math.max(0, Math.round(r.backoffSec - (Date.now() - Date.parse(r.at)) / 1000)) : r.backoffSec;
-          d.push("restart in " + left + " s");
-        }
-        if (d.length) t += " (" + d.join(", ") + ")";
-      }
+      var t = "Worker down, restarting", d = restartParts(v.restart);
+      if (d.length) t += " (" + d.join(", ") + ")";
       if (v.liveReason) t += " · " + v.liveReason;
       banner(t, "warn");
     }
@@ -310,7 +268,6 @@ function renderEmpty() {
   clear($("chips"));
   renderTotals(null);
   renderStory(null);
-  renderCrashes(null);
   renderReport(null);
   $("dot").className = "dot";
   $("scoutBox").className = "hidden";
@@ -435,7 +392,6 @@ function render(s) {
   renderHead(s);
   renderTotals(s);
   renderStory(s);
-  renderCrashes(s);
   renderReport(s);
   renderLive(s);
   renderScout(s);
