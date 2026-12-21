@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { GIT_BIN } from "../tools/bins.ts";
 import { buildFacts } from "../editor/facts.ts";
 import type { LogEvent } from "../types.ts";
-import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, resetToSurgeonCommit, resumeNight, startNight, startRun } from "./run.ts";
+import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, resetToSurgeonCommit, resumeNight, resumeRun, startNight, startRun } from "./run.ts";
 import type { RunEnv } from "./run.ts";
 import type { QueueEntry } from "../types.ts";
 import { existsSync, copyFileSync, mkdirSync } from "node:fs";
@@ -354,4 +354,52 @@ test("night: resuming after an error night adds one more night_end and the repor
   assert.deepEqual(nightEnds(ev).map((e) => e.data.reason), ["error", "repos_exhausted"]);
   const facts = buildFacts(ev.map((event, i) => ({ event: event as unknown as LogEvent, line: i + 1 })));
   assert.equal(facts.nightEnd?.reason, "repos_exhausted");
+});
+
+describe("omega switches", () => {
+  const ON = { tirionWorker: false, runStore: false, courtGraph: true, scoutGraph: false };
+  const OFF = { tirionWorker: false, runStore: false, courtGraph: false, scoutGraph: false };
+  function harness() {
+    const root = mkdtempSync(join(tmpdir(), "sundown-omega-run-"));
+    const seen: unknown[] = [];
+    const base = fakeEnv({ runsRoot: join(root, "runs"), repoDir: root });
+    const mk = (omega?: typeof ON): RunEnv => ({
+      ...base,
+      ...(omega ? { omega } : {}),
+      scout: async () => [],
+      makeDeps: (log, o) => {
+        seen.push(o?.omega);
+        return base.makeDeps(log, o);
+      },
+    });
+    const metaPath = (id: string) => join(root, "runs", "crew", id, "meta.json");
+    const metaOf = (id: string) => JSON.parse(readFileSync(metaPath(id), "utf8")) as Record<string, unknown>;
+    return { seen, mk, metaPath, metaOf };
+  }
+
+  test("startRun writes omega into meta.json", async () => {
+    const h = harness();
+    await startRun(h.mk(ON), { targetName: "fake", runId: "omega-run-1" });
+    assert.deepEqual(h.metaOf("omega-run-1").omega, ON);
+    assert.deepEqual(h.seen, [ON]);
+  });
+
+  test("a meta.json without omega resumes with ALL_OFF", async () => {
+    const h = harness();
+    await startRun(h.mk(ON), { targetName: "fake", runId: "omega-run-2" });
+    const meta = h.metaOf("omega-run-2");
+    delete meta.omega;
+    writeFileSync(h.metaPath("omega-run-2"), JSON.stringify(meta));
+    h.seen.length = 0;
+    await resumeRun(h.mk(ON), { runId: "omega-run-2" });
+    assert.deepEqual(h.seen, [OFF]);
+  });
+
+  test("a run started with courtGraph resumes with courtGraph even if the resume env says off", async () => {
+    const h = harness();
+    await startRun(h.mk(ON), { targetName: "fake", runId: "omega-run-3" });
+    h.seen.length = 0;
+    await resumeRun(h.mk(OFF), { runId: "omega-run-3" });
+    assert.deepEqual(h.seen, [ON]);
+  });
 });

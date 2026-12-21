@@ -21,6 +21,8 @@ import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlag
 import { writeReason } from "../agents/reason.ts";
 import { defineSundownCrew, handoffLog } from "../crew/crew.ts";
 import { appendLesson, loadLessons } from "../crew/lessons.ts";
+import { ALL_OFF, loadOmegaSwitches } from "../crew/omegaConfig.ts";
+import type { OmegaSwitches } from "../crew/omegaConfig.ts";
 import { Pacer, realSleep } from "../crew/pacing.ts";
 import type { Sleep } from "../crew/pacing.ts";
 import { Budget, runFlags, sessionFilePath } from "../crew/steps.ts";
@@ -64,7 +66,9 @@ export interface RunEnv {
   runsRoot: string;
   scout(o: { targetName: string; limit?: number; log: StepLog; shouldStop?: () => boolean }): Promise<QueueEntry[]>;
   /** Builds the step dependencies; the log is the run log. */
-  makeDeps(log: StepLog, o?: { crewDir: string; runId?: string; memoryDir?: string }): StepDeps;
+  makeDeps(log: StepLog, o?: { crewDir: string; runId?: string; memoryDir?: string; omega?: OmegaSwitches }): StepDeps;
+  /** Omega switches of this run (undefined means ALL_OFF). */
+  omega?: OmegaSwitches;
   /** Optional wrapper around the log the steps write to (tests use it to simulate a kill). */
   wrapLog?(log: StepLog): StepLog;
   target: StepTarget;
@@ -91,6 +95,7 @@ interface Meta {
   targetName: string;
   logPath: string;
   budgetUsd?: number;
+  omega?: OmegaSwitches;
   /** Set for an organic-fill night: the repo list, the fixed end time and the per-flag estimate. */
   night?: NightPlan;
 }
@@ -185,11 +190,13 @@ function openLog(env: RunEnv, meta: Meta): RunLogger {
 }
 
 /** Works through the queued flags (one durable run each) and writes the run_summary event. */
-async function work(env: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<RunCounts> {
+async function work(rawEnv: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<RunCounts> {
+  const omega = meta.omega ?? ALL_OFF;
+  const env: RunEnv = { ...rawEnv, omega };
   const log = openLog(env, meta);
   const crew = defineSundownCrew();
   const stepLog = handoffLog(env.wrapLog ? env.wrapLog(log) : log, crew);
-  const deps = countingDeps(env.makeDeps(log, { crewDir: crewDir(env, meta.runId), runId: meta.runId, memoryDir: memoryDir(env) }), log);
+  const deps = countingDeps(env.makeDeps(log, { crewDir: crewDir(env, meta.runId), runId: meta.runId, memoryDir: memoryDir(env), omega }), log);
   const outcomes = await runFlags({
     target: env.target,
     entries: entries.filter((e) => e.decision === "queued"),
@@ -219,8 +226,10 @@ export async function startRun(env: RunEnv, o: StartOpts): Promise<RunCounts> {
   const metaPath = join(dir, "meta.json");
   if (existsSync(metaPath)) throw new Error(`run ${runId} already exists; use resume --run-id ${runId}`);
   const day = now().toISOString().slice(0, 10);
+  const omega = env.omega ?? loadOmegaSwitches();
   const meta: Meta = {
     runId,
+    omega,
     targetName: o.targetName,
     logPath: join(day, `${runId}.jsonl`),
     ...(o.budgetUsd !== undefined ? { budgetUsd: o.budgetUsd } : {}),
@@ -291,8 +300,10 @@ export async function startNight(envFor: NightEnvFactory, o: NightStartOpts): Pr
   const dir = crewDir(env, runId);
   const metaPath = join(dir, "meta.json");
   if (existsSync(metaPath)) throw new Error(`run ${runId} already exists; use resume --run-id ${runId}`);
+  const omega = env.omega ?? loadOmegaSwitches();
   const meta: Meta = {
     runId,
+    omega,
     targetName: o.repos[0]!,
     logPath: join(start.toISOString().slice(0, 10), `${runId}.jsonl`),
     ...(o.budgetUsd !== undefined ? { budgetUsd: o.budgetUsd } : {}),
@@ -314,7 +325,9 @@ export async function resumeNight(envFor: NightEnvFactory, o: { runId: string; r
 }
 
 /** Works the repos in order until the list is exhausted, the end time comes, or the budget is spent. Never waits. */
-async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date, signal?: AbortSignal): Promise<RunCounts> {
+async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date, signal?: AbortSignal): Promise<RunCounts> {
+  const omega = meta.omega ?? ALL_OFF;
+  const envFor: NightEnvFactory = (repo) => ({ ...rawEnvFor(repo), omega });
   const night = meta.night!;
   const firstEnv = envFor(night.repos[0]!);
   const log = openLog(firstEnv, meta);
@@ -381,7 +394,7 @@ async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date, s
     }
     const crew = defineSundownCrew();
     const stepLog = handoffLog(env.wrapLog ? env.wrapLog(log) : log, crew);
-    const deps = countingDeps(env.makeDeps(log, { crewDir: dir, runId: meta.runId, memoryDir: memoryDir(env) }), log);
+    const deps = countingDeps(env.makeDeps(log, { crewDir: dir, runId: meta.runId, memoryDir: memoryDir(env), omega }), log);
     let refused = false;
     const stopsBefore = budgetStops();
     const outcomes = await runFlags({
