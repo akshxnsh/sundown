@@ -15,6 +15,16 @@ Not source code: steps for Akshansh. Rules: agents run unattended at least 6 hou
 
 `node scripts/night.mjs --target grafana-go -- --night --until 07:00`. Note the wall-clock start time and the run id.
 
+### One-command start (Windows)
+
+From the Sundown folder in one PowerShell window you leave open all night:
+
+```powershell
+cd "C:\Coding Shuttle\Sundown"; .\scripts\start-night.ps1
+```
+
+`scripts/start-night.ps1` refuses to start (and says why) if the tree is dirty or behind `origin/main`. Then it sets `TIRION_HOME` (`C:\Coding Shuttle\.tirion-home-2`) and `SUNDOWN_WORKSPACE_ROOT`, loads `SONAR_TOKEN` and `SLACK_WEBHOOK_URL` from the User environment if unset, runs `preflight --night` (any failure aborts), opens the recorder (`media\clips\night-<date>`), `watch.ts` and http://127.0.0.1:4400/ in their own windows, and runs `night.mjs` in the foreground with run id `night-<date>` and `--until` = now + 6.5 h. It prints the start time. Options: `-Until HH:MM`, `-Hours 6.5`, `-RunId`, `-Target`. `-DryRun` does the checks and prints what it would start, starting nothing. It refuses an end time under 6 h away unless `-AllowShort`.
+
 The organic fill: `--night` reads `sundown.night.yml` (an ordered repo list of target names, `endTime`, `flagEstimateMin`) and ignores `--target`. Preflight checks every repo on the list up front (Docker image, clone present, origin, clean; Sonar token and Tirion sign-in once), and labels are ensured per repo at start. Check it yourself with `node src/cli/preflight.ts --night`. Scout scans repo 1, the crew clears its safe flags, then Scout moves to the next repo. No rescans, no waiting to fill time. The night stops at the end time or when the list runs out, and never starts a flag whose estimate (`flagEstimateMin`) would pass the end time. A flag already running is never interrupted. The Morning Report says why the night ended (`repos_exhausted`, `end_time`, `budget`, `limit_exhausted`, `error` or `stopped`, from the `night_end` log event). To add repos, add target names to the list.
 
 Optional, in a second terminal: `node src/cli/watch.ts` and open http://127.0.0.1:4400/ for a live view (read-only, loopback only). Omega switches come from `sundown.omega.json` (all on); `SUNDOWN_OMEGA_OFF=1` in the environment of the start command runs the earlier path instead. The switches a night starts with are fixed in its `meta.json`, so a resume keeps them.
@@ -22,6 +32,8 @@ Optional, in a second terminal: `node src/cli/watch.ts` and open http://127.0.0.
 ## One real unplug (for the video and the log)
 
 Around hour 2, with a flag mid-edit (a `surgeon` or `court` step running), hard-kill the run process tree yourself (Task Manager, end process tree on the node process; not Docker). The supervisor restarts it with `resume`. Check the log shows `resume`/`supervisor_restart` and that steps already finished are skipped. With the switches on, a kill during a Court send-back pass resumes in that pass, and a kill during Scout's scan resumes at the next `examine-NNN` step. Screen-record this (OBS). This is the real pull-the-plug, on top of the scripted `make plug-test`.
+
+Scripted version: in a **new** PowerShell window, `.\scripts\pull-plug.ps1`. It kills only the `node` process tree whose command line matches `src/cli/run.ts start` (never the supervisor `night.mjs`, never Docker), prints each pid it killed, waits 60 s (`-WaitSec`), shows the tail of the supervisor log and says whether a new `run.ts start` process came back (exit 0 restarted, 2 not yet, 1 nothing to kill). `-DryRun` only lists what it would kill, so you can rehearse it any time.
 
 ## During the night
 
