@@ -71,7 +71,9 @@ export function readTargetInfo(text: string, target: string, src = "targets"): T
 /** Every balanced `{...}` span in the text, outermost first, ignoring braces inside strings. */
 function jsonObjects(text: string): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
-  for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
+  let start = text.indexOf("{");
+  while (start >= 0) {
+    let next = start + 1;
     let depth = 0;
     let inString = false;
     for (let i = start; i < text.length; i++) {
@@ -84,13 +86,14 @@ function jsonObjects(text: string): Record<string, unknown>[] {
       else if (c === "}" && --depth === 0) {
         try {
           out.push(JSON.parse(text.slice(start, i + 1)) as Record<string, unknown>);
-          start = i;
+          next = i + 1;
         } catch {
           // not JSON (prose braces); try the next opening brace
         }
         break;
       }
     }
+    start = text.indexOf("{", next);
   }
   return out;
 }
@@ -234,13 +237,18 @@ export function formatReport({ card, entries }: LearnedCard): string {
 }
 
 const quote = (s: string) => `'${s.replace(/'/g, "''")}'`;
-const isContent = (l: string) => !/^\uFEFF?\s*(#.*)?\s*$/.test(l);
+/** False for a blank line or a `#` comment (no stray line break inside it). */
+const isContent = (l: string) => {
+  const t = l.trim();
+  return t !== "" && (!t.startsWith("#") || /[\r\u2028\u2029]/.test(t));
+};
 const indentOf = (l: string) => l.length - l.replace(/^ +/, "").length;
 
 /** New targets text with only the target's flagDiscovery block replaced (or added). */
 export function withDiscovery(text: string, target: string, card: Card, ageSource: string): string {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const all = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  // Lines that keep their "\n".
+  const all = text.split(/(?<=\n)/).filter(Boolean);
   const body = (l: string) => l.replace(/^\uFEFF/, "").replace(/\r?\n$/, "");
   const start = all.findIndex((l) => body(l).startsWith(`${target}:`) && /^(\s|$)/.test(body(l).slice(target.length + 1)));
   if (start < 0) throw new Error(`cannot find target ${JSON.stringify(target)} in the targets file`);

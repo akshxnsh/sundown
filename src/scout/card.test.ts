@@ -69,6 +69,8 @@ test("learnCard returns a checked card and passes the repo to Tirion", async (t)
 test("parseCardReply accepts only the expected keys and types", () => {
   assert.deepEqual(parseCardReply(`I looked at {braces}. ${JSON.stringify(CARD)} Done.`), CARD);
   assert.throws(() => parseCardReply("no json here"), /no JSON card/);
+  // An object nested in a parsed one is not a card of its own.
+  assert.throws(() => parseCardReply(JSON.stringify({ ...CARD, more: { entryPattern: "x" } })), /unknown keys/);
   assert.throws(() => parseCardReply(JSON.stringify({ ...CARD, more: 1 })), /unknown keys/);
   assert.throws(() => parseCardReply(JSON.stringify({ ...CARD, globs: "a" })), /globs/);
   assert.throws(() => parseCardReply(JSON.stringify({ ...CARD, stageOk: [1] })), /stageOk/);
