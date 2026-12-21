@@ -72,7 +72,6 @@ h2 { font-size:16px; font-weight:400; color:var(--mut); margin-bottom:6px; }
 .why { min-width:0; max-height:9em; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.45; }
 .why span { display:block; }
 .why .rest { font-size:16px; color:#6c6f77; }
-.heldRow a { justify-self:start; text-decoration:none; border-bottom:1px solid #3d4046; white-space:nowrap; }
 ul { list-style:none; }
 ul:empty { display:none; }
 #errors { color:var(--warn); }
@@ -322,11 +321,10 @@ function renderCrew(s, v) {
   $("sendBack").className = "small " + (g.live ? "warn" : "mut") + (sent ? "" : " hidden");
 }
 
-function prLink(url, held) {
+function prLink(url) {
   if (!url || !PR_RE.test(url)) return el("span");
   var p = url.split("/");
-  var a = el("a", held ? "Draft PR #" + p[p.length - 1] : p[4] + " #" + p[6]);
-  if (held) a.title = "Opened as a draft; Court held it, so it was not marked ready";
+  var a = el("a", p[4] + " #" + p[6]);
   a.href = url;
   a.rel = "noopener noreferrer";
   a.target = "_blank";
@@ -376,8 +374,6 @@ function renderFlags(s) {
   if (refocus) refocus.focus({ preventScroll: true });
 
   var panel = $("heldPanel");
-  var heldFocused = panel.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
-  var heldRefocus = null;
   // Scrolled reasons keep their place when the rows are rebuilt on the next poll.
   var scrolled = new Map(), boxes = [];
   panel.querySelectorAll(".why").forEach(function (b) { scrolled.set(b.parentNode.firstChild.textContent, b.scrollTop); });
@@ -391,15 +387,12 @@ function renderFlags(s) {
     if (lines.length > 1) why.appendChild(el("span", lines.slice(1).join("\n"), "rest"));
     row.appendChild(why);
     boxes.push([why, scrolled.get(String(f.flag))]);
-    var link = prLink(f.prUrl, true);
-    panel.appendChild(row).appendChild(link);
-    if (heldFocused && link.getAttribute("href") === heldFocused) heldRefocus = link;
+    panel.appendChild(row);
   });
   show("heldBtn", held.length > 0);
   showHeld(held.length);
   // Set after the panel is shown: a hidden box cannot scroll.
   boxes.forEach(function (b) { if (b[1]) b[0].scrollTop = b[1]; });
-  if (heldRefocus) heldRefocus.focus({ preventScroll: true });
 }
 
 function showHeld(n) {
