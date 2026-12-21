@@ -37,6 +37,7 @@ import { Budget, runFlags, sessionFilePath } from "../crew/steps.ts";
 import type { CourtContext, FlagOutcome, StepDeps, StepLog, StepTarget } from "../crew/steps.ts";
 import { createRunLog } from "../log.ts";
 import { runScout } from "../scout/scout.ts";
+import { runScoutAsWorkflow } from "../scout/scoutGraph.ts";
 import { adapterFor, DEFAULT_PR, loadNightConfig, loadTargets, renderPrTitle, sonarProjectKeyFor } from "../targets/config.ts";
 import type { PrConfig } from "../targets/config.ts";
 import { realPreflightDeps, runNightPreflight, runPreflight } from "./preflight.ts";
@@ -72,7 +73,8 @@ export interface RunLogger extends StepLog {
 export interface RunEnv {
   /** Base directory of the run logs and the run stores (default: ./runs). */
   runsRoot: string;
-  scout(o: { targetName: string; limit?: number; log: StepLog; shouldStop?: () => boolean }): Promise<QueueEntry[]>;
+  /** scoutDir and omega are set by the callers that can checkpoint the scan (scoutGraph switch). */
+  scout(o: { targetName: string; limit?: number; log: StepLog; shouldStop?: () => boolean; scoutDir?: string; omega?: OmegaSwitches; extras?: OmegaRunExtras }): Promise<QueueEntry[]>;
   /** Builds the step dependencies; the log is the run log. */
   makeDeps(log: StepLog, o?: { crewDir: string; runId?: string; memoryDir?: string; omega?: OmegaSwitches }): StepDeps;
   /** Omega switches of this run (undefined means ALL_OFF). */
@@ -238,6 +240,13 @@ function omegaExtrasFor(omega: OmegaSwitches, crewPath: string): { omegaExtras?:
   return { omegaExtras: { runStorePath: join(crewPath, "omega", "workflow-runs.json"), tracePath: join(crewPath, "omega", "traces.json"), edgeLabels: EDGE_LABELS } };
 }
 
+/** Where and how Scout's scan checkpoints, only when the scoutGraph switch is on. */
+function scoutGraphOpts(omega: OmegaSwitches, crewPath: string, repo: string): { scoutDir?: string; omega?: OmegaSwitches; extras?: OmegaRunExtras } {
+  if (!omega.scoutGraph) return {};
+  const extras = omegaExtrasFor(omega, crewPath).omegaExtras;
+  return { scoutDir: resolveInside(join(crewPath, "scout"), join(crewPath, "scout", repo)), omega, ...(extras ? { extras } : {}) };
+}
+
 /** The log steps write to: Omega-sourced handoffs when runStore is on, else Sundown's own handoff wrapping. */
 function stepLogFor<L extends { write(event: NewLogEvent): unknown }>(omega: OmegaSwitches, log: L, crew: SundownCrew): L {
   return omega.runStore ? log : handoffLog(log, crew);
@@ -308,7 +317,7 @@ export async function startRun(env: RunEnv, o: StartOpts): Promise<RunCounts> {
     log.write({ agent: "system", event: "schedule_fire", data: { schedule: o.schedule } });
   }
   log.write({ agent: "system", event: "run_start", data: { target: o.targetName } });
-  const entries = await env.scout({ targetName: o.targetName, ...(o.flags !== undefined ? { limit: o.flags } : {}), log });
+  const entries = await env.scout({ targetName: o.targetName, ...(o.flags !== undefined ? { limit: o.flags } : {}), log, ...scoutGraphOpts(omega, dir, o.targetName) });
   writeJson(join(dir, "queue.json"), entries);
   return work(env, meta, entries);
 }
@@ -327,7 +336,7 @@ export async function resumeRun(env: RunEnv, o: { runId: string }): Promise<RunC
     entries = JSON.parse(readFileSync(queuePath, "utf8")) as QueueEntry[];
   } else {
     // The earlier process stopped before the queue was saved: Scout reads, it does not change anything.
-    entries = await env.scout({ targetName: meta.targetName, log });
+    entries = await env.scout({ targetName: meta.targetName, log, ...scoutGraphOpts(meta.omega ?? ALL_OFF, dir, meta.targetName) });
     writeJson(queuePath, entries);
   }
   return work(env, meta, entries);
@@ -457,6 +466,7 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
       entries = await env.scout({
         targetName: repo,
         log,
+        ...scoutGraphOpts(omega, dir, repo),
         shouldStop: () => {
           if (!tooLate() && !signal?.aborted) return false;
           scoutStopped = true;
@@ -769,7 +779,10 @@ function cliEnv(targetName: string | undefined, targetsFile: string): RunEnv {
   const targets = loadTargets(targetsFile, workspaceRoot());
   return {
     runsRoot: resolve("runs"),
-    scout: (o) => runScout({ targetName: o.targetName, targets, ...(o.limit !== undefined ? { limit: o.limit } : {}), ...(o.shouldStop ? { shouldStop: o.shouldStop } : {}), log: o.log }),
+    scout: (o) => {
+      const opts = { targetName: o.targetName, targets, ...(o.limit !== undefined ? { limit: o.limit } : {}), ...(o.shouldStop ? { shouldStop: o.shouldStop } : {}), log: o.log };
+      return o.scoutDir && o.omega?.scoutGraph ? runScoutAsWorkflow({ ...opts, storeDir: o.scoutDir, ...(o.extras ? { extras: o.extras } : {}) }) : runScout(opts);
+    },
     makeDeps: (log, m) => {
       if (!targetName) throw new Error("no target");
       const t = targets[targetName]!;
