@@ -15,6 +15,8 @@ import { runSurgeon } from "../agents/surgeon.ts";
 import { runTestMedic } from "../agents/testMedic.ts";
 import { runCourtLoop, verdictLogData } from "../agents/courtLoop.ts";
 import type { CourtState } from "../agents/courtLoop.ts";
+import type { CourtStepDeps } from "../agents/courtSteps.ts";
+import type { Check } from "../agents/court.ts";
 import { createCheckMemo } from "../agents/checkMemo.ts";
 import { defaultGitRun } from "../tools/git.ts";
 import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, checkTestIntegrity, runChecks123 } from "../agents/court.ts";
@@ -160,6 +162,30 @@ function countingDeps(deps: StepDeps, log: StepLog): StepDeps {
           },
         }
       : {}),
+    ...(deps.retrySurgeon
+      ? {
+          retrySurgeon: async (ctx: Parameters<NonNullable<StepDeps["retrySurgeon"]>>[0]) => {
+            log.write({ agent: "surgeon", event: "tirion_call", flag: ctx.entry.flag });
+            return deps.retrySurgeon!(ctx);
+          },
+        }
+      : {}),
+    ...(deps.court
+      ? {
+          court: {
+            make: (ctx: CourtContext): CourtStepDeps => {
+              const made = deps.court!.make(ctx);
+              return {
+                ...made,
+                testMedic: (failureOutput: string) => {
+                  log.write({ agent: "testMedic", event: "tirion_call", flag: ctx.entry.flag });
+                  return made.testMedic(failureOutput);
+                },
+              };
+            },
+          },
+        }
+      : {}),
     runCourtLoop: async (ctx) => {
       const verdict = await deps.runCourtLoop(ctx);
       log.write({ agent: "court", event: "court_verdict", flag: ctx.entry.flag, data: verdictLogData(verdict) });
@@ -243,6 +269,7 @@ async function work(rawEnv: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<
     limitsSec: env.limitsSec,
     retryHeld: true,
     onPhase: (phase, flag) => hb.setPhase(phase, flag),
+    omega,
     ...omegaExtrasFor(omega, crewDir(env, meta.runId)),
     ...(env.maxTotalWaitSec !== undefined ? { maxTotalWaitSec: env.maxTotalWaitSec } : {}),
   });
@@ -455,6 +482,7 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
       limitsSec: env.limitsSec,
       retryHeld: true,
       onPhase: (phase, flag) => hb.setPhase(phase, flag),
+      omega,
       ...omegaExtrasFor(omega, dir),
       canStart: () => {
         if (signal?.aborted) {
@@ -613,16 +641,88 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
   const leftoversBaseCache = new Map<string, Set<string>>();
   const surgeonRun: StepDeps["runSurgeon"] = async (a) =>
     runSurgeon({ repoDir: a.repoDir, baseBranch: a.baseBranch, flag: a.flag, flagFile: a.flagFile, evidence: a.evidence, lessons: await lessonsFor(a.flag, a.log), adapter, branchPrefix, log: a.log, sessionFile: sessionFilePath(a.repoDir, a.flag) });
+  /** The checks, PR, Sonar and Test Medic closures shared by the court loop and the graph's court steps. */
+  const courtClosures = (ctx: CourtContext): Omit<CourtStepDeps, "log" | "flag"> => {
+    const flag = safeFlagName(ctx.entry.flag);
+    const branch = ctx.surgery.branch;
+    const memo = createCheckMemo({ git: defaultGitRun(repoDir), log: ctx.log, flag });
+    return {
+      ...(ctx.onPr ? { onPr: ctx.onPr } : {}),
+      ...(o.memoryDir
+        ? {
+            onLesson: async (check: string, text: string) => {
+              if (await appendLesson(o.memoryDir!, { flag, check, text, repo: o.repo })) {
+                ctx.log.write({ agent: "court", event: "lesson_written", flag, data: { check } });
+              }
+            },
+          }
+        : {}),
+      testMedic: (failureOutput) => runTestMedic({ repoDir, flag, failureOutput, adapter, branchPrefix, log: ctx.log }),
+      checks123: async (role, hooks) => {
+        const base = { repoDir, baseRef: baseBranch, baselineTests: ctx.entry.baselineTests, adapter, generatedPaths: o.generatedPaths };
+        // Boundaries are checked per commit range (Surgeon vs Test Medic commits), then build and behaviour.
+        const bb = await checkBranchBoundaries({ repoDir, baseRef: baseBranch, branch, adapter, generatedPaths: o.generatedPaths });
+        // Build and behaviour do not depend on boundaries: run them so one send-back carries every problem.
+        const rest = await runChecks123({ ...base, branch: bb.surgeonRef, role, independent: true, memo, ...(hooks?.onBuildPassed ? { onBuildPassed: hooks.onBuildPassed } : {}), ...(hooks?.parallel ? { contended: true } : {}) });
+        const out = [bb.check, ...rest.slice(1)];
+        // Test Medic commits exist: they must not weaken tests.
+        if (bb.surgeonRef !== branch && out.every((c) => c.passed)) {
+          out.push(await checkTestIntegrity({ repoDir, baseRef: bb.surgeonRef, branch, adapter }));
+        }
+        return out;
+      },
+      leftovers: () => memo.run("leftovers", { base: baseBranch, branch }, () => checkLeftovers({ repoDir, baseRef: baseBranch, branch, adapter, baseCache: leftoversBaseCache })),
+      flagGone: (scope = "all") => memo.run("flagGone", { flag, scope, generatedPaths: o.generatedPaths ?? null }, () => checkFlagGone({ repoDir, baseRef: baseBranch, branch, flag, generatedPaths: o.generatedPaths, adapter, scope })),
+      openPr: async () => {
+        await github.pushBranch({ repoDir, repo: o.repo, branch: safeRef(branch), branchPrefix });
+        const opened = await github.openPullRequest({
+          repo: o.repo,
+          base: baseBranch,
+          head: branch,
+          draft: true,
+          title: renderPrTitle(pr, flag),
+          body: buildPrBody({
+            flag, evidence: ctx.entry.evidence, filesChanged: ctx.surgery.filesChanged, linesRemoved: ctx.surgery.linesRemoved,
+            linesAdded: ctx.surgery.linesAdded, testsKept: ctx.entry.baselineTests, testsChanged: [], gate: "pending",
+            retries: 0, tirionSessionId: ctx.surgery.tirionSessionId, outcome: "pending",
+            review: { adapter, changedPaths: ctx.surgery.filesChanged, generatedPaths: o.generatedPaths },
+            ...(o.pr?.bodyFooter ? { bodyFooter: o.pr.bodyFooter } : {}),
+            ...(o.runId !== undefined ? { runId: o.runId } : {}),
+          }),
+        });
+        if (o.pr?.labels.length) await github.addLabels({ repo: o.repo, number: opened.number, labels: o.pr.labels });
+        return { number: opened.number, url: opened.url, headSha: head(repoDir) };
+      },
+      sonar: (p) => checkSonar({ sonar: createSonar({ projectKey: sonarProject }), prNumber: p.number, headSha: p.headSha, timeoutSec: o.sonarWaitSec }),
+      reason: (checks) => writeReason({ flag, checks, log: ctx.log }),
+    };
+  };
   return {
     runSurgeon: surgeonRun,
+    retrySurgeon: async (ctx) => {
+      const flag = safeFlagName(ctx.entry.flag);
+      resetToSurgeonCommit(repoDir, flag, deriveSurgeonCommit(repoDir, baseBranch, ctx.surgery.branch), branchPrefix);
+      return runSurgeon({
+        repoDir, baseBranch, flag, flagFile: ctx.entry.evidence[0] ?? "", evidence: ctx.entry.evidence, retryReason: ctx.retryReason, lessons: await lessonsFor(flag, ctx.log), adapter, branchPrefix,
+        log: ctx.log, sessionFile: sessionFilePath(repoDir, flag),
+      });
+    },
+    scoutRecheck: async (entry) => {
+      const git = await defaultGitRun(repoDir)(["grep", "-l", "-F", "--", entry.flag, baseBranch]);
+      if (git.code !== 0) return "flag already removed on the base branch";
+      const open = await github.listOpenSundownBranches(o.repo, branchPrefix);
+      return open.includes(branchFor(safeFlagName(entry.flag), branchPrefix)) ? "an open PR already exists for this flag" : undefined;
+    },
+    court: { make: (ctx) => ({ ...courtClosures(ctx), log: ctx.log, flag: safeFlagName(ctx.entry.flag) }) },
     runCourtLoop: async (ctx: CourtContext): Promise<CourtVerdict> => {
       const flag = safeFlagName(ctx.entry.flag);
       const branch = ctx.surgery.branch;
       let surgeonCommit = deriveSurgeonCommit(repoDir, baseBranch, branch);
       const store = courtStateStore(repoDir, flag, branch);
       const countCall = (agent: "surgeon" | "testMedic") => ctx.log.write({ agent, event: "tirion_call", flag });
-      const memo = createCheckMemo({ git: defaultGitRun(repoDir), log: ctx.log, flag });
+      const closures = courtClosures(ctx);
       return runCourtLoop({
+        ...closures,
         flag,
         log: ctx.log,
         ...(o.courtParallel !== undefined ? { courtParallel: o.courtParallel } : {}),
@@ -636,16 +736,6 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
           clear: () => store.clear(),
         },
         surgeonCommit: () => surgeonCommit,
-        ...(ctx.onPr ? { onPr: ctx.onPr } : {}),
-        ...(o.memoryDir
-          ? {
-              onLesson: async (check: string, text: string) => {
-                if (await appendLesson(o.memoryDir!, { flag, check, text, repo: o.repo })) {
-                  ctx.log.write({ agent: "court", event: "lesson_written", flag, data: { check } });
-                }
-              },
-            }
-          : {}),
         // Attempt 1 is the Surgeon step that already ran; later attempts carry the send-back reason.
         surgeon: async (retryReason) => {
           if (retryReason === undefined) return ctx.surgery;
@@ -660,45 +750,8 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
         },
         testMedic: async (failureOutput) => {
           countCall("testMedic");
-          return runTestMedic({ repoDir, flag, failureOutput, adapter, branchPrefix, log: ctx.log });
+          return closures.testMedic(failureOutput);
         },
-        checks123: async (role, hooks) => {
-          const base = { repoDir, baseRef: baseBranch, baselineTests: ctx.entry.baselineTests, adapter, generatedPaths: o.generatedPaths };
-          // Boundaries are checked per commit range (Surgeon vs Test Medic commits), then build and behaviour.
-          const bb = await checkBranchBoundaries({ repoDir, baseRef: baseBranch, branch, adapter, generatedPaths: o.generatedPaths });
-          // Build and behaviour do not depend on boundaries: run them so one send-back carries every problem.
-          const rest = await runChecks123({ ...base, branch: bb.surgeonRef, role, independent: true, memo, ...(hooks?.onBuildPassed ? { onBuildPassed: hooks.onBuildPassed } : {}), ...(hooks?.parallel ? { contended: true } : {}) });
-          const out = [bb.check, ...rest.slice(1)];
-          // Test Medic commits exist: they must not weaken tests.
-          if (bb.surgeonRef !== branch && out.every((c) => c.passed)) {
-            out.push(await checkTestIntegrity({ repoDir, baseRef: bb.surgeonRef, branch, adapter }));
-          }
-          return out;
-        },
-        leftovers: () => memo.run("leftovers", { base: baseBranch, branch }, () => checkLeftovers({ repoDir, baseRef: baseBranch, branch, adapter, baseCache: leftoversBaseCache })),
-        flagGone: (scope = "all") => memo.run("flagGone", { flag, scope, generatedPaths: o.generatedPaths ?? null }, () => checkFlagGone({ repoDir, baseRef: baseBranch, branch, flag, generatedPaths: o.generatedPaths, adapter, scope })),
-        openPr: async () => {
-          await github.pushBranch({ repoDir, repo: o.repo, branch: safeRef(branch), branchPrefix });
-          const opened = await github.openPullRequest({
-            repo: o.repo,
-            base: baseBranch,
-            head: branch,
-            draft: true,
-            title: renderPrTitle(pr, flag),
-            body: buildPrBody({
-              flag, evidence: ctx.entry.evidence, filesChanged: ctx.surgery.filesChanged, linesRemoved: ctx.surgery.linesRemoved,
-              linesAdded: ctx.surgery.linesAdded, testsKept: ctx.entry.baselineTests, testsChanged: [], gate: "pending",
-              retries: 0, tirionSessionId: ctx.surgery.tirionSessionId, outcome: "pending",
-              review: { adapter, changedPaths: ctx.surgery.filesChanged, generatedPaths: o.generatedPaths },
-              ...(o.pr?.bodyFooter ? { bodyFooter: o.pr.bodyFooter } : {}),
-              ...(o.runId !== undefined ? { runId: o.runId } : {}),
-            }),
-          });
-          if (o.pr?.labels.length) await github.addLabels({ repo: o.repo, number: opened.number, labels: o.pr.labels });
-          return { number: opened.number, url: opened.url, headSha: head(repoDir) };
-        },
-        sonar: (pr) => checkSonar({ sonar: createSonar({ projectKey: sonarProject }), prNumber: pr.number, headSha: pr.headSha, timeoutSec: o.sonarWaitSec }),
-        reason: (checks) => writeReason({ flag, checks, log: ctx.log }),
       });
     },
     report: async (c) => {
@@ -742,6 +795,27 @@ export function printableCounts(c: RunCounts): RunCounts {
 
 const FAKE_TIRION = join(import.meta.dirname, "..", "tools", "fake-tirion.mjs");
 
+/** Court's step deps for the offline environment: checks pass, Sonar is green, no Test Medic work. */
+function fakeCourtDeps(ctx: CourtContext, effect: (step: string, flag: string) => void): CourtStepDeps {
+  const flag = ctx.entry.flag;
+  const pass = (name: Check["name"]): Check => ({ name, passed: true, detail: "" });
+  const pr = { number: 1, url: "https://example.invalid/pull/1", headSha: "fake-head" };
+  return {
+    log: ctx.log,
+    flag,
+    checks123: async () => [pass("boundaries"), pass("build"), pass("behaviour")],
+    leftovers: async () => pass("leftovers"),
+    flagGone: async () => pass("flagGone"),
+    openPr: async () => pr,
+    sonar: async () => { effect("court", flag); return pass("sonar"); },
+    reason: async () => "",
+    testMedic: async () => {
+      effect("testMedic", flag);
+    },
+    ...(ctx.onPr ? { onPr: ctx.onPr } : {}),
+  };
+}
+
 /**
  * Offline environment (SUNDOWN_FAKE=1): the real Surgeon runs against a fixture repo with the fake adapter and the fake
  * Tirion; Court and report are plain fakes. SUNDOWN_FAKE_EFFECTS (optional file) gets one JSON line per step effect.
@@ -767,6 +841,12 @@ export function fakeEnv(o: { runsRoot: string; repoDir: string; effectsFile?: st
           effect("surgeon", a.flag);
           return r;
         }),
+      retrySurgeon: async (ctx) => {
+        effect("retrySurgeon", ctx.entry.flag);
+        return ctx.surgery;
+      },
+      scoutRecheck: async () => undefined,
+      court: { make: (ctx) => fakeCourtDeps(ctx, effect) },
       runCourtLoop: async (ctx) => {
         effect("court", ctx.entry.flag);
         return { outcome: "ready", attempt: 1, checks: [] };

@@ -8,7 +8,8 @@
 // The rest of Sundown imports only from this file.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AgentWorkflowRunner, FileTraceSink, FileWorkflowRunStore, createOmega, defineWorkflow, inputStep, outputStep, tool, toolStep } from "@future-agi/omega-core";
+import { AgentWorkflowRunner, FileTraceSink, FileWorkflowRunStore, createOmega, defineWorkflow, inputStep, outputStep, tool, toolStep, workflowEdge } from "@future-agi/omega-core";
+import type { AgentWorkflowCondition } from "@future-agi/omega-core";
 import { resolveInside, safeRef, safeSessionId } from "../validate.ts";
 import type { NewLogEvent } from "../log.ts";
 import { currentOmegaContext, omegaContext } from "./omegaContext.ts";
@@ -36,6 +37,22 @@ export interface Step {
 }
 export interface RunLog {
   write(event: NewLogEvent): unknown;
+}
+
+/** One edge of a flag graph; `loop` makes it a bounded loop edge, `kind: "fallback"` a fallback edge. */
+export interface EdgeSpec {
+  from: string;
+  to: string;
+  label: string;
+  condition?: AgentWorkflowCondition;
+  loop?: { until: AgentWorkflowCondition; maxPasses: number };
+  kind?: "fallback";
+}
+export interface FlagGraph {
+  steps: Step[];
+  edges: EdgeSpec[];
+  first: string;
+  last: string;
 }
 
 const INPUT_ID = "__input";
@@ -161,15 +178,50 @@ async function saveToRunStore(path: string, log: RunLog, rec: RunRecord, saved: 
   }
 }
 
-/** Process every unfinished run in the store. A failing step is recorded and leaves the run resumable. */
+/**
+ * Omega's edge ids for a graph's edges: `<source>-<target>` slugs. Omega rejects duplicate ids, so a second edge
+ * between the same pair gets `-2` (a third `-3`, ...). Use these as the keys of `extras.edgeLabels`.
+ */
+export function graphEdgeIds(edges: EdgeSpec[]): string[] {
+  const seen = new Map<string, number>();
+  return edges.map((e) => {
+    const base = workflowEdge(e.from, e.to).id;
+    const n = (seen.get(base) ?? 0) + 1;
+    seen.set(base, n);
+    return n === 1 ? base : `${base}-${n}`;
+  });
+}
+
+function toWorkflowEdge(e: EdgeSpec, id: string) {
+  const base = workflowEdge(e.from, e.to, { id, label: e.label, ...(e.condition ? { condition: e.condition } : {}), ...(e.kind ? { kind: e.kind } : {}) });
+  return e.loop ? { ...base, loop: e.loop } : base;
+}
+
+function graphEdges(graph: FlagGraph) {
+  const ids = graphEdgeIds(graph.edges);
+  return [workflowEdge(INPUT_ID, graph.first), ...graph.edges.map((e, i) => toWorkflowEdge(e, ids[i])), workflowEdge(graph.last, FINAL_ID)];
+}
+
+/** The pass of the checkpoint's first loop (log only), when the checkpoint has a loop tracker. */
+function checkpointLoopPass(checkpoint: Checkpoint): number | undefined {
+  const loops: unknown = checkpoint?.state?.loops;
+  if (!loops || typeof loops !== "object") return undefined;
+  const first = Object.values(loops as Record<string, { pass?: unknown }>)[0];
+  return typeof first?.pass === "number" ? first.pass : undefined;
+}
+
+/** Process every unfinished run in the store. A failing step is recorded and leaves the run resumable. Give exactly one of `steps` or `graph`. */
 export async function runWorker(opts: {
-  steps: Step[];
+  steps?: Step[];
+  graph?: FlagGraph;
   store: RunStore;
   log: RunLog;
   signal?: AbortSignal;
   extras?: OmegaRunExtras;
 }): Promise<void> {
-  const { steps, store, log, signal } = opts;
+  const { graph, store, log, signal } = opts;
+  if ((opts.steps === undefined) === (graph === undefined)) throw new Error("runWorker needs exactly one of steps or graph");
+  const steps = (graph ? graph.steps : opts.steps) as Step[];
   const extras = opts.extras ?? {};
   const trace = extras.tracePath ? new FileTraceSink(extras.tracePath) : undefined;
   const ids = readdirSync(store.dir, { withFileTypes: true })
@@ -186,11 +238,14 @@ export async function runWorker(opts: {
     const skipped = steps.filter((s) => doneNames.has(s.name)).map((s) => s.name);
     const next = steps.find((s) => !doneNames.has(s.name));
     if (skipped.length > 0 && next) {
-      log.write({ agent: "system", event: "resume", flag: rec.flag, data: { skipped, resumedAt: next.name } });
+      const loopPass = checkpointLoopPass(checkpoint);
+      log.write({ agent: "system", event: "resume", flag: rec.flag, data: { skipped, resumedAt: next.name, ...(loopPass !== undefined ? { loopPass } : {}) } });
     }
 
     const results: Record<string, Json> = {};
-    for (const n of skipped) results[n] = (checkpoint.state.nodes[n]?.content ?? null) as Json;
+    // On a graph, a loop pass clears completion marks, so restore every node's newest output (steps read only earlier ones).
+    const restored = graph ? steps.filter((s) => checkpoint?.state?.nodes?.[s.name]?.content !== undefined).map((s) => s.name) : skipped;
+    for (const n of restored) results[n] = (checkpoint.state.nodes[n]?.content ?? null) as Json;
     let stepError: string | undefined;
     let workflowRunId: string | undefined;
 
@@ -225,8 +280,9 @@ export async function runWorker(opts: {
       steps: [
         inputStep(INPUT_ID),
         ...tools.map((t, i) => toolStep(steps[i].name, t, { arguments: {} })),
-        outputStep(FINAL_ID, { inputFrom: `nodes.${steps[steps.length - 1]?.name ?? INPUT_ID}.content` }),
+        outputStep(FINAL_ID, { inputFrom: `nodes.${graph ? graph.last : (steps[steps.length - 1]?.name ?? INPUT_ID)}.content` }),
       ],
+      ...(graph ? { edges: graphEdges(graph) } : {}),
     }).workflow;
 
     const cpFile = join(runDir(store, id), "checkpoint.json");
@@ -237,6 +293,7 @@ export async function runWorker(opts: {
     const runner = new AgentWorkflowRunner({
       runtime: createOmega({ tools, ...(trace ? { trace } : {}) }).runtime,
       journal: false,
+      ...(graph ? { maxSupersteps: 200 } : {}),
       onEvent: (event: StreamEvent) => {
         if (event.kind === "workflow.started" && typeof event.workflowRunId === "string") workflowRunId = event.workflowRunId;
         if (STREAM_KINDS.has(event.kind)) streamEvents.push(slimEvent(event));

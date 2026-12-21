@@ -5,8 +5,14 @@ import { join } from "node:path";
 import type { CourtVerdict, QueueEntry, SurgeryResult } from "../types.ts";
 import type { NewLogEvent } from "../log.ts";
 import { safeFlagName, safeSessionId } from "../validate.ts";
-import { createRunStore, runWorker, stepResults, submitFlagRun } from "./omega.ts";
-import type { Json, OmegaRunExtras, Step } from "./omega.ts";
+import { createRunStore, graphEdgeIds, runWorker, stepResults, submitFlagRun } from "./omega.ts";
+import type { EdgeSpec, FlagGraph, Json, OmegaRunExtras, Step } from "./omega.ts";
+import type { OmegaSwitches } from "./omegaConfig.ts";
+import { courtCheckStep, courtVerdictStep, testMedicStepV2 } from "../agents/courtSteps.ts";
+import type { CourtCheckOut, CourtStepDeps, CourtVerdictOut, TestMedicOut } from "../agents/courtSteps.ts";
+import { verdictLogData } from "../agents/courtLoop.ts";
+import { defaultGitRun } from "../tools/git.ts";
+import type { GitRun } from "../tools/git.ts";
 import { LimitNotCleared, withLimitPause } from "./pacing.ts";
 import type { Pacer, PausableTimer, Sleep } from "./pacing.ts";
 
@@ -21,7 +27,7 @@ export interface StepTarget {
 }
 
 /** Fixed per-step limits in seconds. */
-export const STEP_LIMITS_SEC: Record<string, number> = { surgeon: 900, testMedic: 600, court: 2700 };
+export const STEP_LIMITS_SEC: Record<string, number> = { surgeon: 900, testMedic: 600, court: 2700, courtCheck: 1500, courtVerdict: 2400 };
 export const DEFAULT_STEP_LIMIT_SEC = 300;
 
 export function limitFor(stepName: string, overrides?: Record<string, number>): number {
@@ -132,6 +138,12 @@ export interface StepDeps {
   /** Returns the failing test output when Test Medic is needed, otherwise undefined. */
   testFailure?(ctx: CourtContext): Promise<string | undefined>;
   runCourtLoop(ctx: CourtContext): Promise<CourtVerdict>;
+  /** Court's checks and verdict as separate steps (used only by flagGraph). */
+  court?: { make(ctx: CourtContext): CourtStepDeps };
+  /** A later Surgeon pass with Court's reason (used only by flagGraph). */
+  retrySurgeon?(ctx: CourtContext & { retryReason: string }): Promise<SurgeryResult>;
+  /** A hold reason when the flag should no longer be worked on, else undefined (used only by flagGraph). */
+  scoutRecheck?(entry: QueueEntry): Promise<string | undefined>;
   /** The github tool: records the result on the PR. */
   report(ctx: CourtContext & { verdict: CourtVerdict }): Promise<Json>;
 }
@@ -289,10 +301,12 @@ export function heldFromResults(results: Record<string, Json>): { reason: string
   return undefined;
 }
 
-/** The ordered Omega steps for one flag. A hold is a normal result: later steps skip and the loop moves on. */
-export function flagSteps(a0: StepArgs, state: FlagState = {}): Step[] {
-  const a: StepArgs = { ...a0, currentPhase: { name: "running" } };
-  const guarded = (name: string, body: (timer: PausableTimer, results: Record<string, Json>) => Promise<Json>): Step => ({
+type GuardedBody = (timer: PausableTimer, results: Record<string, Json>) => Promise<Json>;
+type Guard = (name: string, body: GuardedBody, extra?: Record<string, Json>) => Step;
+
+/** Wraps a step body with hold restore, phase, time limit and hold on timeout/limit/input. `extra` is added to skipped and held results. */
+function makeGuarded(a: StepArgs, state: FlagState): Guard {
+  return (name, body, extra = {}) => ({
     name,
     async run(ctx) {
       if (!state.heldReason) {
@@ -304,7 +318,7 @@ export function flagSteps(a0: StepArgs, state: FlagState = {}): Step[] {
           a.log.write({ agent: "system", event: "flag_held_restored", flag: a.entry.flag, data: { step: name, reason: held.reason, ...(held.prUrl ? { prUrl: held.prUrl } : {}) } });
         }
       }
-      if (state.heldReason) return { skipped: true, reason: state.heldReason };
+      if (state.heldReason) return { skipped: true, reason: state.heldReason, ...extra };
       a.currentPhase!.name = name;
       a.onPhase?.(name, a.entry.flag);
       try {
@@ -314,11 +328,18 @@ export function flagSteps(a0: StepArgs, state: FlagState = {}): Step[] {
         if (reason === undefined) throw e;
         state.heldReason = reason;
         a.log.write({ agent: "system", event: "flag_held", flag: a.entry.flag, data: { step: name, reason, ...(state.earlierReason ? { earlierReason: state.earlierReason } : {}), ...(state.prUrl ? { prUrl: state.prUrl } : {}) } });
-        return { held: true, reason, ...(state.prUrl ? { prUrl: state.prUrl } : {}) };
+        return { held: true, reason, ...(state.prUrl ? { prUrl: state.prUrl } : {}), ...extra };
       }
     },
   });
-  const surgeryOf = (r: Record<string, Json>) => r.surgeon as unknown as SurgeryResult;
+}
+
+const surgeryOf = (r: Record<string, Json>) => r.surgeon as unknown as SurgeryResult;
+
+/** The ordered Omega steps for one flag. A hold is a normal result: later steps skip and the loop moves on. */
+export function flagSteps(a0: StepArgs, state: FlagState = {}): Step[] {
+  const a: StepArgs = { ...a0, currentPhase: { name: "running" } };
+  const guarded = makeGuarded(a, state);
   return [
     guarded("scout", () => scoutStep(a)),
     guarded("surgeon", (t) => surgeonStep(a, t)),
@@ -336,7 +357,94 @@ export function flagSteps(a0: StepArgs, state: FlagState = {}): Step[] {
   ];
 }
 
+// ---- Court graph (Phase 3) ----
+
+const SCOUT_BRANCH_PREFIX = "sundown/";
+
+/** A hold reason when the flag is gone from the tip of the base branch or a Sundown PR is already open for it. */
+export async function recheckScout(o: { repoDir: string; baseBranch: string; flag: string; git?: GitRun; listOpen(): Promise<string[]> }): Promise<string | undefined> {
+  const flag = safeFlagName(o.flag);
+  const found = await (o.git ?? defaultGitRun(o.repoDir))(["grep", "-l", "-F", "--", flag, o.baseBranch]);
+  if (found.code !== 0 || found.out.trim() === "") return "flag already removed on the base branch";
+  const open = await o.listOpen();
+  return open.includes(`${SCOUT_BRANCH_PREFIX}${flag}`) ? `a pull request is already open for ${SCOUT_BRANCH_PREFIX}${flag}` : undefined;
+}
+
+async function graphScout(a: StepArgs): Promise<Json> {
+  const reason = await a.deps.scoutRecheck?.(a.entry);
+  if (reason !== undefined) return { held: true, reason };
+  return { held: false, ...(await scoutStep(a)) as Record<string, Json> };
+}
+
+function courtDepsOf(a: StepArgs, state: FlagState, r: Record<string, Json>): CourtStepDeps {
+  if (!a.deps.court) throw new Error("court graph needs deps.court");
+  const ctx: CourtContext = { target: a.target, entry: a.entry, log: a.log, surgery: surgeryOf(r), onPr: (pr) => { state.prUrl = pr.url; } };
+  return a.deps.court.make(ctx);
+}
+
+async function graphSurgeon(a: StepArgs, t: PausableTimer, r: Record<string, Json>): Promise<Json> {
+  const prev = r.courtVerdict as unknown as CourtVerdictOut | undefined;
+  if (!prev || prev.again !== true) return { ...(await surgeonStep(a, t)) as Record<string, Json>, attempt: 1 };
+  if (!a.deps.retrySurgeon) throw new Error("court graph needs deps.retrySurgeon");
+  const retry = a.deps.retrySurgeon;
+  const ctx = { target: a.target, entry: a.entry, log: a.log, surgery: surgeryOf(r), retryReason: prev.reasonForSurgeon ?? "" };
+  const surgery = await tirionCall(a, t, () => retry(ctx));
+  return { ...(surgery as unknown as Record<string, Json>), attempt: prev.attempt + 1 };
+}
+
+function graphVerdict(a: StepArgs, state: FlagState, r: Record<string, Json>): Promise<Json> {
+  return courtVerdictStep(courtDepsOf(a, state, r), r.courtCheck as unknown as CourtCheckOut, r.testMedic as unknown as TestMedicOut).then((verdict) => {
+    a.log.write({ agent: "court", event: "court_verdict", flag: a.entry.flag, data: verdictLogData(verdict) });
+    if (verdict.outcome === "held") {
+      state.heldReason = verdict.reasonForSurgeon ?? "court held the flag";
+      state.verdict = verdict;
+      if (verdict.prUrl) state.prUrl = verdict.prUrl;
+    }
+    return verdict as unknown as Json;
+  });
+}
+
+const edge = (from: string, to: string, label: string, over: Partial<EdgeSpec> = {}): EdgeSpec => ({ from, to, label, ...over });
+const heldIs = (equals: boolean) => ({ path: "output.content.held", equals });
+const againIs = (equals: boolean) => ({ path: "output.content.again", equals });
+
+export function flagGraphEdges(): EdgeSpec[] {
+  return [
+    edge("scout", "surgeon", "Scout hands the flag to Surgeon", { condition: heldIs(false) }),
+    edge("scout", "report", "Scout holds the flag", { condition: heldIs(true) }),
+    edge("surgeon", "courtCheck", "Surgeon hands the branch to Court"),
+    edge("courtCheck", "testMedic", "Court hands the checked branch to Test Medic"),
+    edge("testMedic", "courtVerdict", "Test Medic hands the branch back to Court"),
+    edge("courtVerdict", "surgeon", "Court sends the flag back to Surgeon with the reason", { loop: { until: againIs(false), maxPasses: 3 } }),
+    edge("courtVerdict", "report", "Court hands the verdict and PR to Night Editor", { condition: againIs(false) }),
+    edge("courtVerdict", "report", "Court is out of passes", { kind: "fallback" }),
+  ];
+}
+
+/** Handoff labels for a graph's edges, keyed by Omega edge id (for OmegaRunExtras.edgeLabels). */
+export function graphEdgeLabels(edges: EdgeSpec[]): NonNullable<OmegaRunExtras["edgeLabels"]> {
+  const ids = graphEdgeIds(edges);
+  return Object.fromEntries(edges.map((e, i) => [ids[i]!, { from: e.from, to: e.to, label: e.label }]));
+}
+
+/** Scout, Surgeon, Court's checks, Test Medic, Court's verdict and Night Editor as a graph with a Court-to-Surgeon loop edge. */
+export function flagGraph(a0: StepArgs, state: FlagState = {}): FlagGraph {
+  const a: StepArgs = { ...a0, currentPhase: { name: "running" } };
+  const guarded = makeGuarded(a, state);
+  const steps: Step[] = [
+    guarded("scout", () => graphScout(a)),
+    guarded("surgeon", (t, r) => graphSurgeon(a, t, r)),
+    guarded("courtCheck", (_t, r) => courtCheckStep(courtDepsOf(a, state, r), (r.surgeon as { attempt?: number } | undefined)?.attempt ?? 1) as unknown as Promise<Json>),
+    guarded("testMedic", (t, r) => tirionCall(a, t, () => testMedicStepV2(courtDepsOf(a, state, r), r.courtCheck as unknown as CourtCheckOut)) as unknown as Promise<Json>),
+    guarded("courtVerdict", (_t, r) => graphVerdict(a, state, r), { again: false }),
+    guarded("report", async (_t, r) => (r.courtVerdict ? reportStep(a, surgeryOf(r), r.courtVerdict as unknown as CourtVerdict) : { skipped: true })),
+  ];
+  return { steps, edges: flagGraphEdges(), first: "scout", last: "report" };
+}
+
 export interface RunFlagsOpts {
+  /** The run's Omega switches; courtGraph runs the Court graph. */
+  omega?: OmegaSwitches;
   target: StepTarget;
   entries: QueueEntry[];
   log: StepLog;
@@ -359,6 +467,12 @@ export interface RunFlagsOpts {
   omegaExtras?: OmegaRunExtras;
 }
 
+function graphWorkerOpts(o: RunFlagsOpts, args: StepArgs, state: FlagState, store: ReturnType<typeof createRunStore>, log: StepLog): Parameters<typeof runWorker>[0] {
+  const graph = flagGraph(args, state);
+  const extras = o.omegaExtras ? { ...o.omegaExtras, edgeLabels: graphEdgeLabels(graph.edges) } : undefined;
+  return { graph, store, log, ...(extras ? { extras } : {}) };
+}
+
 /** Runs one flag as a durable Omega run (resumable) and reports how it ended. */
 async function runOne(o: RunFlagsOpts, log: StepLog, entry: QueueEntry, runId: string, earlierReason?: string): Promise<FlagOutcome> {
     const flag = safeFlagName(entry.flag);
@@ -366,7 +480,7 @@ async function runOne(o: RunFlagsOpts, log: StepLog, entry: QueueEntry, runId: s
     const args: StepArgs = { target: o.target, entry, log, deps: o.deps, pacer: o.pacer, limit: o.limit, limitsSec: o.limitsSec, ...(o.onPhase ? { onPhase: o.onPhase } : {}) };
     const store = createRunStore(join(o.runsDir, runId));
     await submitFlagRun({ runId, flag, target: o.target.baseBranch }, store);
-    await runWorker({ steps: flagSteps(args, state), store, log, ...(o.omegaExtras ? { extras: o.omegaExtras } : {}) });
+    await runWorker(o.omega?.courtGraph ? graphWorkerOpts(o, args, state, store, log) : { steps: flagSteps(args, state), store, log, ...(o.omegaExtras ? { extras: o.omegaExtras } : {}) });
     if (!state.heldReason) {
       // The run may have been fully finished before a restart, so no step ran to restore the hold.
       const held = heldFromResults(stepResults(runId, store));

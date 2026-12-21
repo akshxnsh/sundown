@@ -95,7 +95,7 @@ try {
       "scout effect once": times("scout") === 1 && stepDone("scout") === 1,
       "surgeon effect once (killed attempt left none, resume added one)": times("surgeon") === 1 && stepDone("surgeon") === 1,
       "surgeon made exactly one commit": commits === 1 && flagsOnBranch === "flag removed",
-      "court effect once": times("court") === 1 && stepDone("court") === 1,
+      "court effect once": times("court") === 1 && (stepDone("court") === 1 || stepDone("courtVerdict") === 1),
       "report effect once": times("report") === 1 && stepDone("report") === 1,
       "resume event lists the skipped steps": Array.isArray(resumeEvent?.data?.skipped) && resumeEvent.data.skipped.join(",") === "scout" && resumeEvent.data.resumedAt === "surgeon",
       "Tirion called twice (killed run + resumed run)": calls.length === 2 && calls[1].includes("--resume"),
