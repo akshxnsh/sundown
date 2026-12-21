@@ -20,6 +20,9 @@ import { defaultGitRun } from "../tools/git.ts";
 import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, checkTestIntegrity, runChecks123 } from "../agents/court.ts";
 import { writeReason } from "../agents/reason.ts";
 import { defineSundownCrew, handoffLog } from "../crew/crew.ts";
+import type { SundownCrew } from "../crew/crew.ts";
+import type { OmegaRunExtras } from "../crew/omega.ts";
+import type { NewLogEvent } from "../log.ts";
 import { startHeartbeat } from "../crew/heartbeat.ts";
 import { appendLesson, loadLessons } from "../crew/lessons.ts";
 import { ALL_OFF, loadOmegaSwitches } from "../crew/omegaConfig.ts";
@@ -193,6 +196,25 @@ function summarize(log: RunLogger, runId: string, entries: QueueEntry[], outcome
 function enableOmegaRun(runsRoot: string, runId: string, switches: OmegaSwitches): void {
   configureOmegaWorkers({ enabled: switches.tirionWorker, omegaDir: join(runsRoot, "crew", runId, "omega") });
   omegaContext.enterWith({ nightRunId: runId });
+  if (switches.runStore) process.env.OMEGA_STORE_ENCRYPTION ??= "off";
+}
+
+const EDGE_LABELS: Record<string, { from: string; to: string; label: string }> = {
+  "scout-surgeon": { from: "scout", to: "surgeon", label: "Scout hands the flag, evidence and baseline tests to Surgeon" },
+  "surgeon-testmedic": { from: "surgeon", to: "testMedic", label: "Surgeon hands the branch to Test Medic" },
+  "testmedic-court": { from: "testMedic", to: "court", label: "Test Medic hands the repaired branch to Court" },
+  "court-report": { from: "court", to: "report", label: "Court hands the verdict and PR to Night Editor" },
+};
+
+/** Run store, trace file and handoff labels for flag runs, only when the runStore switch is on. */
+function omegaExtrasFor(omega: OmegaSwitches, crewPath: string): { omegaExtras?: OmegaRunExtras } {
+  if (!omega.runStore) return {};
+  return { omegaExtras: { runStorePath: join(crewPath, "omega", "workflow-runs.json"), tracePath: join(crewPath, "omega", "traces.json"), edgeLabels: EDGE_LABELS } };
+}
+
+/** The log steps write to: Omega-sourced handoffs when runStore is on, else Sundown's own handoff wrapping. */
+function stepLogFor<L extends { write(event: NewLogEvent): unknown }>(omega: OmegaSwitches, log: L, crew: SundownCrew): L {
+  return omega.runStore ? log : handoffLog(log, crew);
 }
 
 function openLog(env: RunEnv, meta: Meta): RunLogger {
@@ -207,7 +229,7 @@ async function work(rawEnv: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<
   const hb = startHeartbeat({ log });
   try {
   const crew = defineSundownCrew();
-  const stepLog = handoffLog(env.wrapLog ? env.wrapLog(log) : log, crew);
+  const stepLog = stepLogFor(omega, env.wrapLog ? env.wrapLog(log) : log, crew);
   const deps = countingDeps(env.makeDeps(log, { crewDir: crewDir(env, meta.runId), runId: meta.runId, memoryDir: memoryDir(env), omega }), log);
   const outcomes = await runFlags({
     target: env.target,
@@ -221,6 +243,7 @@ async function work(rawEnv: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<
     limitsSec: env.limitsSec,
     retryHeld: true,
     onPhase: (phase, flag) => hb.setPhase(phase, flag),
+    ...omegaExtrasFor(omega, crewDir(env, meta.runId)),
     ...(env.maxTotalWaitSec !== undefined ? { maxTotalWaitSec: env.maxTotalWaitSec } : {}),
   });
   const counts = summarize(log, meta.runId, entries, outcomes);
@@ -242,7 +265,7 @@ export async function startRun(env: RunEnv, o: StartOpts): Promise<RunCounts> {
   const metaPath = join(dir, "meta.json");
   if (existsSync(metaPath)) throw new Error(`run ${runId} already exists; use resume --run-id ${runId}`);
   const day = now().toISOString().slice(0, 10);
-  const omega = env.omega ?? loadOmegaSwitches();
+  const omega = env.omega ?? ALL_OFF;
   enableOmegaRun(env.runsRoot, runId, omega);
   const meta: Meta = {
     runId,
@@ -319,7 +342,7 @@ export async function startNight(envFor: NightEnvFactory, o: NightStartOpts): Pr
   const dir = crewDir(env, runId);
   const metaPath = join(dir, "meta.json");
   if (existsSync(metaPath)) throw new Error(`run ${runId} already exists; use resume --run-id ${runId}`);
-  const omega = env.omega ?? loadOmegaSwitches();
+  const omega = env.omega ?? ALL_OFF;
   enableOmegaRun(env.runsRoot, runId, omega);
   const meta: Meta = {
     runId,
@@ -416,7 +439,7 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
       writeJson(queuePath, entries);
     }
     const crew = defineSundownCrew();
-    const stepLog = handoffLog(env.wrapLog ? env.wrapLog(log) : log, crew);
+    const stepLog = stepLogFor(omega, env.wrapLog ? env.wrapLog(log) : log, crew);
     const deps = countingDeps(env.makeDeps(log, { crewDir: dir, runId: meta.runId, memoryDir: memoryDir(env), omega }), log);
     let refused = false;
     const stopsBefore = budgetStops();
@@ -432,6 +455,7 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
       limitsSec: env.limitsSec,
       retryHeld: true,
       onPhase: (phase, flag) => hb.setPhase(phase, flag),
+      ...omegaExtrasFor(omega, dir),
       canStart: () => {
         if (signal?.aborted) {
           refused = true;
@@ -818,7 +842,8 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
         }
       }
     }
-    counts = await startNight((repo) => (fake ? fakeFromEnv() : cliEnv(repo, targetsFile)), {
+    const nightOmega = loadOmegaSwitches();
+    counts = await startNight((repo) => ({ ...(fake ? fakeFromEnv() : cliEnv(repo, targetsFile)), omega: nightOmega }), {
       repos: plan.repos,
       endTime: values.until ?? plan.endTime,
       flagEstimateMin: plan.flagEstimateMin,
@@ -854,7 +879,7 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
         console.error(`labels_warning: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
-    counts = await startRun(fake ? fakeFromEnv() : cliEnv(values.target, targetsFile), {
+    counts = await startRun({ ...(fake ? fakeFromEnv() : cliEnv(values.target, targetsFile)), omega: loadOmegaSwitches() }, {
       targetName: values.target,
       ...(values.flags !== undefined ? { flags: Number(values.flags) } : {}),
       ...(values.budget !== undefined ? { budgetUsd: Number(values.budget) } : {}),

@@ -8,7 +8,7 @@
 // The rest of Sundown imports only from this file.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AgentWorkflowRunner, createOmega, defineWorkflow, inputStep, outputStep, tool, toolStep } from "@future-agi/omega-core";
+import { AgentWorkflowRunner, FileTraceSink, FileWorkflowRunStore, createOmega, defineWorkflow, inputStep, outputStep, tool, toolStep } from "@future-agi/omega-core";
 import { resolveInside, safeRef, safeSessionId } from "../validate.ts";
 import type { NewLogEvent } from "../log.ts";
 import { currentOmegaContext, omegaContext } from "./omegaContext.ts";
@@ -116,14 +116,62 @@ function roleOfStep(name: string): string | undefined {
   return undefined;
 }
 
+/** Optional Omega run store, trace file and handoff labels for a run (all off unless given). */
+export interface OmegaRunExtras {
+  runStorePath?: string;
+  tracePath?: string;
+  edgeLabels?: Record<string, { from: string; to: string; label: string }>;
+}
+
+const STREAM_KINDS = new Set(["workflow.started", "workflow.step.started", "workflow.step.finished", "workflow.step.failed", "workflow.finished", "workflow.failed"]);
+const STREAM_FIELDS = ["kind", "timestamp", "nodeId", "workflowRunId", "superstep"];
+
+type StreamEvent = { kind: string; checkpoint?: Checkpoint; workflowRunId?: string } & Record<string, unknown>;
+
+/** Keeps only the small, JSON-safe fields of a workflow event for the run store. */
+function slimEvent(event: StreamEvent): Record<string, Json> {
+  const out: Record<string, Json> = {};
+  for (const k of STREAM_FIELDS) if (event[k] !== undefined) out[k] = event[k] as Json;
+  return out;
+}
+
+/** Logs one Omega-sourced handoff for each newly matched edge that has a label. */
+function makeHandoffWriter(log: RunLog, flag: string, extras: OmegaRunExtras, seen: Set<string>, doneNames: Set<string>): (checkpoint: Checkpoint) => void {
+  return (checkpoint) => {
+    const ids: unknown = checkpoint?.matchedEdgeIds;
+    if (!Array.isArray(ids)) return;
+    for (const edgeId of ids as string[]) {
+      const edge = extras.edgeLabels?.[edgeId];
+      if (seen.has(edgeId)) continue;
+      seen.add(edgeId);
+      if (!edge || doneNames.has(edge.to)) continue;
+      log.write({ agent: "system", event: "handoff", flag, data: { from: edge.from, to: edge.to, label: edge.label, edgeId, source: "omega" } });
+    }
+  };
+}
+
+/** Saves a finished or stopped run to Omega's run store; a store failure only logs a warning. */
+async function saveToRunStore(path: string, log: RunLog, rec: RunRecord, saved: { workflow: unknown; input: unknown; out: unknown; streamEvents: Record<string, Json>[]; resumed: boolean }): Promise<void> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const record: any = { workflow: saved.workflow, input: saved.input, run: saved.out, streamEvents: saved.streamEvents, metadata: { flag: rec.flag, target: rec.target, sundownRunId: rec.runId, resumed: saved.resumed } };
+    await new FileWorkflowRunStore(path).save(record);
+  } catch (e) {
+    log.write({ agent: "system", event: "omega_store_warning", flag: rec.flag, data: { error: e instanceof Error ? e.message : String(e) } });
+  }
+}
+
 /** Process every unfinished run in the store. A failing step is recorded and leaves the run resumable. */
 export async function runWorker(opts: {
   steps: Step[];
   store: RunStore;
   log: RunLog;
   signal?: AbortSignal;
+  extras?: OmegaRunExtras;
 }): Promise<void> {
   const { steps, store, log, signal } = opts;
+  const extras = opts.extras ?? {};
+  const trace = extras.tracePath ? new FileTraceSink(extras.tracePath) : undefined;
   const ids = readdirSync(store.dir, { withFileTypes: true })
     .filter((e) => e.isDirectory() && existsSync(join(store.dir, e.name, "run.json")))
     .map((e) => e.name)
@@ -182,24 +230,37 @@ export async function runWorker(opts: {
     }).workflow;
 
     const cpFile = join(runDir(store, id), "checkpoint.json");
+    const streamEvents: Record<string, Json>[] = [];
+    const handoff = extras.edgeLabels
+      ? makeHandoffWriter(log, rec.flag, extras, new Set<string>(Array.isArray(checkpoint?.matchedEdgeIds) ? checkpoint.matchedEdgeIds : []), doneNames)
+      : undefined;
     const runner = new AgentWorkflowRunner({
-      runtime: createOmega({ tools }).runtime,
-      onEvent: (event: { kind: string; checkpoint?: unknown; workflowRunId?: string }) => {
+      runtime: createOmega({ tools, ...(trace ? { trace } : {}) }).runtime,
+      journal: false,
+      onEvent: (event: StreamEvent) => {
         if (event.kind === "workflow.started" && typeof event.workflowRunId === "string") workflowRunId = event.workflowRunId;
-        if (event.kind === "workflow.checkpointed") writeAtomic(cpFile, event.checkpoint);
+        if (STREAM_KINDS.has(event.kind)) streamEvents.push(slimEvent(event));
+        if (event.kind === "workflow.checkpointed") {
+          writeAtomic(cpFile, event.checkpoint);
+          handoff?.(event.checkpoint);
+        }
       },
     });
 
     const input = { runId: rec.runId, flag: rec.flag, target: rec.target };
     let status: string;
+    let out: { status: string } | undefined;
     try {
-      const out = checkpoint
+      out = checkpoint
         ? await runner.resume(workflow, { input: checkpoint.state?.input ?? input }, { checkpoint, runId: rec.runId })
         : await runner.run(workflow, { input });
       status = out.status;
     } catch (e) {
       status = "failed";
       stepError ??= e instanceof Error ? e.message : String(e);
+    }
+    if (out && extras.runStorePath) {
+      await saveToRunStore(extras.runStorePath, log, rec, { workflow, input: { input }, out, streamEvents, resumed: !!checkpoint });
     }
 
     if (status === "succeeded") {

@@ -6,7 +6,7 @@ import type { CourtVerdict, QueueEntry, SurgeryResult } from "../types.ts";
 import type { NewLogEvent } from "../log.ts";
 import { safeFlagName, safeSessionId } from "../validate.ts";
 import { createRunStore, runWorker, stepResults, submitFlagRun } from "./omega.ts";
-import type { Json, Step } from "./omega.ts";
+import type { Json, OmegaRunExtras, Step } from "./omega.ts";
 import { LimitNotCleared, withLimitPause } from "./pacing.ts";
 import type { Pacer, PausableTimer, Sleep } from "./pacing.ts";
 
@@ -355,6 +355,8 @@ export interface RunFlagsOpts {
   canStart?: (entry: QueueEntry) => string | undefined;
   /** Called when a step starts (step name as phase) and around limit waits ("limit_wait"). */
   onPhase?(phase: string, flag: string): void;
+  /** Omega run store, trace file and handoff labels (only when the runStore switch is on). */
+  omegaExtras?: OmegaRunExtras;
 }
 
 /** Runs one flag as a durable Omega run (resumable) and reports how it ended. */
@@ -364,7 +366,7 @@ async function runOne(o: RunFlagsOpts, log: StepLog, entry: QueueEntry, runId: s
     const args: StepArgs = { target: o.target, entry, log, deps: o.deps, pacer: o.pacer, limit: o.limit, limitsSec: o.limitsSec, ...(o.onPhase ? { onPhase: o.onPhase } : {}) };
     const store = createRunStore(join(o.runsDir, runId));
     await submitFlagRun({ runId, flag, target: o.target.baseBranch }, store);
-    await runWorker({ steps: flagSteps(args, state), store, log });
+    await runWorker({ steps: flagSteps(args, state), store, log, ...(o.omegaExtras ? { extras: o.omegaExtras } : {}) });
     if (!state.heldReason) {
       // The run may have been fully finished before a restart, so no step ran to restore the hold.
       const held = heldFromResults(stepResults(runId, store));
