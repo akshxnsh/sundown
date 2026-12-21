@@ -303,7 +303,7 @@ test("canStart is also asked before a retry and stops the retry pass", async () 
 });
 
 // ---- Court graph (Phase 3) ----
-const GRAPH_ON: OmegaSwitches = { tirionWorker: false, runStore: false, courtGraph: true, scoutGraph: false };
+const GRAPH_ON: OmegaSwitches = { tirionWorker: false, runStore: false, courtGraph: true, scoutGraph: false, liveView: false };
 const okCheck = (name: Check["name"]): Check => ({ name, passed: true, detail: "ok" });
 const redSonar = (keys: string[]): Check => ({ name: "sonar", passed: false, detail: "quality gate ERROR", sonarStatus: "ERROR", sonarIssueKeys: keys });
 const gPr = { number: 7, url: "https://example.test/pr/7", headSha: "abc123" };

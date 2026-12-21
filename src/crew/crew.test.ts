@@ -66,7 +66,7 @@ function setup(over: { entries?: QueueEntry[]; killAt?: StepName; kills?: number
     makeDeps: () => deps,
     wrapLog: (log: StepLog): StepLog => ({
       write(e) {
-        if (e.agent === "scout" && e.event === "step_done") {
+        if (e.agent === "scout" && e.event === "step_result") {
           maybeKill("scout"); // dies before the step's side effect is recorded
           effects.scout!++;
         }

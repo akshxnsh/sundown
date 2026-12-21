@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 
-export interface OmegaSwitches { tirionWorker: boolean; runStore: boolean; courtGraph: boolean; scoutGraph: boolean }
+export interface OmegaSwitches { tirionWorker: boolean; runStore: boolean; courtGraph: boolean; scoutGraph: boolean; liveView: boolean }
 
-export const ALL_OFF: OmegaSwitches = Object.freeze({ tirionWorker: false, runStore: false, courtGraph: false, scoutGraph: false });
+export const ALL_OFF: OmegaSwitches = Object.freeze({ tirionWorker: false, runStore: false, courtGraph: false, scoutGraph: false, liveView: false });
 
 /** Per-run Omega switches from sundown.omega.json; SUNDOWN_OMEGA_OFF=1 or a missing file means everything off. */
 export function loadOmegaSwitches(path = "sundown.omega.json", env: NodeJS.ProcessEnv = process.env): OmegaSwitches {

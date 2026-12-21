@@ -357,8 +357,8 @@ test("night: resuming after an error night adds one more night_end and the repor
 });
 
 describe("omega switches", () => {
-  const ON = { tirionWorker: false, runStore: false, courtGraph: true, scoutGraph: false };
-  const OFF = { tirionWorker: false, runStore: false, courtGraph: false, scoutGraph: false };
+  const ON = { tirionWorker: false, runStore: false, courtGraph: true, scoutGraph: false, liveView: false };
+  const OFF = { tirionWorker: false, runStore: false, courtGraph: false, scoutGraph: false, liveView: false };
   function harness() {
     const root = mkdtempSync(join(tmpdir(), "sundown-omega-run-"));
     const seen: unknown[] = [];

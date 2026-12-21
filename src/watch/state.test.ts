@@ -60,7 +60,7 @@ test("run_start gives startedAt, endAtIso and minHours; heartbeat sets phase", (
   assert.equal(s.endAtIso, "2026-12-21T07:00:00.000Z");
   assert.equal(s.minHours, 6);
   assert.equal(s.phase, "waiting_for_min_length");
-  assert.equal(s.timeline.at(-1)!.text, "Heartbeat: waiting_for_min_length");
+  assert.equal(s.timeline.at(-1)!.text, "Still working: waiting_for_min_length");
   assert.equal(s.elapsedSec, 3600);
 });
 
@@ -91,14 +91,15 @@ test("current is undefined after run_summary or night_end", () => {
 test("send_back raises sendBacks and attempt; timeline text names checks and pass", () => {
   const s = reduce([
     ev("step_start", "f", { step: "surgeon" }, "surgeon"),
+    ev("step_done", "f", { step: "surgeon" }, "surgeon"),
     ev("send_back", "f", { attempt: 1, failedChecks: ["build", "sonar"] }, "court"),
     ev("step_start", "f", { step: "surgeon" }, "surgeon"),
   ]);
   assert.equal(s.flags[0]!.sendBacks, 1);
   assert.equal(s.flags[0]!.attempt, 2);
   assert.equal(s.counts.sendBacks, 1);
-  assert.equal(s.timeline[1]!.text, "Court sent f back: build, sonar");
-  assert.equal(s.timeline[2]!.text, "Surgeon started on f (pass 2)");
+  assert.equal(s.timeline[2]!.text, "Court sent f back to Surgeon: build, sonar");
+  assert.equal(s.timeline[3]!.text, "Surgeon started on f (pass 2)");
 });
 
 test("court_verdict sets status and reason; non-outcomes leave status", () => {
@@ -140,7 +141,7 @@ test("restarts, tirion calls and handoff text", () => {
   ]);
   assert.equal(s.counts.restarts, 2);
   assert.equal(s.counts.tirionCalls, 1);
-  assert.deepEqual(s.timeline.slice(2).map((t) => t.text), ["Tirion call (surgeon)", "Handoff: Surgeon -> Court", "mystery_event"]);
+  assert.deepEqual(s.timeline.slice(2).map((t) => t.text), ["Surgeon called Tirion for f", "Surgeon hands over to Court (f)", "Mystery event"]);
 });
 
 test("queue_entry fills scout and flag status", () => {
@@ -172,4 +173,111 @@ test("timelineMax keeps the last entries in order; odd data never throws", () =>
   assert.deepEqual(reduce(many, 3).timeline.map((t) => t.line), [8, 9, 10]);
   const odd = [ev("step_start", "f", "str"), ev("send_back", "f", [1]), ev("court_verdict", "f", null), ev("queue_entry", "f", 5), { ...ev("heartbeat"), data: { phase: 7 } }];
   assert.doesNotThrow(() => reduce(odd));
+});
+
+// The night of 2026-12-21 (omega-real-c3): Scout's scan steps carried the repo name in the flag slot, and Surgeon
+// logged its own step_start/step_done next to the worker's.
+test("older logs: scan steps are not flags and agent copies of step events add no lines", () => {
+  const s = reduce([
+    ev("run_start", undefined, { target: "mattermost" }),
+    ev("scout_rank", undefined, { target: "mattermost", flags: [{ flag: "A" }, { flag: "B" }, { flag: "C" }] }, "scout"),
+    ev("step_start", "mattermost", { step: "examine-000" }),
+    ev("queue_entry", "A", { decision: "held", holdReason: "baseline not usable" }, "scout"),
+    ev("step_done", "mattermost", { step: "examine-000" }),
+    ev("step_start", "mattermost", { step: "examine-001" }),
+    ev("queue_entry", "B", { decision: "queued" }, "scout"),
+    ev("step_done", "mattermost", { step: "examine-001" }),
+    ev("step_start", "B", { step: "surgeon" }),
+    ev("step_start", "B", { branch: "sundown/B", baseBranch: "master" }, "surgeon"),
+    ev("step_done", "B", { filesChanged: ["x"], linesRemoved: 4, linesAdded: 0 }, "surgeon"),
+    ev("step_done", "B", { step: "surgeon" }),
+  ]);
+  assert.deepEqual(s.flags.map((f) => f.flag), ["A", "B"]);
+  assert.deepEqual(s.flags.map((f) => f.repo), ["mattermost", "mattermost"]);
+  assert.deepEqual(s.scout, { repo: "mattermost", examined: 2, total: 3, queued: 1, held: 1 });
+  const texts = s.timeline.map((t) => t.text);
+  assert.equal(texts.filter((t) => t === "Surgeon started on B").length, 1);
+  assert.equal(texts.filter((t) => t === "Surgeon finished on B").length, 1);
+  assert.ok(!texts.some((t) => t.includes("examine-") || /^Scout (started|finished) on mattermost/.test(t)));
+  assert.equal(texts.filter((t) => t === "Scout started examining candidates in mattermost").length, 1);
+  assert.equal(s.flags[0]!.attempt, undefined);
+  assert.ok(s.errors.some((x) => x.text === "Scout held A: baseline not usable"));
+});
+
+test("current logs: scan steps carry the repo in data; Now shows the scan", () => {
+  const s = reduce([ev("step_start", undefined, { step: "examine-004", repo: "mattermost" })]);
+  assert.deepEqual(s.flags, []);
+  assert.equal(s.current?.repo, "mattermost");
+  assert.equal(s.current?.flag, undefined);
+  assert.equal(s.scout?.repo, "mattermost");
+});
+
+test("plain sentences for court, sonar and tirion events; sonar per flag; retries and holds in errors", () => {
+  const s = reduce([
+    ev("step_start", "f", { step: "courtCheck" }),
+    ev("lessons_used", "f", { count: 0 }, "surgeon"),
+    ev("tirion_prompt", "f", { prompt: "Remove..." }, "surgeon"),
+    ev("tirion_retry", "f", { attempt: 2, exitCode: 1 }, "surgeon"),
+    ev("tirion_reply", "f", { exitCode: 0, durationMs: 118054 }, "surgeon"),
+    ev("push", "f", { attempt: 1 }, "court"),
+    ev("pr_opened", "f", { prNumber: 2, prUrl: "https://github.com/a/b/pull/2" }, "court"),
+    ev("sonar_wait", "f", { headSha: "abc" }, "court"),
+    ev("sonar_result", "f", { status: "OK", issueKeys: ["k1", "k2"], timedOut: false }, "court"),
+    ev("court_verdict", "f", { outcome: "retry", attempt: 1, failedChecks: ["flagGone"], reason: "flagGone: still referenced" }, "court"),
+    ev("pr_opened", "f", { prNumber: 2, prUrl: "https://github.com/a/b/pull/2" }, "court"),
+  ]);
+  assert.deepEqual(s.timeline.slice(1).map((t) => t.text), [
+    "Surgeon found no past lessons for f",
+    "Surgeon gave Tirion its instructions for f",
+    "Tirion's try on f failed (exit code 1); retrying (attempt 2)",
+    "Tirion replied on f after 1m 58s",
+    "Court pushed the f branch",
+    "Court opened PR #2 for f",
+    "Waiting for SonarQube on PR #2",
+    "SonarQube on PR #2: quality gate passed, 2 open issues",
+    "Court asked for another pass on f (failed: flagGone)",
+    "Court updated PR #2 for f",
+  ]);
+  assert.deepEqual(s.flags[0]!.sonar, { status: "OK", issues: 2 });
+  assert.deepEqual(s.errors.map((x) => x.text), [
+    "Tirion retried on f (attempt 2): the last try exited with code 1",
+    "Court sent f back for pass 2: flagGone: still referenced",
+  ]);
+});
+
+test("send-back marks the back edge live until Court looks again; system resume counts", () => {
+  const s = reduce([
+    ev("step_start", "f", { step: "courtVerdict" }),
+    ev("send_back", "f", { attempt: 1, failedChecks: ["flagGone"] }, "court"),
+    ev("step_done", "f", { step: "courtVerdict" }),
+    ev("handoff", "f", { from: "courtVerdict", to: "surgeon", label: "Court sends the flag back to Surgeon with the reason" }),
+    ev("resume", "f", { skipped: ["scout"], resumedAt: "surgeon" }),
+    ev("resume", "f", { sessionId: "s1" }, "surgeon"),
+  ]);
+  assert.equal(s.flags[0]!.sentBackNow, true);
+  assert.equal(s.graphFlag, "f");
+  assert.equal(s.counts.resumes, 1);
+  assert.ok(s.timeline.some((t) => t.text === "Court sends the flag back to Surgeon with the reason (f)"));
+  const later = reduce([ev("step_start", "f", { step: "courtVerdict" }), ev("send_back", "f", {}, "court"), ev("step_start", "f", { step: "courtCheck" })]);
+  assert.equal(later.flags[0]!.sentBackNow, false);
+});
+
+test("supervisor_restart reads as a worker-down line; the resume shows later on the same run with its own ts", () => {
+  const s = reduce([
+    ev("run_start"),
+    ev("supervisor_restart", undefined, { attempt: 2, exitCode: 137, signal: null, backoffSec: 60, mode: "resume" }),
+    ev("run_resume"),
+  ]);
+  const texts = s.timeline.map((t) => t.text);
+  assert.ok(texts.includes("Worker down (exit 137), restarting in 60s (attempt 2)"));
+  assert.ok(texts.includes("Run resumed after a restart"));
+  assert.equal(s.runId, "r1");
+  assert.ok(Date.parse(s.timeline[2]!.ts) > Date.parse(s.timeline[1]!.ts));
+  assert.equal(s.ended, undefined);
+});
+
+test("supervisor_end ends the run at its ts", () => {
+  const s = reduce([ev("run_start"), ev("supervisor_end", undefined, { reason: "done" })]);
+  assert.equal(s.ended?.reason, "supervisor_end");
+  assert.equal(s.ended?.at, s.timeline[1]!.ts);
 });

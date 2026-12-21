@@ -196,7 +196,7 @@ function tirionCall<T>(a: StepArgs, timer: PausableTimer, fn: () => Promise<T>):
 
 export async function scoutStep(a: StepArgs): Promise<Json> {
   const flag = safeFlagName(a.entry.flag);
-  a.log.write({ agent: "scout", event: "step_done", flag, data: { step: "scout", decision: a.entry.decision } });
+  a.log.write({ agent: "scout", event: "step_result", flag, data: { decision: a.entry.decision } });
   return { flag, repo: a.entry.repo, decision: a.entry.decision, evidence: a.entry.evidence };
 }
 
