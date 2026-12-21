@@ -1,4 +1,5 @@
 // Night Editor part 2: deterministic Markdown report plus a claim check against the facts.
+import { endWords } from "../report/endWords.ts";
 import type { LogEvent } from "../types.ts";
 import type { NewLogEvent } from "../log.ts";
 import type { FlagFacts, NightFacts } from "./facts.ts";
@@ -55,12 +56,12 @@ function localHhmm(iso: string): string {
 function nightEndLine(facts: NightFacts): string[] {
   const n = facts.nightEnd;
   if (!n) return [];
-  let why: string;
-  if (n.reason === "repos_exhausted") why = `every repo on the list was scanned and its safe flags cleared (${n.reposDone.join(", ")}).`;
-  else if (n.reason === "end_time") why = `the end time (${localHhmm(n.endAtIso)}) arrived and the next flag could not finish before it. Not reached: ${n.reposNotDone.length ? n.reposNotDone.join(", ") : "none"}.`;
-  else if (n.reason === "budget") why = "the budget cap was reached.";
-  else return [];
-  return [`Why the night ended: ${why} ${ref([n.line])}`, ""];
+  const words = endWords(n.reason);
+  if (!words) return [];
+  let detail = ".";
+  if (n.reason === "repos_exhausted") detail = ` (${n.reposDone.join(", ")}).`;
+  else if (n.reason === "end_time") detail = ` (${localHhmm(n.endAtIso)}). Not reached: ${n.reposNotDone.length ? n.reposNotDone.join(", ") : "none"}.`;
+  return [`Why the night ended: ${words}${detail} ${ref([n.line])}`, ""];
 }
 
 const ROLES: [string, string][] = [

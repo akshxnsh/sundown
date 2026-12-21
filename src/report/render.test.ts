@@ -133,8 +133,8 @@ test("data is escaped and only https links become links", () => {
 
 test("each night-end reason shows its words and a missing one shows Not recorded", () => {
   const words: Record<string, string> = {
-    repos_exhausted: "Every repo on the list was scanned",
-    end_time: "The end time arrived",
+    repos_exhausted: "All flags are finished",
+    end_time: "Work was left, but no new flag could finish before the end time",
     budget: "The budget cap was reached",
     limit_exhausted: "The usage limit ran out and did not clear",
     error: "The run stopped on an error",
@@ -192,6 +192,14 @@ test("renderSlack writes the headline, totals, ready PRs, counts and report link
     `Full report: ${URL_}`,
     "",
   ].join("\n"));
+});
+
+test("renderSlack adds the end-reason sentence only when the reason is known", () => {
+  const night = slackNight(1);
+  night.run.endReason = "repos_exhausted";
+  assert.equal(renderSlack(night, URL_).split("\n")[2], "All flags are finished");
+  night.run.endReason = "something_else";
+  assert.ok(!renderSlack(night, URL_).includes("something_else"));
 });
 
 test("renderSlack puts the totals directly under the headline", () => {

@@ -125,18 +125,18 @@ const withEnd = (reason: string, over: Partial<NonNullable<NightFacts["nightEnd"
 
 test("the night-end line follows the headline for each reason and passes the claim check", () => {
   const exhausted = renderMarkdown(withEnd("repos_exhausted"));
-  assert.match(exhausted, /\n\nWhy the night ended: every repo on the list was scanned and its safe flags cleared \(alpha, beta\)\. \[log L44\]\n\n## Sunset notices/);
+  assert.match(exhausted, /\n\nWhy the night ended: All flags are finished \(alpha, beta\)\. \[log L44\]\n\n## Sunset notices/);
   assert.ok(exhausted.indexOf("SonarQube caught") < exhausted.indexOf("Why the night ended"));
   assert.equal(checkClaims(exhausted, withEnd("repos_exhausted")).ok, true);
 
   const late = withEnd("end_time", { reposDone: ["alpha"], reposNotDone: ["beta", "gamma"] });
   const lateMd = renderMarkdown(late);
-  assert.match(lateMd, /Why the night ended: the end time \(07:05\) arrived and the next flag could not finish before it\. Not reached: beta, gamma\. \[log L44\]/);
+  assert.match(lateMd, /Why the night ended: Work was left, but no new flag could finish before the end time \(07:05\)\. Not reached: beta, gamma\. \[log L44\]/);
   assert.equal(checkClaims(lateMd, late).ok, true);
   assert.match(renderMarkdown(withEnd("end_time")), /Not reached: none\./);
 
   const budget = renderMarkdown(withEnd("budget"));
-  assert.match(budget, /Why the night ended: the budget cap was reached\. \[log L44\]/);
+  assert.match(budget, /Why the night ended: The budget cap was reached\. \[log L44\]/);
   assert.equal(checkClaims(budget, withEnd("budget")).ok, true);
 });
 

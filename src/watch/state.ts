@@ -1,3 +1,4 @@
+import { endWords } from "../report/endWords.ts";
 import type { LogEvent } from "../types.ts";
 
 export interface WatchSonar {
@@ -44,7 +45,6 @@ export interface WatchState {
   repo?: string;
   startedAt?: string;
   endAtIso?: string;
-  minHours?: number;
   elapsedSec: number;
   phase?: string;
   current?: { flag?: string; repo?: string; step: string; role: string; since: string };
@@ -56,6 +56,8 @@ export interface WatchState {
   errors: { ts: string; event: string; flag?: string; text: string }[];
   counts: { ready: number; held: number; failed: number; sendBacks: number; tirionCalls: number; limitPauses: number; restarts: number; resumes: number };
   ended?: { reason: string; at: string };
+  /** The night_end reason, kept when a later supervisor_end replaces `ended`. */
+  nightEndReason?: string;
   totals: { hoursRunning: number; prsReady: number; flagsHeld: number; sendBacks: number; crashesSurvived: number };
   crashes: WatchCrash[];
   /** One plain sentence on what is happening now. */
@@ -179,8 +181,6 @@ function onRunStart(c: Ctx, e: LogEvent, d: Data): void {
   c.state.startedAt = e.ts;
   const end = str(d.endAtIso);
   if (end) c.state.endAtIso = end;
-  const min = num(d.minHours);
-  if (min !== undefined) c.state.minHours = min;
   setRepo(c, str(d.target));
 }
 
@@ -327,6 +327,7 @@ function onEnd(c: Ctx, e: LogEvent, reason: string): void {
 function onNightEnd(c: Ctx, e: LogEvent, d: Data): void {
   const reason = str(d.reason) ?? "ended";
   onEnd(c, e, reason);
+  c.state.nightEndReason = reason;
   if (reason === "error") addError(c, e, `Night ended with error: ${str(d.message) ?? "unknown"}`);
 }
 
@@ -487,8 +488,11 @@ function storyOf(s: WatchState): WatchState["story"] {
   if (s.ended) {
     const { ready, held } = s.counts;
     const { reason } = s.ended;
+    const totals = `${ready} PR${ready === 1 ? "" : "s"} ready, ${held} held.`;
+    const words = endWords(s.nightEndReason ?? reason);
+    if (words) return { text: `The night is over. ${words}. ${totals}` };
     const lead = reason === "run_summary" || reason === "supervisor_end" ? "The run is over" : `The night is over (${reason.replaceAll("_", " ")})`;
-    return { text: `${lead}: ${ready} PR${ready === 1 ? "" : "s"} ready, ${held} held.` };
+    return { text: `${lead}: ${totals}` };
   }
   if (s.current) return { text: storyStep(s, s.current), ts: s.current.since };
   const f = s.flags.find((x) => x.flag === s.graphFlag);
@@ -639,7 +643,10 @@ function timelineText(e: LogEvent, d: Data, c: Ctx): string | undefined {
     case "run_summary":
       return `Run finished: ${num(d.ready) ?? c.state.counts.ready} ready, ${num(d.held) ?? 0} held, ${num(d.send_backs) ?? c.state.counts.sendBacks} send-back${num(d.send_backs) === 1 ? "" : "s"}`;
     case "night_end":
-      return `Night ended (${str(d.reason) ?? "ended"})`;
+    {
+      const words = endWords(str(d.reason) ?? "");
+      return words ? `Night ended: ${words}` : `Night ended (${str(d.reason) ?? "ended"})`;
+    }
     case "limit_pause":
       return `Paused for the usage limit${num(d.waitSec) !== undefined ? ` (${num(d.waitSec)}s)` : ""}`;
     default:
