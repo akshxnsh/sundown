@@ -71,15 +71,16 @@ td{overflow-wrap:anywhere}
 </style></head><body><main>
 <header>
 <h1>Sundown Morning Report</h1>
-<p class="sub">Night of 21 Dec 2026 · repo mattermost · run time 31m 11s, unattended</p>
-<div class="strip"><div><b>1</b><span>flag worked</span></div><div><b>1</b><span>PR ready</span></div><div><b>0</b><span>held</span></div><div><b>1</b><span>skipped</span></div><div><b>0</b><span>interruptions</span></div></div>
+<p class="sub">Night of 21 Dec 2026 · repo cert-manager · run time 32m 44s, 2 interruptions, recovered automatically</p>
+<div class="strip"><div><b>2</b><span>flags worked</span></div><div><b>1</b><span>PR ready</span></div><div><b>1</b><span>held</span></div><div><b>3</b><span>skipped</span></div><div><b>2</b><span>interruptions</span></div></div>
 </header>
 
 <section>
 <h2>Flags at a glance</h2>
 
 <table><thead><tr><th scope="col">#</th><th scope="col">Flag</th><th scope="col">Status</th><th scope="col" class="col-pr">PR</th><th scope="col" class="col-next">Your next step</th></tr></thead><tbody>
-<tr><td>1</td><td><a class="mono" href="#flag-notificationmonitoring">NotificationMonitoring</a><div class="nextm">Review and merge PR #2</div></td><td><span class="pill p-ok">PR ready</span></td><td class="col-pr"><a href="https://github.com/akshxnsh/sundown-mattermost/pull/2">#2</a></td><td class="col-next">Review and merge PR #2</td></tr>
+<tr><td>1</td><td><a class="mono" href="#flag-defaultprivatekeyrotationpolicyalways">DefaultPrivateKeyRotationPolicyAlways</a><div class="nextm">Review and merge PR #2</div></td><td><span class="pill p-ok">PR ready</span></td><td class="col-pr"><a href="https://github.com/akshxnsh/sundown-cert-manager/pull/2">#2</a></td><td class="col-next">Review and merge PR #2</td></tr>
+<tr><td>2</td><td><a class="mono" href="#flag-cainjectormerging">CAInjectorMerging</a><div class="nextm">Decide: keep the flag, or fix the cause by hand and let Sundown retry</div></td><td><span class="pill p-warn">Held</span></td><td class="col-pr">none</td><td class="col-next">Decide: keep the flag, or fix the cause by hand and let Sundown retry</td></tr>
 
 </tbody></table>
 </section>
@@ -87,16 +88,27 @@ td{overflow-wrap:anywhere}
 <section>
 <h2>Cleanup ledger</h2>
 
-<article class="card c-ok" id="flag-notificationmonitoring">
-<div class="band"><div class="small">FLAG 1 OF 1 · mattermost</div><div class="big">NotificationMonitoring</div><span class="pill p-ok">PR ready</span><span class="sum">Pull request #2 is open for review. Nothing was merged.</span></div>
-<div class="row "><div class="lbl">Pull request</div><div class="val"><a class="" href="https://github.com/akshxnsh/sundown-mattermost/pull/2">#2</a><a class="chip" href="log.html#L103">log L103</a></div></div>
-<div class="row "><div class="lbl">Change</div><div class="val"><span class="">4 lines removed across 2 files</span></div></div>
+<article class="card c-ok" id="flag-defaultprivatekeyrotationpolicyalways">
+<div class="band"><div class="small">FLAG 1 OF 2 · cert-manager</div><div class="big">DefaultPrivateKeyRotationPolicyAlways</div><span class="pill p-ok">PR ready</span><span class="sum">Pull request #2 is open for review. Nothing was merged.</span></div>
+<div class="row "><div class="lbl">Pull request</div><div class="val"><a class="" href="https://github.com/akshxnsh/sundown-cert-manager/pull/2">#2</a><a class="chip" href="log.html#L39">log L39</a></div></div>
+<div class="row "><div class="lbl">Change</div><div class="val"><span class="">20 lines removed across 2 files</span></div></div>
 <div class="row "><div class="lbl">Tests</div><div class="val"><span class="ok">Passed</span></div></div>
-<div class="row "><div class="lbl">Court review</div><div class="val"><span class="">Approved after 1 send-back</span></div></div>
+<div class="row "><div class="lbl">Court review</div><div class="val"><span class="">Approved on the first attempt, no send-backs</span></div></div>
 <div class="row "><div class="lbl">SonarQube</div><div class="val"><span class="ok">Quality gate passed</span><span class="">, 0 new issues</span></div></div>
-<div class="row "><div class="lbl">Flag details</div><div class="val"><span class="">Age 977 days · owner not recorded · defined at </span><span class="mono">server/public/model/feature_flags.go:31</span><a class="chip" href="log.html#L9">log L9</a></div></div>
-<div class="row "><div class="lbl">Time worked</div><div class="val"><span class="">17:33 to 17:52 UTC, 19m 10s</span></div></div>
+<div class="row "><div class="lbl">Flag details</div><div class="val"><span class="">Age 594 days · owner not recorded · defined at </span><span class="mono">internal/controller/feature/features.go:244</span><a class="chip" href="log.html#L18">log L18</a></div></div>
+<div class="row "><div class="lbl">Time worked</div><div class="val"><span class="">21:58 to 22:07 UTC, 8m 38s</span></div></div>
 <div class="row next"><div class="lbl">Your next step</div><div class="val"><span class="strong">Review and merge PR #2</span></div></div>
+
+</article>
+<article class="card c-warn" id="flag-cainjectormerging">
+<div class="band"><div class="small">FLAG 2 OF 2 · cert-manager</div><div class="big">CAInjectorMerging</div><span class="pill p-warn">Held</span><span class="sum">No pull request opened. Tests fail when the flag is removed.</span></div>
+<div class="row "><div class="lbl">Pull request</div><div class="val"><span class="">None opened</span></div></div>
+<div class="row "><div class="lbl">Why it was held</div><div class="val"><span class="warn">Tests fail when the flag is removed</span><span class="">.</span><a class="chip" href="log.html#L162">log L162</a></div></div>
+<div class="row "><div class="lbl">What was tried</div><div class="val"><span class="">Surgeon sent 4 prompts to Tirion. Test Medic ran.</span></div></div>
+<div class="row "><div class="lbl">Court review</div><div class="val"><span class="">Held after 2 send-backs</span></div></div>
+<div class="row "><div class="lbl">Flag details</div><div class="val"><span class="">Age 738 days · owner not recorded · defined at </span><span class="mono">internal/cainjector/feature/features.go:75</span><a class="chip" href="log.html#L22">log L22</a></div></div>
+<div class="row "><div class="lbl">Time worked</div><div class="val"><span class="">22:07 to 22:30 UTC, 22m 33s</span></div></div>
+<div class="row next"><div class="lbl">Your next step</div><div class="val"><span class="strong">Decide: keep the flag, or fix the cause by hand and let Sundown retry</span></div></div>
 
 </article>
 
@@ -106,30 +118,34 @@ td{overflow-wrap:anywhere}
 <h2>Run timeline</h2>
 <div class="tl">
 
-<div class="axis"><span style="left:0%">0 min</span><span style="left:32.06%">10 min</span><span style="left:64.11%">20 min</span><span style="left:96.17%">30 min</span></div>
-<div class="lane"><div class="name" title="1 · NotificationMonitoring">1 · NotificationMonitoring</div><div class="track"><span class="bar bar-ok" style="left:38.51%;width:61.49%">PR ready</span></div></div>
+<div class="axis"><span style="left:0%">0 min</span><span style="left:30.55%">10 min</span><span style="left:61.09%">20 min</span><span style="left:91.64%">30 min</span></div>
+<div class="lane"><div class="name" title="1 · DefaultPrivateKeyRotationPolicyAlways">1 · DefaultPrivateKeyRotationPolicyAlways</div><div class="track"><span class="bar bar-ok" style="left:3.13%;width:26.4%">PR ready</span></div></div>
+<div class="lane"><div class="name" title="2 · CAInjectorMerging">2 · CAInjectorMerging</div><div class="track"><span class="bar bar-warn" style="left:31.07%;width:68.92%">Held</span></div></div>
+<div class="lane"><div class="name" title="Interrupted → resumed">Interrupted → resumed</div><div class="track"><span class="bar bar-gap" style="left:40.67%;width:0.8%"></span></div></div>
+<div class="lane"><div class="name" title="Interrupted → resumed">Interrupted → resumed</div><div class="track"><span class="bar bar-gap" style="left:42.49%;width:1.53%"></span></div></div>
 
-<p class="tlnote">No interruptions and no rate-limit waits this night. Clock times: 17:21 to 17:52 UTC.</p>
+<p class="tlnote">2 interruptions and 0 rate-limit waits (0s). Clock times: 21:57 to 22:30 UTC.</p>
 </div>
 </section>
 
 <section>
 <h2>Run details</h2>
-<div class="grid"><div class="kv"><div class="lbl">Flags queued</div><div>1</div></div><div class="kv"><div class="lbl">Left in queue</div><div>0</div></div><div class="kv"><div class="lbl">Tirion calls</div><div>2</div></div><div class="kv"><div class="lbl">Court send-backs</div><div>1</div></div><div class="kv"><div class="lbl">Interruptions</div><div>0</div></div><div class="kv"><div class="lbl">Rate-limit pauses</div><div>0 (0s)</div></div><div class="kv"><div class="lbl">Cost</div><div>Not tracked</div></div><div class="kv"><div class="lbl">Why the run ended</div><div>Not recorded</div></div></div>
+<div class="grid"><div class="kv"><div class="lbl">Flags queued</div><div>2</div></div><div class="kv"><div class="lbl">Left in queue</div><div>0</div></div><div class="kv"><div class="lbl">Tirion calls</div><div>8</div></div><div class="kv"><div class="lbl">Court send-backs</div><div>2</div></div><div class="kv"><div class="lbl">Interruptions</div><div>2</div></div><div class="kv"><div class="lbl">Rate-limit pauses</div><div>0 (0s)</div></div><div class="kv"><div class="lbl">Cost</div><div>Not tracked</div></div><div class="kv"><div class="lbl">Why the run ended</div><div>Every repo on the list was scanned</div></div></div>
 </section>
 
 <section>
-<h2>Skipped by Scout (1)</h2>
+<h2>Skipped by Scout (3)</h2>
 
 <table><thead><tr><th scope="col">Count</th><th scope="col">Reason</th></tr></thead><tbody>
-<tr><td>1</td><td>baseline not usable: the test run timed out</td></tr>
+<tr><td>2</td><td>baseline not usable: no test passed in the baseline run</td></tr>
+<tr><td>1</td><td>No code in this repo reads the flag, so there is no test to check the removal against</td></tr>
 
 </tbody></table>
 </section>
 
 <footer>
-<p><a href="log.html">Raw log</a>&nbsp;&nbsp; Config: <a href="https://github.com/akshxnsh/sundown/blob/d3d7a604c6116a526e919b1b5eb58135c61e19e4/sundown.targets.yml">sundown.targets.yml</a>&nbsp;&nbsp; Version: <a href="https://github.com/akshxnsh/sundown/commit/d3d7a604c6116a526e919b1b5eb58135c61e19e4">d3d7a60</a></p>
-<p class="fsmall"><a href="omega-real-c3.jsonl">Raw .jsonl</a></p>
+<p><a href="log.html">Raw log</a>&nbsp;&nbsp; Config: <a href="https://github.com/akshxnsh/sundown/blob/c07fbf40f35d58bca0baaca452f130f1aeb3ee86/sundown.targets.yml">sundown.targets.yml</a>&nbsp;&nbsp; Version: <a href="https://github.com/akshxnsh/sundown/commit/c07fbf40f35d58bca0baaca452f130f1aeb3ee86">c07fbf4</a></p>
+<p class="fsmall"><a href="rehearsal-20261222-0327.jsonl">Raw .jsonl</a></p>
 <p>Every figure comes from the run log. Log links open the line it came from.</p>
 </footer>
 </main></body></html>
