@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trialNightSpecs } from "../report/testLog.ts";
-import { parsePublishArgs, resolveGitExe, runPublish } from "./publish.ts";
+import { assertSafeGitArgs, parsePublishArgs, resolveGitExe, runPublish } from "./publish.ts";
 import type { Deps, GitResult } from "./publish.ts";
 
 const SECRET = "https://hooks.slack.com/services/T000/B000/SECRETSECRET";
@@ -60,7 +60,7 @@ function harness(opts: Opts = {}): Harness {
     }
     if (args[0] === "fetch") return opts.fetchFails ? { ...ok, code: 128, stderr: "fatal: fetch broke" } : ok;
     if (args[0] === "worktree" && args[1] === "add") {
-      const tree = args[3]!;
+      const tree = args[args.indexOf("--") + 1]!;
       trees.push(tree);
       mkdirSync(join(tree, "runs", "2026-12-17"), { recursive: true });
       mkdirSync(join(tree, "runs", "2026-12-18"), { recursive: true });
@@ -135,6 +135,20 @@ test("arguments: defaults, overrides and rejections", () => {
     ["--log", "a.jsonl", "--nope"],
   ];
   for (const argv of bad) assert.throws(() => parsePublishArgs(argv), (e: { code?: number }) => e.code === 2, argv.join(" "));
+});
+
+test("unsafe branch names exit 2 before any git call", withHarness({}, async (h) => {
+  const long = "a".repeat(101);
+  for (const b of ["-x", "--upload-pack=x", "a..b", "a b", "a;b", "$(x)", "a//b", "a/", "a.lock", "a/.b", "", long]) {
+    assert.equal(await runPublish([...base, "--pages-branch", b], h.deps), 2, JSON.stringify(b));
+  }
+  assert.equal(h.gitCalls.length, 0);
+}));
+
+test("execGit refuses option-like arguments outside the literal allow-list", () => {
+  assert.doesNotThrow(() => assertSafeGitArgs(["reset", "--hard", "refs/remotes/origin/x", "--"]));
+  assert.throws(() => assertSafeGitArgs(["push", "origin", "--upload-pack=x"]), /option/);
+  assert.throws(() => assertSafeGitArgs(["fetch", "-x"]), /option/);
 });
 
 test("git is resolved by absolute path, never by bare name", () => {

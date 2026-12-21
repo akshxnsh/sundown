@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import type { NightJson } from "../report/nightJson.ts";
 import { renderIndex } from "../report/render.ts";
 import { normalizeRepoUrl } from "../report/repoUrl.ts";
-import { resolveInside, safeRef } from "../validate.ts";
+import { resolveInside } from "../validate.ts";
 import { runReport } from "./report.ts";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -18,6 +18,10 @@ const SLACK_PREFIX = "https://hooks.slack.com/";
 const AUTHOR_NAME = "Sundown";
 const AUTHOR_EMAIL = "noreply@users.noreply.github.com";
 const PROTECTED_BRANCHES = ["main", "master"];
+const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const MAX_BRANCH_LEN = 100;
+/** The only option-like arguments the code itself ever passes to git. */
+const ALLOWED_GIT_FLAGS: ReadonlySet<string> = new Set(["--", "-c", "-A", "-r", "-f", "-m", "-D", "--detach", "--orphan", "--hard", "--quiet", "--ignore-unmatch", "--porcelain", "--heads", "--short", "--no-gpg-sign", "--force"]);
 const MAX_PUSH_RETRIES = 3;
 const SLACK_TIMEOUT_MS = 10_000;
 const REMOTE = "origin";
@@ -29,6 +33,32 @@ export class PublishError extends Error {
     super(message);
     this.code = code;
   }
+}
+
+/** A branch name that passed the allow-list in parseBranch. */
+export type Branch = string & { readonly __brand: "Branch" };
+/** A YYYY-MM-DD date that passed the allow-list in parseDate. */
+export type IsoDate = string & { readonly __brand: "IsoDate" };
+
+export function parseBranch(raw: string): Branch {
+  const bad =
+    raw.length === 0 ||
+    raw.length > MAX_BRANCH_LEN ||
+    !BRANCH_RE.test(raw) ||
+    raw.includes("..") ||
+    raw.includes("//") ||
+    raw.includes("/.") ||
+    raw.endsWith("/") ||
+    raw.endsWith(".") ||
+    raw.endsWith(".lock") ||
+    raw.includes(".lock/");
+  if (bad) throw new PublishError(2, "--pages-branch is not a valid branch name");
+  return raw as Branch;
+}
+
+export function parseDate(raw: string): IsoDate {
+  if (!DATE_RE.test(raw)) throw new PublishError(2, "the night's date must be YYYY-MM-DD");
+  return raw as IsoDate;
 }
 
 export interface GitResult {
@@ -53,7 +83,7 @@ export interface Deps {
 
 export interface Args {
   log: string;
-  pagesBranch: string;
+  pagesBranch: Branch;
   pagesUrl: string;
   repoUrl?: string;
   dryRun: boolean;
@@ -89,14 +119,6 @@ function normalizePagesUrl(raw: string): string {
   return u.href.endsWith("/") ? u.href : `${u.href}/`;
 }
 
-function safeBranchArg(branch: string): string {
-  try {
-    return safeRef(branch);
-  } catch {
-    throw new PublishError(2, "--pages-branch is not a valid branch name");
-  }
-}
-
 function parseRaw(argv: string[]) {
   try {
     return parseArgs({
@@ -125,7 +147,7 @@ export function parsePublishArgs(argv: string[]): Args {
   if (repoUrl !== undefined && normalizeRepoUrl(repoUrl) === null) throw new PublishError(2, "--repo-url must be an https github.com repository url");
   return {
     log: v.log,
-    pagesBranch: safeBranchArg(v["pages-branch"] ?? "gh-pages"),
+    pagesBranch: parseBranch(v["pages-branch"] ?? "gh-pages"),
     pagesUrl: normalizePagesUrl(v["pages-url"] ?? DEFAULT_PAGES_URL),
     ...(repoUrl !== undefined ? { repoUrl } : {}),
     dryRun: v["dry-run"] === true,
@@ -148,15 +170,42 @@ export function resolveGitExe(env: Record<string, string | undefined>, exists: (
   return found;
 }
 
+/** Refuses any argument that could be read as an option unless it is one of the fixed literal flags this code uses. */
+export function assertSafeGitArgs(args: readonly string[]): void {
+  for (const a of args) {
+    if (a.startsWith("-") && !ALLOWED_GIT_FLAGS.has(a)) throw new PublishError(1, "refusing a git argument that looks like an option");
+  }
+}
+
 export function execGit(gitExe: string): GitRunner {
   return (args, cwd) =>
     new Promise((res, rej) => {
+      assertSafeGitArgs(args);
       execFile(gitExe, args, { cwd, windowsHide: true, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }, (err, stdout, stderr) => {
         if (err && typeof err.code !== "number") rej(err);
         else res({ code: err ? (err.code as number) : 0, stdout: String(stdout), stderr: String(stderr) });
       });
     });
 }
+
+// Argument builders: only validated values go in; refs are fully qualified and paths follow "--".
+const headRef = (b: Branch): string => `refs/heads/${b}`;
+const remoteRef = (b: Branch): string => `refs/remotes/${REMOTE}/${b}`;
+const gitArgs = {
+  symbolicRef: (): string[] => ["symbolic-ref", "--short", `refs/remotes/${REMOTE}/HEAD`],
+  lsRemote: (b: Branch): string[] => ["ls-remote", "--heads", REMOTE, headRef(b)],
+  fetch: (b: Branch): string[] => ["fetch", REMOTE, `+${headRef(b)}:${remoteRef(b)}`],
+  worktreeAdd: (tree: string, ref: string): string[] => ["worktree", "add", "--detach", "--", tree, ref],
+  worktreeRemove: (tree: string): string[] => ["worktree", "remove", "--force", "--", tree],
+  orphan: (tmp: string): string[] => ["checkout", "--orphan", tmp],
+  removeAll: (): string[] => ["rm", "-r", "-f", "--quiet", "--ignore-unmatch", "--", "."],
+  deleteBranch: (tmp: string): string[] => ["branch", "-D", "--", tmp],
+  addAll: (): string[] => ["add", "-A"],
+  status: (): string[] => ["status", "--porcelain"],
+  commit: (date: IsoDate): string[] => ["-c", `user.name=${AUTHOR_NAME}`, "-c", `user.email=${AUTHOR_EMAIL}`, "commit", "--no-gpg-sign", "-m", `Publish night ${date}`],
+  push: (b: Branch): string[] => ["push", REMOTE, `HEAD:${headRef(b)}`],
+  resetHard: (b: Branch): string[] => ["reset", "--hard", remoteRef(b), "--"],
+};
 
 function scrub(text: string): string {
   const first = text.split(/\r?\n/).find((l) => l.trim() !== "") ?? "";
@@ -170,26 +219,26 @@ async function must(deps: Deps, args: string[], cwd: string): Promise<GitResult>
 }
 
 async function defaultBranchOf(deps: Deps): Promise<string | undefined> {
-  const r = await deps.git(["symbolic-ref", "--short", `refs/remotes/${REMOTE}/HEAD`], deps.cwd);
+  const r = await deps.git(gitArgs.symbolicRef(), deps.cwd);
   const name = r.stdout.trim();
   return r.code === 0 && name.startsWith(`${REMOTE}/`) ? name.slice(REMOTE.length + 1) : undefined;
 }
 
-async function guardBranch(deps: Deps, branch: string): Promise<void> {
+async function guardBranch(deps: Deps, branch: Branch): Promise<void> {
   const def = await defaultBranchOf(deps);
   if (PROTECTED_BRANCHES.includes(branch) || branch === def) throw new PublishError(2, `--pages-branch must not be the default branch (${branch})`);
 }
 
 // ---------- report ----------
 
-function nightDateOf(logPath: string): string {
+function nightDateOf(logPath: string): IsoDate {
   const dir = basename(dirname(logPath));
-  if (DATE_RE.test(dir)) return dir;
+  if (DATE_RE.test(dir)) return parseDate(dir);
   const first = readFileSync(logPath, "utf8").split(/\r?\n/).find((l) => l.trim() !== "") ?? "";
   try {
     const ts = (JSON.parse(first) as { ts?: unknown }).ts;
     const d = typeof ts === "string" ? ts.slice(0, 10) : "";
-    if (DATE_RE.test(d)) return d;
+    if (DATE_RE.test(d)) return parseDate(d);
   } catch {
     // fall through to the error below
   }
@@ -197,7 +246,7 @@ function nightDateOf(logPath: string): string {
 }
 
 interface Generated {
-  date: string;
+  date: IsoDate;
   logName: string;
   srcDir: string;
   title: string | null;
@@ -250,58 +299,57 @@ function copyNight(tree: string, g: Generated): void {
   rebuildRootIndex(tree);
 }
 
-async function commitAll(deps: Deps, tree: string, date: string): Promise<boolean> {
-  await must(deps, ["add", "-A"], tree);
-  const status = await must(deps, ["status", "--porcelain"], tree);
+async function commitAll(deps: Deps, tree: string, date: IsoDate): Promise<boolean> {
+  await must(deps, gitArgs.addAll(), tree);
+  const status = await must(deps, gitArgs.status(), tree);
   if (status.stdout.trim() === "") return false;
-  const identity = ["-c", `user.name=${AUTHOR_NAME}`, "-c", `user.email=${AUTHOR_EMAIL}`];
-  await must(deps, [...identity, "commit", "--no-gpg-sign", "-m", `Publish night ${date}`], tree);
+  await must(deps, gitArgs.commit(date), tree);
   return true;
 }
 
-async function fetchBranch(deps: Deps, branch: string): Promise<boolean> {
-  const r = await deps.git(["fetch", REMOTE, `+refs/heads/${branch}:refs/remotes/${REMOTE}/${branch}`], deps.cwd);
+async function fetchBranch(deps: Deps, branch: Branch): Promise<boolean> {
+  const r = await deps.git(gitArgs.fetch(branch), deps.cwd);
   return r.code === 0;
 }
 
 /** Whether the pages branch exists on the remote; any git error stops the publish. */
-async function branchExistsOnRemote(deps: Deps, branch: string): Promise<boolean> {
-  const r = await deps.git(["ls-remote", "--heads", REMOTE, `refs/heads/${branch}`], deps.cwd);
+async function branchExistsOnRemote(deps: Deps, branch: Branch): Promise<boolean> {
+  const r = await deps.git(gitArgs.lsRemote(branch), deps.cwd);
   if (r.code !== 0) throw new PublishError(1, `git ls-remote failed (exit ${r.code}): ${scrub(r.stderr)}`);
   return r.stdout.trim() !== "";
 }
 
 /** A detached worktree at the pages branch, or an empty orphan one (returning its temporary branch name). */
-async function addWorktree(deps: Deps, tree: string, branch: string, exists: boolean): Promise<string | undefined> {
+async function addWorktree(deps: Deps, tree: string, branch: Branch, exists: boolean): Promise<string | undefined> {
   if (exists) {
-    await must(deps, ["worktree", "add", "--detach", tree, `refs/remotes/${REMOTE}/${branch}`], deps.cwd);
+    await must(deps, gitArgs.worktreeAdd(tree, remoteRef(branch)), deps.cwd);
     return undefined;
   }
   const tmpBranch = `sundown-pages-tmp-${deps.now()}`;
-  await must(deps, ["worktree", "add", "--detach", tree, "HEAD"], deps.cwd);
-  await must(deps, ["checkout", "--orphan", tmpBranch], tree);
-  await must(deps, ["rm", "-r", "-f", "--quiet", "--ignore-unmatch", "."], tree);
+  await must(deps, gitArgs.worktreeAdd(tree, "HEAD"), deps.cwd);
+  await must(deps, gitArgs.orphan(tmpBranch), tree);
+  await must(deps, gitArgs.removeAll(), tree);
   return tmpBranch;
 }
 
 async function cleanupWorktree(deps: Deps, tree: string, tmpBranch: string | undefined): Promise<void> {
-  await deps.git(["worktree", "remove", "--force", tree], deps.cwd);
+  await deps.git(gitArgs.worktreeRemove(tree), deps.cwd);
   rmSync(tree, { recursive: true, force: true });
   await deps.git(["worktree", "prune"], deps.cwd);
-  if (tmpBranch !== undefined) await deps.git(["branch", "-D", tmpBranch], deps.cwd);
+  if (tmpBranch !== undefined) await deps.git(gitArgs.deleteBranch(tmpBranch), deps.cwd);
 }
 
 function isRejection(r: GitResult): boolean {
   return /rejected|non-fast-forward|fetch first|failed to update ref/i.test(r.stderr);
 }
 
-async function pushWithRetry(deps: Deps, tree: string, g: Generated, branch: string): Promise<boolean> {
+async function pushWithRetry(deps: Deps, tree: string, g: Generated, branch: Branch): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
-    const r = await deps.git(["push", REMOTE, `HEAD:refs/heads/${branch}`], tree);
+    const r = await deps.git(gitArgs.push(branch), tree);
     if (r.code === 0) return true;
     if (!isRejection(r) || attempt >= MAX_PUSH_RETRIES) throw new PublishError(1, `git push failed (exit ${r.code}): ${scrub(r.stderr)}`);
     deps.out(`push rejected, refetching and replaying (retry ${attempt + 1} of ${MAX_PUSH_RETRIES})`);
-    if (await fetchBranch(deps, branch)) await must(deps, ["reset", "--hard", `refs/remotes/${REMOTE}/${branch}`], tree);
+    if (await fetchBranch(deps, branch)) await must(deps, gitArgs.resetHard(branch), tree);
     copyNight(tree, g);
     await commitAll(deps, tree, g.date);
   }
