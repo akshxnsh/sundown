@@ -486,7 +486,9 @@ function storyStep(s: WatchState, cur: Current): string {
 function storyOf(s: WatchState): WatchState["story"] {
   if (s.ended) {
     const { ready, held } = s.counts;
-    return { text: `The night is over (${s.ended.reason}): ${ready} PR${ready === 1 ? "" : "s"} ready, ${held} held.` };
+    const { reason } = s.ended;
+    const lead = reason === "run_summary" || reason === "supervisor_end" ? "The run is over" : `The night is over (${reason.replaceAll("_", " ")})`;
+    return { text: `${lead}: ${ready} PR${ready === 1 ? "" : "s"} ready, ${held} held.` };
   }
   if (s.current) return { text: storyStep(s, s.current), ts: s.current.since };
   const f = s.flags.find((x) => x.flag === s.graphFlag);

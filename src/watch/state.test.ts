@@ -370,7 +370,17 @@ test("no crash events gives no crashes", () => {
 
 test("story: an ended night", () => {
   const s = reduce([ev("court_verdict", "a", { outcome: "ready" }), ev("night_end", undefined, { reason: "end_time" })]);
-  assert.deepEqual(s.story, { text: "The night is over (end_time): 1 PR ready, 0 held." });
+  assert.deepEqual(s.story, { text: "The night is over (end time): 1 PR ready, 0 held." });
+});
+
+test("story: a run summary ending names no internal reason", () => {
+  const s = reduce([ev("run_summary")]);
+  assert.equal(s.story.text, "The run is over: 0 PRs ready, 0 held.");
+});
+
+test("story: end_time reads as end time", () => {
+  const s = reduce([ev("night_end", undefined, { reason: "end_time" })]);
+  assert.equal(s.story.text, "The night is over (end time): 0 PRs ready, 0 held.");
 });
 
 test("story: a Surgeon step", () => {
