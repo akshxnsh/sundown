@@ -1,4 +1,5 @@
 // Fixed-template renderer: a tiny deterministic engine, a Slack text renderer (never sends) and the nights index.
+import { endWords } from "./endWords.ts";
 import type { NightFlag, NightJson, NightStatus } from "./nightJson.ts";
 import { buildView, hms, safeHref } from "./view.ts";
 
@@ -128,6 +129,8 @@ export function renderSlack(night: NightJson, reportUrl: string): string {
     `Sundown nightly report ${night.date ?? "(date unknown)"}: ${slackHeadline(night)}`,
     `${counted(t.flagsWorked, "flag", "flags")} worked on in ${hms(t.durationSec)}${crashes}`,
   ];
+  const why = night.run.endReason === null ? undefined : endWords(night.run.endReason);
+  if (why) out.push(why);
   if (ready.length) out.push("", "Ready for review:", ...capped(ready.map(slackReady)));
   const counts = [
     held ? `${counted(held, "flag", "flags")} held for a decision` : "",

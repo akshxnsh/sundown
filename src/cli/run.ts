@@ -33,6 +33,7 @@ import { configureOmegaWorkers } from "../crew/omegaWorkers.ts";
 import { omegaContext } from "../crew/omegaContext.ts";
 import { Pacer, realSleep } from "../crew/pacing.ts";
 import type { Sleep } from "../crew/pacing.ts";
+import { endWords } from "../report/endWords.ts";
 import { Budget, runFlags, sessionFilePath } from "../crew/steps.ts";
 import type { CourtContext, FlagOutcome, StepDeps, StepLog, StepTarget } from "../crew/steps.ts";
 import { createRunLog } from "../log.ts";
@@ -115,7 +116,6 @@ export interface NightPlan {
   repos: string[];
   endAtMs: number;
   flagEstimateMin: number;
-  minHours?: number;
 }
 
 function writeJson(p: string, data: unknown): void {
@@ -352,7 +352,6 @@ export interface NightStartOpts {
   /** Local "HH:MM"; the night ends at its next occurrence. */
   endTime: string;
   flagEstimateMin: number;
-  minHours?: number;
   budgetUsd?: number;
   runId?: string;
   now?: () => Date;
@@ -387,7 +386,7 @@ export async function startNight(envFor: NightEnvFactory, o: NightStartOpts): Pr
     targetName: o.repos[0]!,
     logPath: join(start.toISOString().slice(0, 10), `${runId}.jsonl`),
     ...(o.budgetUsd !== undefined ? { budgetUsd: o.budgetUsd } : {}),
-    night: { repos: [...o.repos], endAtMs: start.getTime() + msUntilLocalTime(o.endTime, start), flagEstimateMin: o.flagEstimateMin, ...(o.minHours !== undefined ? { minHours: o.minHours } : {}) },
+    night: { repos: [...o.repos], endAtMs: start.getTime() + msUntilLocalTime(o.endTime, start), flagEstimateMin: o.flagEstimateMin },
   };
   writeJson(metaPath, meta);
   openLog(env, meta).write({ agent: "system", event: "run_start", ts: start.toISOString(), data: { target: meta.targetName, night: meta.night } });
@@ -440,7 +439,7 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
         endedAtIso: now().toISOString(),
         reposDone,
         reposNotDone: night.repos.filter((r) => !reposDone.includes(r)),
-        ...(why === "error" ? { message: (message ?? "").slice(0, 200) } : {}),
+        message: why === "error" ? (message ?? "").slice(0, 200) : endWords(why),
       },
     });
   };
@@ -522,26 +521,6 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
   } catch (e) {
     writeEnd("error", e instanceof Error ? e.message : String(e));
     throw e;
-  }
-
-  if (reason === "repos_exhausted" && night.minHours !== undefined) {
-    const startEv = log.read().find((e) => e.event === "run_start");
-    const startMs = startEv ? Date.parse(startEv.ts) : NaN;
-    if (Number.isFinite(startMs)) {
-      const target = Math.min(startMs + night.minHours * 3_600_000, night.endAtMs);
-      if (now().getTime() < target && !signal?.aborted) {
-        log.write({ agent: "system", event: "night_fill_wait", data: { untilIso: new Date(target).toISOString() } });
-        hb.setPhase("waiting_for_min_length");
-        const sleep: Sleep = firstEnv.sleep ?? ((ms) => new Promise<void>((resolve) => {
-          const done = (): void => { clearTimeout(t); signal?.removeEventListener("abort", done); resolve(); };
-          const t = setTimeout(done, ms);
-          signal?.addEventListener("abort", done, { once: true });
-        }));
-        while (!signal?.aborted && now().getTime() < target) {
-          await sleep(Math.min(300_000, target - now().getTime()));
-        }
-      }
-    }
   }
 
   writeEnd(reason);
@@ -959,7 +938,6 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
       repos: plan.repos,
       endTime: values.until ?? plan.endTime,
       flagEstimateMin: plan.flagEstimateMin,
-      ...(plan.minHours !== undefined ? { minHours: plan.minHours } : {}),
       ...(values.budget !== undefined ? { budgetUsd: Number(values.budget) } : {}),
       ...(values["run-id"] !== undefined ? { runId: values["run-id"] } : {}),
       signal: nightSignal(),

@@ -468,11 +468,9 @@ export interface NightConfig {
   repos: string[];
   endTime: string;
   flagEstimateMin: number;
-  /** Minimum run length in hours (0.5 to 12); unset means the night may end as soon as the repos are done. */
-  minHours?: number;
 }
 
-const NIGHT_KEYS = ["repos", "endTime", "flagEstimateMin", "minHours"];
+const NIGHT_KEYS = ["repos", "endTime", "flagEstimateMin"];
 const END_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const DEFAULT_FLAG_ESTIMATE_MIN = 40;
 
@@ -500,16 +498,7 @@ export function loadNightConfig(path: string, targets: Targets, base: string = p
     }
     flagEstimateMin = n;
   }
-  let minHours: number | undefined;
-  if (root.minHours !== undefined && root.minHours !== "") {
-    const raw = str(root.minHours, "minHours");
-    const n = Number(raw);
-    if (!/^\d+(\.\d+)?$/.test(raw) || !Number.isFinite(n) || n < 0.5 || n > 12) {
-      throw new Error(`minHours must be a number from 0.5 to 12, got ${JSON.stringify(raw)}`);
-    }
-    minHours = n;
-  }
-  return { repos: [...repos], endTime, flagEstimateMin, ...(minHours !== undefined ? { minHours } : {}) };
+  return { repos: [...repos], endTime, flagEstimateMin };
 }
 
 /** The target's adapter with container, regenerate command and generated paths taken from config. */

@@ -54,13 +54,12 @@ test("fake engine run reduces to one ready flag and no current step", async () =
   assert.ok(s.timeline.length > 0);
 });
 
-test("run_start gives startedAt, endAtIso and minHours; heartbeat sets phase", () => {
-  const s = reduce([ev("run_start", undefined, { endAtIso: "2026-12-21T07:00:00.000Z", minHours: 6 }), ev("heartbeat", undefined, { phase: "waiting_for_min_length" })]);
+test("run_start gives startedAt and endAtIso; heartbeat sets phase", () => {
+  const s = reduce([ev("run_start", undefined, { endAtIso: "2026-12-21T07:00:00.000Z" }), ev("heartbeat", undefined, { phase: "surgeon" })]);
   assert.equal(s.startedAt, "2026-12-21T01:00:00.000Z");
   assert.equal(s.endAtIso, "2026-12-21T07:00:00.000Z");
-  assert.equal(s.minHours, 6);
-  assert.equal(s.phase, "waiting_for_min_length");
-  assert.equal(s.timeline.at(-1)!.text, "Still working: waiting_for_min_length");
+  assert.equal(s.phase, "surgeon");
+  assert.equal(s.timeline.at(-1)!.text, "Still working: surgeon");
   assert.equal(s.elapsedSec, 3600);
 });
 
@@ -370,7 +369,7 @@ test("no crash events gives no crashes", () => {
 
 test("story: an ended night", () => {
   const s = reduce([ev("court_verdict", "a", { outcome: "ready" }), ev("night_end", undefined, { reason: "end_time" })]);
-  assert.deepEqual(s.story, { text: "The night is over (end time): 1 PR ready, 0 held." });
+  assert.deepEqual(s.story, { text: "The night is over. Work was left, but no new flag could finish before the end time. 1 PR ready, 0 held." });
 });
 
 test("story: a run summary ending names no internal reason", () => {
@@ -378,9 +377,10 @@ test("story: a run summary ending names no internal reason", () => {
   assert.equal(s.story.text, "The run is over: 0 PRs ready, 0 held.");
 });
 
-test("story: end_time reads as end time", () => {
-  const s = reduce([ev("night_end", undefined, { reason: "end_time" })]);
-  assert.equal(s.story.text, "The night is over (end time): 0 PRs ready, 0 held.");
+test("story and timeline keep the night_end sentence after supervisor_end", () => {
+  const s = reduce([ev("night_end", undefined, { reason: "repos_exhausted" }), ev("supervisor_end", undefined, { reason: "finished" })]);
+  assert.equal(s.story.text, "The night is over. All flags are finished. 0 PRs ready, 0 held.");
+  assert.equal(s.timeline[0]!.text, "Night ended: All flags are finished");
 });
 
 test("story: a Surgeon step", () => {
