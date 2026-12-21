@@ -355,3 +355,48 @@ test("night: resuming after an error night adds one more night_end and the repor
   const facts = buildFacts(ev.map((event, i) => ({ event: event as unknown as LogEvent, line: i + 1 })));
   assert.equal(facts.nightEnd?.reason, "repos_exhausted");
 });
+
+// ---- minimum run length (minHours) ----
+
+function fillEnv(h: ReturnType<typeof nightHarness>, repo: string, waits: number[]): RunEnv {
+  return { ...h.envFor(repo), sleep: async (ms: number) => { waits.push(ms); h.clock.t += ms; } };
+}
+
+test("night: exhausted at 1 h with minHours 6.25 waits in 5-minute chunks until 6.25 h and writes night_end once", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["a1"] }, flagMin: 60 });
+  const waits: number[] = [];
+  await startNight((r) => fillEnv(h, r, waits), { repos: ["a"], endTime: "09:00", flagEstimateMin: 40, minHours: 6.25, runId: "night-min-1", now: h.now });
+  const start = new Date(2026, 11, 20, 1, 0, 0).getTime();
+  assert.equal(h.clock.t, start + 6.25 * 3_600_000);
+  assert.ok(waits.length > 0 && waits.every((w) => w <= 300_000));
+  assert.equal(waits.reduce((a, b) => a + b, 0), 5.25 * 3_600_000);
+  const ev = h.events("night-min-1");
+  const fill = ev.filter((e) => e.event === "night_fill_wait");
+  assert.equal(fill.length, 1);
+  assert.equal(fill[0]!.data.untilIso, new Date(start + 6.25 * 3_600_000).toISOString());
+  assert.equal(nightEnds(ev).length, 1);
+  assert.equal(nightEnds(ev)[0]!.data.reason, "repos_exhausted");
+  assert.ok(ev.findIndex((e) => e.event === "night_fill_wait") < ev.findIndex((e) => e.event === "night_end"));
+});
+
+test("night: a resume at 3 h keeps the original 6.25 h target", async () => {
+  const first = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 30, failScoutOf: "b" });
+  await assert.rejects(startNight((r) => fillEnv(first, r, []), { repos: ["a", "b"], endTime: "09:00", flagEstimateMin: 40, minHours: 6.25, runId: "night-min-2", now: first.now }), /killed/);
+  const second = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 30, startAt: new Date(2026, 11, 20, 3, 0, 0) });
+  const waits: number[] = [];
+  await resumeNight((r) => ({ ...fillEnv(second, r, waits), runsRoot: first.runsRoot }), { runId: "night-min-2", runsRoot: first.runsRoot, now: second.now });
+  const start = new Date(2026, 11, 20, 1, 0, 0).getTime();
+  assert.equal(second.clock.t, start + 6.25 * 3_600_000);
+  const fill = first.events("night-min-2").filter((e) => e.event === "night_fill_wait");
+  assert.equal(fill.length, 1);
+  assert.equal(fill[0]!.data.untilIso, new Date(start + 6.25 * 3_600_000).toISOString());
+  assert.equal(nightEnds(first.events("night-min-2")).filter((e) => e.data.reason === "repos_exhausted").length, 1);
+});
+
+test("night: without minHours nothing waits and no night_fill_wait is written", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["a1"] }, flagMin: 60 });
+  const waits: number[] = [];
+  await startNight((r) => fillEnv(h, r, waits), { repos: ["a"], endTime: "09:00", flagEstimateMin: 40, runId: "night-min-3", now: h.now });
+  assert.deepEqual(waits, []);
+  assert.equal(h.events("night-min-3").filter((e) => e.event === "night_fill_wait").length, 0);
+});
