@@ -24,6 +24,20 @@ export interface WatchFlag {
   reason?: string;
 }
 
+/** One recovery of the run process, read from the log. */
+export interface WatchCrash {
+  downAt: string;
+  downSource: "supervisor" | "last_event";
+  /** null while the worker is still down. */
+  backAt: string | null;
+  downSec: number | null;
+  stepsRepeated: number;
+  stepsInterrupted: number;
+  /** null when the worker logged no skipped-steps list after coming back. */
+  stepsSkipped: number | null;
+  repeated: string[];
+}
+
 export interface WatchState {
   runId: string;
   /** The repo being worked on now (from run_start / scout_rank / night_repo_start). */
@@ -42,6 +56,12 @@ export interface WatchState {
   errors: { ts: string; event: string; flag?: string; text: string }[];
   counts: { ready: number; held: number; failed: number; sendBacks: number; tirionCalls: number; limitPauses: number; restarts: number; resumes: number };
   ended?: { reason: string; at: string };
+  totals: { hoursRunning: number; prsReady: number; flagsHeld: number; sendBacks: number; crashesSurvived: number };
+  crashes: WatchCrash[];
+  /** One plain sentence on what is happening now. */
+  story: { text: string; ts?: string };
+  /** The supervisor's last attempt to publish the report. */
+  publish?: { ok: boolean; at: string; reason?: string };
 }
 
 type Data = Record<string, unknown>;
@@ -51,6 +71,22 @@ interface Ctx {
   state: WatchState;
   flags: Map<string, WatchFlag>;
   open: Map<string, Current>;
+  crash: CrashTracker;
+}
+
+interface CrashTracker {
+  /** Step keys (flagOrRepo, step, send-back pass) that have a step_done or step_failed. */
+  finished: Set<string>;
+  /** Step keys started and not finished. */
+  inflight: Set<string>;
+  /** flagOrRepo + step -> the key its step_start got, so a done after a send_back closes the same pass. */
+  started: Map<string, string>;
+  /** ts of the last event that is neither supervisor_* nor run_resume. */
+  lastEventTs?: string;
+  /** ts of the first supervisor_restart since the last non-supervisor event. */
+  downSince?: string;
+  /** The recovery whose steps are being counted: what was finished or in flight when it came back. */
+  window?: { episode: WatchCrash; finished: Set<string>; inflight: Set<string>; repeated: Set<string>; interrupted: Set<string> };
 }
 
 const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)$/;
@@ -325,6 +361,12 @@ function onHandoff(c: Ctx, e: LogEvent, d: Data): void {
   if (e.flag && d.from === "courtVerdict" && d.to === "surgeon") flagFor(c, e.flag).sentBackNow = true;
 }
 
+function onPublish(c: Ctx, e: LogEvent, d: Data): void {
+  if (typeof d.ok !== "boolean") return;
+  const reason = str(d.reason);
+  c.state.publish = { ok: d.ok, at: e.ts, ...(reason ? { reason } : {}) };
+}
+
 const HANDLERS: Record<string, (c: Ctx, e: LogEvent, d: Data) => void> = {
   run_start: onRunStart,
   scout_rank: onScoutRank,
@@ -349,7 +391,109 @@ const HANDLERS: Record<string, (c: Ctx, e: LogEvent, d: Data) => void> = {
   tirion_call: (c) => void c.state.counts.tirionCalls++,
   heartbeat: onHeartbeat,
   night_repo_start: onNightRepoStart,
+  supervisor_publish: onPublish,
 };
+
+/** Records that the run process came back, and starts counting what it does again. */
+function onRecovery(c: Ctx, backAt: string): void {
+  const t = c.crash;
+  t.window = undefined;
+  const downAt = t.downSince ?? t.lastEventTs;
+  if (downAt === undefined) return;
+  const ms = Date.parse(backAt) - Date.parse(downAt);
+  const episode: WatchCrash = {
+    downAt,
+    downSource: t.downSince !== undefined ? "supervisor" : "last_event",
+    backAt,
+    downSec: Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : null,
+    stepsRepeated: 0,
+    stepsInterrupted: 0,
+    stepsSkipped: null,
+    repeated: [],
+  };
+  c.state.crashes.push(episode);
+  t.window = { episode, finished: new Set(t.finished), inflight: new Set(t.inflight), repeated: new Set(), interrupted: new Set() };
+}
+
+function trackStep(c: Ctx, e: LogEvent, d: Data): void {
+  const t = c.crash;
+  const step = stepOf(e, d);
+  const scan = isScanStep(step);
+  const who = scan ? (str(d.repo) ?? e.flag ?? c.state.repo ?? "") : e.flag;
+  if (who === undefined) return;
+  const base = `${who}\u0000${step}`;
+  const current = `${base}\u0000${scan ? 0 : (c.flags.get(who)?.sendBacks ?? 0)}`;
+  if (e.event !== "step_start") {
+    const key = t.started.get(base) ?? current;
+    t.finished.add(key);
+    t.inflight.delete(key);
+    return;
+  }
+  t.started.set(base, current);
+  if (!t.finished.has(current)) t.inflight.add(current);
+  const w = t.window;
+  if (!w) return;
+  if (w.finished.has(current) && !w.repeated.has(current)) {
+    w.repeated.add(current);
+    w.episode.stepsRepeated = w.repeated.size;
+    if (w.episode.repeated.length < 10) w.episode.repeated.push(`${who}: ${step}`);
+  }
+  if (w.inflight.has(current)) {
+    w.interrupted.add(current);
+    w.episode.stepsInterrupted = w.interrupted.size;
+  }
+}
+
+function trackCrash(c: Ctx, e: LogEvent, d: Data): void {
+  const t = c.crash;
+  if (e.event.startsWith("supervisor_")) {
+    if (e.event === "supervisor_restart") t.downSince ??= e.ts;
+    return;
+  }
+  if (e.event === "run_resume") {
+    if (e.agent === "system") onRecovery(c, e.ts);
+  } else {
+    t.lastEventTs = e.ts;
+    if (e.event === "step_start" || e.event === "step_done" || e.event === "step_failed") trackStep(c, e, d);
+    else if (e.event === "resume" && e.agent === "system" && Array.isArray(d.skipped) && t.window) {
+      t.window.episode.stepsSkipped = (t.window.episode.stepsSkipped ?? 0) + d.skipped.length;
+    }
+  }
+  t.downSince = undefined;
+}
+
+function storyStep(s: WatchState, cur: Current): string {
+  if (!cur.flag) {
+    const total = s.scout?.total;
+    const progress = total !== undefined ? ` (${s.scout?.examined ?? 0} of ${total} done)` : "";
+    return `Scout is examining candidates in ${cur.repo ?? "the repo"}${progress}`;
+  }
+  const flag = cur.flag;
+  const sentences: Record<string, string> = {
+    surgeon: `Surgeon is rewriting ${flag}`,
+    testMedic: `Test Medic is fixing the tests for ${flag}`,
+    courtCheck: `Court is running its checks on ${flag}`,
+    courtVerdict: `Court is reviewing ${flag}`,
+    report: `Night Editor is writing up ${flag}`,
+    scout: `Scout is looking at ${flag}`,
+  };
+  const f = s.flags.find((x) => x.flag === flag);
+  const where = f?.repo ? ` in ${f.repo}` : "";
+  const pass = f && (f.sentBackNow || (f.attempt ?? 1) > 1) ? ` (pass ${f.attempt ?? 1}, after a Court send-back)` : "";
+  return `${sentences[cur.step] ?? `${cur.role} is working on ${flag}`}${where}${pass}`;
+}
+
+function storyOf(s: WatchState): WatchState["story"] {
+  if (s.ended) {
+    const { ready, held } = s.counts;
+    return { text: `The night is over (${s.ended.reason}): ${ready} PR${ready === 1 ? "" : "s"} ready, ${held} held.` };
+  }
+  if (s.current) return { text: storyStep(s, s.current), ts: s.current.since };
+  const f = s.flags.find((x) => x.flag === s.graphFlag);
+  if (f?.sonar?.status === "waiting") return { text: `Waiting for SonarQube on ${f.prNumber !== undefined ? `PR #${f.prNumber}` : `the PR for ${f.flag}`}` };
+  const last = s.timeline.at(-1);
+  return last ? { text: last.text, ts: last.ts } : { text: "Waiting for the run to start" };
+}
 
 function prRef(c: Ctx, flag: string | undefined): string {
   const n = flag ? c.flags.get(flag)?.prNumber : undefined;
@@ -495,6 +639,19 @@ function finalize(c: Ctx, o: { now: Date; timelineMax: number }): WatchState {
   const start = Date.parse(s.startedAt ?? "");
   const end = s.ended ? Date.parse(s.ended.at) : o.now.getTime();
   s.elapsedSec = Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, Math.floor((end - start) / 1000)) : 0;
+  const down = c.crash.downSince;
+  if (down !== undefined) {
+    s.crashes.push({ downAt: down, downSource: "supervisor", backAt: null, downSec: null, stepsRepeated: 0, stepsInterrupted: 0, stepsSkipped: null, repeated: [] });
+  }
+  s.totals = {
+    hoursRunning: Math.round(s.elapsedSec / 360) / 10,
+    prsReady: s.counts.ready,
+    flagsHeld: s.counts.held,
+    sendBacks: s.counts.sendBacks,
+    crashesSurvived: s.crashes.filter((x) => x.backAt !== null).length,
+  };
+  // before the timeline is cut, so timelineMax never changes the story
+  s.story = storyOf(s);
   s.timeline = s.timeline.slice(-Math.max(0, o.timelineMax));
   return s;
 }
@@ -519,6 +676,7 @@ function applyEvent(c: Ctx, e: LogEvent, line: number): void {
   const d = dataOf(e);
   c.state.startedAt ??= str(e.ts);
   const keep = applyLifecycle(c, e, d);
+  trackCrash(c, e, d);
   if (e.flag && e.event !== "step_done" && e.event !== "court_verdict" && !isScanStep(stepOf(e, d))) keepPrUrl(flagFor(c, e.flag), d);
   const text = keep ? timelineText(e, d, c) : undefined;
   if (text === undefined) return;
@@ -534,8 +692,11 @@ export function reduceEvents(events: LogEvent[], o: { runId: string; now: Date; 
     timeline: [],
     errors: [],
     counts: { ready: 0, held: 0, failed: 0, sendBacks: 0, tirionCalls: 0, limitPauses: 0, restarts: 0, resumes: 0 },
+    totals: { hoursRunning: 0, prsReady: 0, flagsHeld: 0, sendBacks: 0, crashesSurvived: 0 },
+    crashes: [],
+    story: { text: "Waiting for the run to start" },
   };
-  const c: Ctx = { state, flags: new Map(), open: new Map() };
+  const c: Ctx = { state, flags: new Map(), open: new Map(), crash: { finished: new Set(), inflight: new Set(), started: new Map() } };
   events.forEach((e, i) => {
     try {
       applyEvent(c, e, i + 1);
