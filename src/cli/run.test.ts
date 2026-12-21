@@ -402,6 +402,12 @@ describe("omega switches", () => {
     await resumeRun(h.mk(OFF), { runId: "omega-run-3" });
     assert.deepEqual(h.seen, [ON]);
   });
+
+  test("startRun with env.omega undefined writes ALL_OFF into meta.json regardless of a sundown.omega.json in cwd", async () => {
+    const h = harness();
+    await startRun(h.mk(), { targetName: "fake", runId: "omega-run-4" });
+    assert.deepEqual(h.metaOf("omega-run-4").omega, OFF);
+  });
 });
 
 // ---- minimum run length (minHours) ----
