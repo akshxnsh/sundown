@@ -311,6 +311,9 @@ function rateWaits(lines: LogLine[]): NightJson["waits"] {
 
 function statusOf(lines: LogLine[], issues: boolean): NightStatus {
   const has = (name: string) => lines.some((l) => l.event.event === name);
+  const ends = lines.filter((l) => l.event.event === "night_end");
+  const lastReason = ends.length > 0 ? dataOf(ends[ends.length - 1]!).reason : undefined;
+  if (lastReason === "error" || lastReason === "stopped") return "stopped";
   if (!has("night_end") && !has("run_summary")) return "stopped";
   return issues ? "completed_with_issues" : "completed";
 }

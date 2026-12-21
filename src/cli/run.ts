@@ -258,7 +258,7 @@ export async function resumeRun(env: RunEnv, o: { runId: string }): Promise<RunC
 
 // ---- Organic-fill night: one run over an ordered list of repos until an end time ----
 
-export type NightEndReason = "repos_exhausted" | "end_time" | "budget";
+export type NightEndReason = "repos_exhausted" | "end_time" | "budget" | "limit_exhausted" | "error" | "stopped";
 
 export interface NightStartOpts {
   repos: string[];
@@ -268,6 +268,8 @@ export interface NightStartOpts {
   budgetUsd?: number;
   runId?: string;
   now?: () => Date;
+  /** Aborting starts no new flag (a running flag finishes) and ends the night with "stopped". */
+  signal?: AbortSignal;
 }
 
 interface NightState {
@@ -298,21 +300,21 @@ export async function startNight(envFor: NightEnvFactory, o: NightStartOpts): Pr
   };
   writeJson(metaPath, meta);
   openLog(env, meta).write({ agent: "system", event: "run_start", data: { target: meta.targetName, night: meta.night } });
-  return nightWork(envFor, meta, now);
+  return nightWork(envFor, meta, now, o.signal);
 }
 
-export async function resumeNight(envFor: NightEnvFactory, o: { runId: string; runsRoot: string; now?: () => Date }): Promise<RunCounts> {
+export async function resumeNight(envFor: NightEnvFactory, o: { runId: string; runsRoot: string; now?: () => Date; signal?: AbortSignal }): Promise<RunCounts> {
   const metaPath = join(crewDir({ runsRoot: o.runsRoot } as RunEnv, o.runId), "meta.json");
   if (!existsSync(metaPath)) throw new Error(`no run ${o.runId} to resume`);
   const meta = JSON.parse(readFileSync(metaPath, "utf8")) as Meta;
   if (!meta.night) throw new Error(`run ${o.runId} is not a night run`);
   const first = envFor(meta.night.repos[0]!);
   openLog(first, meta).write({ agent: "system", event: "run_resume", data: { target: meta.targetName, night: meta.night } });
-  return nightWork(envFor, meta, o.now ?? first.now ?? (() => new Date()));
+  return nightWork(envFor, meta, o.now ?? first.now ?? (() => new Date()), o.signal);
 }
 
 /** Works the repos in order until the list is exhausted, the end time comes, or the budget is spent. Never waits. */
-async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date): Promise<RunCounts> {
+async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date, signal?: AbortSignal): Promise<RunCounts> {
   const night = meta.night!;
   const firstEnv = envFor(night.repos[0]!);
   const log = openLog(firstEnv, meta);
@@ -326,7 +328,28 @@ async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date): 
   const allEntries: QueueEntry[] = [];
   const allOutcomes: FlagOutcome[] = [];
   let reason: NightEndReason = "repos_exhausted";
+  const limitWalls = (): number => log.read().filter((e) => e.event === "limit_wall_exhausted").length;
+  const limitWallsBefore = limitWalls();
+  const TERMINAL: string[] = ["repos_exhausted", "end_time", "budget", "limit_exhausted"];
+  const writeEnd = (why: NightEndReason, message?: string): void => {
+    // A night that already ended for good (e.g. a resume of a finished night) gets no second night_end.
+    if (log.read().some((e) => e.event === "night_end" && TERMINAL.includes(String((e.data as { reason?: unknown } | undefined)?.reason)))) return;
+    const reposDone = night.repos.filter((r) => state.done[r] !== undefined);
+    log.write({
+      agent: "system",
+      event: "night_end",
+      data: {
+        reason: why,
+        endAtIso: new Date(night.endAtMs).toISOString(),
+        endedAtIso: now().toISOString(),
+        reposDone,
+        reposNotDone: night.repos.filter((r) => !reposDone.includes(r)),
+        ...(why === "error" ? { message: (message ?? "").slice(0, 200) } : {}),
+      },
+    });
+  };
 
+  try {
   for (const repo of night.repos) {
     const queuePath = join(dir, `queue-${repo}.json`);
     const finished = state.done[repo];
@@ -335,6 +358,7 @@ async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date): 
       allOutcomes.push(...finished);
       continue;
     }
+    if (signal?.aborted) { reason = "stopped"; break; }
     if (budget.exhausted()) { reason = "budget"; break; }
     if (tooLate()) { reason = "end_time"; break; }
     const env = envFor(repo);
@@ -348,7 +372,7 @@ async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date): 
         targetName: repo,
         log,
         shouldStop: () => {
-          if (!tooLate()) return false;
+          if (!tooLate() && !signal?.aborted) return false;
           scoutStopped = true;
           return true;
         },
@@ -372,6 +396,10 @@ async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date): 
       limitsSec: env.limitsSec,
       retryHeld: true,
       canStart: () => {
+        if (signal?.aborted) {
+          refused = true;
+          return "night was stopped";
+        }
         if (!tooLate()) return undefined;
         refused = true;
         return "would not finish before the end time";
@@ -381,22 +409,22 @@ async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date): 
     allEntries.push(...entries);
     allOutcomes.push(...outcomes);
     const part = summarize(log, meta.runId, entries, outcomes);
-    const complete = !refused && !scoutStopped && budgetStops() === stopsBefore;
+    const limitHit = limitWalls() > limitWallsBefore;
+    const complete = !refused && !scoutStopped && budgetStops() === stopsBefore && !limitHit;
     log.write({ agent: "system", event: "night_repo_done", data: { repo, queued: part.queued, ready: part.ready, held: part.held, complete } });
     if (!complete) {
-      reason = budgetStops() > stopsBefore ? "budget" : "end_time";
+      reason = budgetStops() > stopsBefore ? "budget" : limitHit ? "limit_exhausted" : signal?.aborted ? "stopped" : "end_time";
       break;
     }
     state.done[repo] = outcomes;
     writeJson(statePath, state);
   }
+  } catch (e) {
+    writeEnd("error", e instanceof Error ? e.message : String(e));
+    throw e;
+  }
 
-  const reposDone = night.repos.filter((r) => state.done[r] !== undefined);
-  log.write({
-    agent: "system",
-    event: "night_end",
-    data: { reason, endAtIso: new Date(night.endAtMs).toISOString(), reposDone, reposNotDone: night.repos.filter((r) => !reposDone.includes(r)) },
-  });
+  writeEnd(reason);
   const counts = summarize(log, meta.runId, allEntries, allOutcomes);
   const { queued, ready, held, send_backs, limit_pauses, tirion_calls } = counts;
   log.write({ agent: "system", event: "run_summary", data: { queued, ready, held, send_backs, limit_pauses, tirion_calls } });
@@ -674,6 +702,15 @@ function fakeFromEnv(): RunEnv {
   return fakeEnv({ runsRoot: resolve("runs"), repoDir: resolve(repo), ...(process.env.SUNDOWN_FAKE_EFFECTS ? { effectsFile: resolve(process.env.SUNDOWN_FAKE_EFFECTS) } : {}) });
 }
 
+/** An AbortSignal that fires on the first SIGINT or SIGTERM. */
+function nightSignal(): AbortSignal {
+  const ac = new AbortController();
+  const stop = (): void => ac.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  return ac.signal;
+}
+
 export async function main(argv: string[] = process.argv.slice(2), inject: { preflight?: (target: string, targetsFile: string) => Promise<CheckResult[]>; nightPreflight?: (repos: string[], targetsFile: string) => Promise<CheckResult[]>; ensureLabels?: (repo: string) => Promise<{ created: string[]; failed: { name: string; error: string }[] }> } = {}): Promise<number> {
   const fake = process.env.SUNDOWN_FAKE === "1";
   const { values, positionals } = parseArgs({
@@ -727,6 +764,7 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
       flagEstimateMin: plan.flagEstimateMin,
       ...(values.budget !== undefined ? { budgetUsd: Number(values.budget) } : {}),
       ...(values["run-id"] !== undefined ? { runId: values["run-id"] } : {}),
+      signal: nightSignal(),
     });
   } else if (cmd === "start") {
     if (!values.target) throw new Error("missing required --target");
@@ -769,7 +807,7 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
     if (!existsSync(metaPath)) throw new Error(`no run ${runId} to resume`);
     const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { targetName: string; night?: NightPlan };
     counts = meta.night
-      ? await resumeNight((repo) => (fake ? fakeFromEnv() : cliEnv(repo, targetsFile)), { runId, runsRoot: resolve("runs") })
+      ? await resumeNight((repo) => (fake ? fakeFromEnv() : cliEnv(repo, targetsFile)), { runId, runsRoot: resolve("runs"), signal: nightSignal() })
       : await resumeRun(fake ? fakeFromEnv() : cliEnv(meta.targetName, targetsFile), { runId });
   }
   const foundRunId = readdirSync(join(resolve("runs"), "crew")).find((d) => d === counts.runId);

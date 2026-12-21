@@ -5,6 +5,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GIT_BIN } from "../tools/bins.ts";
+import { buildFacts } from "../editor/facts.ts";
+import type { LogEvent } from "../types.ts";
 import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, resetToSurgeonCommit, resumeNight, startNight, startRun } from "./run.ts";
 import type { RunEnv } from "./run.ts";
 import type { QueueEntry } from "../types.ts";
@@ -170,7 +172,7 @@ test("start survives an ensureLabels failure (warning only)", async () => {
 
 // ---- organic-fill night ----
 
-function nightHarness(o: { flagsByRepo: Record<string, string[]>; flagMin: number; startAt?: Date; failScoutOf?: string }) {
+function nightHarness(o: { flagsByRepo: Record<string, string[]>; flagMin: number; startAt?: Date; failScoutOf?: string; afterSurgeon?: (flag: string, log: { write: (e: unknown) => void }) => void }) {
   const runsRoot = mkdtempSync(join(tmpdir(), "sundown-night-"));
   const repoDir = join(runsRoot, "repo");
   mkdirSync(repoDir, { recursive: true });
@@ -192,10 +194,11 @@ function nightHarness(o: { flagsByRepo: Record<string, string[]>; flagMin: numbe
       }
       return out;
     },
-    makeDeps: () => ({
+    makeDeps: (log) => ({
       runSurgeon: async (a) => {
         calls.push(`surgeon:${a.flag}`);
         clock.t += o.flagMin * 60_000;
+        o.afterSurgeon?.(a.flag, log as unknown as { write: (e: unknown) => void });
         return { branch: `sundown/${a.flag}`, tirionSessionId: "sess-12345678", filesChanged: ["a.go"], linesRemoved: 3, linesAdded: 1, tirionOk: true };
       },
       runCourtLoop: async () => ({ outcome: "ready", attempt: 1, checks: [] }),
@@ -285,8 +288,70 @@ test("night: kill and resume keeps the end time and list and does not rescan a f
   assert.equal(counts.ready, 2);
   const ev = first.events("night-run-5");
   assert.equal(ev.filter((e) => e.event === "run_summary").length, 1);
-  const end = ev.find((e) => e.event === "night_end")!;
+  const end = ev.filter((e) => e.event === "night_end").at(-1)!;
   assert.equal(end.data.reason, "repos_exhausted");
   assert.equal(end.data.endAtIso, new Date(before.endAtMs).toISOString());
   assert.deepEqual(end.data.reposDone, ["a", "b"]);
+});
+
+const nightEnds = (ev: { event: string; data?: any }[]) => ev.filter((e) => e.event === "night_end");
+
+test("night: a usage limit that did not clear ends with limit_exhausted and scans no further repo", async () => {
+  const h = nightHarness({
+    flagsByRepo: { a: ["a1"], b: ["b1"] },
+    flagMin: 10,
+    afterSurgeon: (_f, log) => log.write({ agent: "system", event: "limit_wall_exhausted", data: { totalWaitedSec: 1, maxTotalWaitSec: 1 } }),
+  });
+  await startNight(h.envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-lim", now: h.now });
+  assert.deepEqual(h.calls, ["scan:a", "surgeon:a1"]);
+  const ends = nightEnds(h.events("night-lim"));
+  assert.equal(ends.length, 1);
+  assert.equal(ends[0]!.data.reason, "limit_exhausted");
+  assert.equal(typeof ends[0]!.data.endedAtIso, "string");
+  assert.deepEqual(ends[0]!.data.reposNotDone, ["a", "b"]);
+});
+
+test("night: a thrown error writes one night_end with the message, rethrows, and writes no run_summary", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["a1"] }, flagMin: 10, failScoutOf: "a" });
+  await assert.rejects(startNight(h.envFor, { repos: ["a"], endTime: "07:00", flagEstimateMin: 40, runId: "night-err", now: h.now }), /killed/);
+  const ev = h.events("night-err");
+  const ends = nightEnds(ev);
+  assert.equal(ends.length, 1);
+  assert.equal(ends[0]!.data.reason, "error");
+  assert.equal(ends[0]!.data.message, "killed");
+  assert.equal(typeof ends[0]!.data.endedAtIso, "string");
+  assert.equal(ev.filter((e) => e.event === "run_summary").length, 0);
+});
+
+test("night: an abort signal starts no further flag and ends with stopped", async () => {
+  const ac = new AbortController();
+  const h = nightHarness({ flagsByRepo: { a: ["a1", "a2"], b: ["b1"] }, flagMin: 10, afterSurgeon: () => ac.abort() });
+  await startNight(h.envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-stop", now: h.now, signal: ac.signal });
+  assert.deepEqual(h.calls, ["scan:a", "surgeon:a1"]);
+  const ends = nightEnds(h.events("night-stop"));
+  assert.equal(ends.length, 1);
+  assert.equal(ends[0]!.data.reason, "stopped");
+  assert.equal(typeof ends[0]!.data.endedAtIso, "string");
+});
+
+test("night: resuming a night that already ended cleanly adds no second night_end", async () => {
+  for (const [id, endTime, flagMin, reason] of [["night-res-a", "07:00", 10, "repos_exhausted"], ["night-res-b", "03:00", 120, "end_time"]] as const) {
+    const h = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin });
+    await startNight(h.envFor, { repos: ["a", "b"], endTime, flagEstimateMin: 40, runId: id, now: h.now });
+    await resumeNight(h.envFor, { runId: id, runsRoot: h.runsRoot, now: h.now });
+    const ends = nightEnds(h.events(id));
+    assert.equal(ends.length, 1);
+    assert.equal(ends[0]!.data.reason, reason);
+  }
+});
+
+test("night: resuming after an error night adds one more night_end and the report fact shows the later reason", async () => {
+  const first = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 10, failScoutOf: "b" });
+  await assert.rejects(startNight(first.envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-res-err", now: first.now }), /killed/);
+  const second = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 10 });
+  await resumeNight((repo) => ({ ...second.envFor(repo), runsRoot: first.runsRoot }), { runId: "night-res-err", runsRoot: first.runsRoot, now: second.now });
+  const ev = first.events("night-res-err");
+  assert.deepEqual(nightEnds(ev).map((e) => e.data.reason), ["error", "repos_exhausted"]);
+  const facts = buildFacts(ev.map((event, i) => ({ event: event as unknown as LogEvent, line: i + 1 })));
+  assert.equal(facts.nightEnd?.reason, "repos_exhausted");
 });

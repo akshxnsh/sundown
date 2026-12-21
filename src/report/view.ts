@@ -39,6 +39,9 @@ const END_WORDS: Record<string, string> = {
   repos_exhausted: "Every repo on the list was scanned",
   end_time: "The end time arrived",
   budget: "The budget cap was reached",
+  limit_exhausted: "The usage limit ran out and did not clear",
+  error: "The run stopped on an error",
+  stopped: "The run was stopped",
 };
 
 const SKIP_WORDS: Record<string, string> = {

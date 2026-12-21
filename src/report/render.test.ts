@@ -130,6 +130,25 @@ test("data is escaped and only https links become links", () => {
   assert.ok(!html.includes('href="javascript:'));
 });
 
+test("each night-end reason shows its words and a missing one shows Not recorded", () => {
+  const words: Record<string, string> = {
+    repos_exhausted: "Every repo on the list was scanned",
+    end_time: "The end time arrived",
+    budget: "The budget cap was reached",
+    limit_exhausted: "The usage limit ran out and did not clear",
+    error: "The run stopped on an error",
+    stopped: "The run was stopped",
+  };
+  for (const [reason, text] of Object.entries(words)) {
+    const n = trial();
+    n.run.endReason = reason;
+    assert.ok(renderReport(n, TEMPLATE).includes(text), reason);
+  }
+  const none = trial();
+  none.run.endReason = null;
+  assert.ok(renderReport(none, TEMPLATE).includes("Not recorded"));
+});
+
 test("run details list the fixed labels in order", () => {
   const html = renderReport(trial(), TEMPLATE);
   const labels = ["Flags queued", "Left in queue", "Tirion calls", "Court send-backs", "Interruptions", "Rate-limit pauses", "Cost", "Why the run ended"];
