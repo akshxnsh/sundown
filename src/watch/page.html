@@ -64,8 +64,9 @@ h2 { font-size:16px; font-weight:400; color:var(--mut); margin-bottom:6px; }
 #heldBtn { margin-top:16px; }
 #heldPanel { margin-top:8px; }
 /* Mono on the row so that ch measures the flag name's font; every row then gets the same first column. */
-.heldRow { display:grid; grid-template-columns:min(46ch, 45%) minmax(0, 1fr); column-gap:24px; align-items:baseline; padding:4px 0; font:18px/1.5 var(--mono); }
-.heldRow .mut { font-family:"Segoe UI", system-ui, sans-serif; }
+.heldRow { display:grid; grid-template-columns:min(46ch, 45%) minmax(0, 1fr) min(280px, 30%); column-gap:24px; align-items:baseline; padding:4px 0; font:18px/1.5 var(--mono); }
+.heldRow .mut, .heldRow a { font-family:"Segoe UI", system-ui, sans-serif; }
+.heldRow a { justify-self:start; text-decoration:none; border-bottom:1px solid #3d4046; white-space:nowrap; }
 ul { list-style:none; }
 ul:empty { display:none; }
 #errors { color:var(--warn); }
@@ -360,6 +361,8 @@ function renderFlags(s) {
   if (refocus) refocus.focus({ preventScroll: true });
 
   var panel = $("heldPanel");
+  var heldFocused = panel.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
+  var heldRefocus = null;
   clear(panel);
   held.forEach(function (f) {
     var row = el("div", null, "heldRow");
@@ -367,10 +370,13 @@ function renderFlags(s) {
     var why = el("span", f.reason || "", "mut cut");
     why.title = f.reason || "";
     row.appendChild(why);
-    panel.appendChild(row);
+    var link = prLink(f.prUrl);
+    panel.appendChild(row).appendChild(link);
+    if (heldFocused && link.getAttribute("href") === heldFocused) heldRefocus = link;
   });
   show("heldBtn", held.length > 0);
   showHeld(held.length);
+  if (heldRefocus) heldRefocus.focus({ preventScroll: true });
 }
 
 function showHeld(n) {
@@ -392,10 +398,14 @@ function fillList(id, rows) {
 
 function renderLogs(s) {
   show("timeBtn", !!s);
-  var errorCount = s ? s.errors.length : 0;
+  // Holds are listed with the held flags, so they are neither errors nor retries here.
+  var errors = (s ? s.errors : []).filter(function (e) {
+    return e.event !== "queue_entry" && !(e.event === "court_verdict" && String(e.text).indexOf("Court held ") === 0);
+  });
+  var errorCount = errors.length;
   show("errorsBtn", errorCount > 0);
   $("errorsBtn").textContent = "Errors and retries" + (errorCount ? " (" + errorCount + ")" : "");
-  fillList("errors", s ? s.errors.slice().reverse() : []);
+  fillList("errors", errors.slice().reverse());
   fillList("timeline", s ? s.timeline.slice().reverse() : []);
   var t = s && s.tirion;
   show("tirionBtn", !!t);
