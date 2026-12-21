@@ -177,18 +177,18 @@ test("one plug-pull is one interruption and one gap", () => {
   assert.deepEqual(n.gaps, [{ startIso: "2026-12-19T09:07:00Z", endIso: "2026-12-19T09:10:30Z" }]);
 });
 
+/** One supervised crash at `at` (HH:MM): restart, then the run resumes flag "a". */
+const crash = (at: string): Spec[] => [
+  [`${at}:00`, "system", "supervisor_restart"],
+  [`${at}:10`, "system", "run_resume"],
+  [`${at}:20`, "system", "resume", "a", { skipped: ["scout"], resumedAt: "surgeon" }],
+];
+
+/** The night for flag "a", started at 10:00, followed by `specs`. */
+const crashNight = (...specs: Spec[]) => buildNightJson(mk([["10:00:00", "system", "step_start", "a"], ...specs]));
+
 test("two separate supervised crashes are two interruptions", () => {
-  const crash = (at: string): Spec[] => [
-    [`${at}:00`, "system", "supervisor_restart"],
-    [`${at}:10`, "system", "run_resume"],
-    [`${at}:20`, "system", "resume", "a", { skipped: ["scout"], resumedAt: "surgeon" }],
-  ];
-  const n = buildNightJson(mk([
-    ["10:00:00", "system", "step_start", "a"],
-    ...crash("10:10"),
-    ["10:15:00", "surgeon", "step_done", "a"],
-    ...crash("10:20"),
-  ]));
+  const n = crashNight(...crash("10:10"), ["10:15:00", "surgeon", "step_done", "a"], ...crash("10:20"));
   assert.equal(n.tiles.interruptions, 2);
   assert.deepEqual(n.gaps, [
     { startIso: "2026-12-19T10:00:00Z", endIso: "2026-12-19T10:10:10Z" },
@@ -234,18 +234,7 @@ test("a kill between flags is one interruption", () => {
 });
 
 test("three kills are three interruptions, even with no progress between the first two", () => {
-  const crash = (at: string): Spec[] => [
-    [`${at}:00`, "system", "supervisor_restart"],
-    [`${at}:10`, "system", "run_resume"],
-    [`${at}:20`, "system", "resume", "a", { skipped: ["scout"], resumedAt: "surgeon" }],
-  ];
-  const n = buildNightJson(mk([
-    ["10:00:00", "system", "step_start", "a"],
-    ...crash("10:10"),
-    ...crash("10:20"),
-    ["10:25:00", "surgeon", "step_done", "a"],
-    ...crash("10:30"),
-  ]));
+  const n = crashNight(...crash("10:10"), ...crash("10:20"), ["10:25:00", "surgeon", "step_done", "a"], ...crash("10:30"));
   assert.equal(n.tiles.interruptions, 3);
   assert.equal(n.gaps.length, 3);
 });
