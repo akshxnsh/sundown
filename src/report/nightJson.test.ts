@@ -170,3 +170,30 @@ test("failed steps become failed flags and a supervisor restart is an interrupti
   assert.equal(n.tiles.interruptions, 1);
   assert.equal(n.gaps.length, 1);
 });
+
+const SENT_BACK_READY: Spec[] = [
+  ["10:00:00", "system", "run_start", undefined, { target: "r" }],
+  ["10:00:01", "scout", "queue_entry", "sb", { decision: "queued" }],
+  ["10:01:00", "surgeon", "tirion_call", "sb"],
+  ["10:02:00", "court", "send_back", "sb", { attempt: 1, failedChecks: ["build"] }],
+  ["10:03:00", "court", "court_verdict", "sb", { outcome: "ready", attempt: 2 }],
+];
+
+test("a send-back that ends ready is not an issue", () => {
+  const n = buildNightJson(mk([...SENT_BACK_READY, ["10:04:00", "system", "run_summary", undefined, {}]]));
+  assert.equal(n.run.sendBacks, 1);
+  assert.equal(n.tiles.interruptions, 0);
+  assert.equal(n.tiles.held, 0);
+  assert.equal(n.status, "completed");
+});
+
+test("a send-back night with a held flag is still completed_with_issues", () => {
+  const n = buildNightJson(mk([
+    ...SENT_BACK_READY,
+    ["10:03:30", "scout", "queue_entry", "hd", { decision: "queued" }],
+    ["10:03:40", "court", "court_verdict", "hd", { outcome: "held", reason: "tests fail" }],
+    ["10:04:00", "system", "run_summary", undefined, {}],
+  ]));
+  assert.equal(n.tiles.held, 1);
+  assert.equal(n.status, "completed_with_issues");
+});
