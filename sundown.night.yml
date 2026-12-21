@@ -7,3 +7,5 @@ repos:
 endTime: "07:00"
 # Minutes one flag is assumed to take; a flag is never started if now + this is past the end time.
 flagEstimateMin: 40
+# Minimum run length in hours (0.5 to 12). If the repos run out sooner, the night waits (logged) until this long after it started.
+minHours: 6.25

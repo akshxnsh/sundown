@@ -162,3 +162,6 @@ Preflight now checks gh sign-in, that each container target's database container
 
 ## 2026-12-21 Phase 5.2: heartbeat
 A heartbeat event (phase, flag, elapsed seconds) is written every 10 minutes during a run, so a quiet stretch such as a limit wait still shows signs of life. Built by Tirion (docs/tirion-log, prompt prompts/omega-p5/p5-2-heartbeat.txt); planned and checked with Claude Code.
+
+## 2026-12-21 Phase 5.3: minimum run length
+New night key minHours (0.5 to 12). If the repos run out before that, the night waits and logs night_fill_wait with the target time, with heartbeat phase waiting_for_min_length, then ends as before; a resume keeps the original clock from the run_start event. No rescanning to fill time. sundown.night.yml sets minHours: 6.25. One existing config test compared the real sundown.night.yml and had to gain minHours: 6.25 in its expected value; that is the only existing test touched in Phase 5 (apart from none for 5.1). Built by Tirion (docs/tirion-log, prompt prompts/omega-p5/p5-3-min-hours.txt); planned and checked with Claude Code.
