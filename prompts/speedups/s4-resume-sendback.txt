@@ -1,0 +1,6 @@
+S4. EXPERIMENT, default OFF. A send-back starts a brand-new Tirion session that re-reads the repository (surgeon.ts only resumes when the branch has zero commits ahead). Add an option to resume the first Surgeon session for send-backs.
+1) src/targets/config.ts: optional per-target `resumeOnSendBack: boolean` (default false), validated.
+2) surgeon.ts: when retryReason is set and the option is on and a valid saved session id exists, call runTirion with resumeSessionId and a SHORT prompt: the retry reason plus "Fix exactly this. Same rules as before: do not edit test files, do not commit." Otherwise unchanged (full prompt, fresh session). If the resumed call fails with a session-unknown exit (code 3) fall back to the full fresh prompt once.
+3) Log `resume_on_sendback` with the session id; the Morning Report counts both modes so the next night can compare minutes per send-back.
+Tests with fake Tirion: option off keeps today's behaviour byte for byte; option on resumes; exit 3 falls back; the saved session id is never taken from user input (safeSessionId).
+Note in docs/decisions.md that this stays off until a night shows resumed send-backs are faster AND pass Court at least as often.

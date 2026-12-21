@@ -1,0 +1,6 @@
+S6. LAST, only if time remains. Overlap flags: while flag N waits for SonarQube (and its Court tail), start Scout baseline and Surgeon for flag N+1 in its own git worktree. Per-flag isolation is the whole point; nothing may share a working tree.
+1) Add src/crew/worktrees.ts: create/remove `git worktree add ../Sundown-targets/<target>-wt-<flag> -b sundown/<flag> <base>` with validated names and a cap (default 2 live worktrees). Surgeon, Test Medic, Court, Tirion cwd and Docker -v all take the worktree as repoDir.
+2) steps.ts / crew.ts: split flagSteps into phase A (scout, surgeon, testMedic, local checks) and phase B (PR, Sonar, report). Phase B of flag N runs concurrently with phase A of flag N+1. Pacer and usage-limit pauses stay global (one Tirion call at a time). Omega resume must still work: each flag keeps its own run store and a kill at any moment resumes without repeating a finished step.
+3) Scout: run the baseline for the next candidates in a clean base worktree while earlier flags are in progress.
+4) Everything that is `held` stays held with the same reasons; the Morning Report shows both flags' timelines.
+Tests: kill-and-resume with two overlapping fake flags; a held flag never blocks the next; worktrees are removed on success and on hold.
