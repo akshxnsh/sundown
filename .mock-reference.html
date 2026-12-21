@@ -1,0 +1,36 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>B</title><style>
+:root{--bg:#0b0c0e;--fg:#ededef;--mut:#80838c;--acc:#a3e635;--warn:#fbbf24}
+*{box-sizing:border-box;margin:0}html,body{height:100%}
+body{background:var(--bg);color:var(--fg);font:18px/1.5 "Segoe UI",system-ui,sans-serif;display:grid;grid-template-columns:420px 1fr;}
+aside{padding:48px 48px 40px 72px;display:flex;flex-direction:column;border-right:1px solid #17181b}
+aside h1{font-size:22px;font-weight:600}
+.st{color:var(--mut);margin-top:10px;font-size:17px;display:flex;align-items:center;gap:8px}.st i{width:9px;height:9px;border-radius:50%;background:var(--acc);animation:p 1.6s infinite}@keyframes p{50%{opacity:.35}}
+.nums{margin-top:auto;display:grid;gap:26px}.nums div{font-size:15px;color:var(--mut)}.nums b{display:block;font-size:46px;font-weight:600;color:var(--fg);line-height:1.05}
+.quiet{background:none;border:0;color:var(--mut);font:inherit;font-size:16px;margin-top:36px;text-align:left;padding:0}
+main{padding:48px 80px 40px 72px;display:flex;flex-direction:column}
+.upd{align-self:flex-end;color:var(--mut);font-size:16px}
+.sent{margin-top:90px}.sent small{display:block;color:var(--mut);font-size:18px;margin-bottom:14px}
+.sent p{font-size:58px;line-height:1.2;font-weight:600;letter-spacing:-.015em;max-width:1200px}.sent p em{font-style:normal;color:var(--acc)}
+.crew{display:flex;gap:10px;margin-top:48px}
+.crew span{flex:1;max-width:190px;padding-top:12px;border-top:3px solid #232529;color:#585b63;font-size:18px}
+.crew .done{border-color:#4a4d54;color:var(--mut)}.crew .on{border-color:var(--acc);color:var(--fg);font-weight:600}
+.list{margin-top:auto}.list h2{font-size:17px;font-weight:500;color:var(--mut);margin-bottom:6px}
+.row{display:grid;grid-template-columns:1fr 160px 170px;padding:8px 0;font-size:19px;border-top:1px solid #17181b}
+.row .n{font-family:"Cascadia Mono",Consolas,monospace;font-size:18px}.row .s{color:var(--mut)}.row .s.ok{color:var(--acc)}.row .s.run{color:var(--fg)}
+.row a{color:var(--fg);text-decoration:none;border-bottom:1px solid #3d4046;justify-self:start}
+.more{display:flex;gap:30px;margin-top:16px;color:var(--mut);font-size:16px}.more span::before{content:"+  "}
+</style></head><body>
+<aside><h1>Sundown</h1><div class="st"><i></i>Live</div>
+<div class="nums"><div><b>0h 17m</b>running</div><div><b>1</b>PR ready</div><div><b>3</b>flags held</div><div><b>0</b>Court send-backs</div><div><b>1</b>crash survived</div></div>
+<button class="quiet">Reset view</button></aside>
+<main><div class="upd">Last updated 3:44:31 am</div>
+<div class="sent"><small>cert-manager · since 3:42 am</small><p>Test Medic is fixing the tests for <em>CAInjectorMerging</em></p></div>
+<div class="crew"><span class="done">Scout</span><span class="done">Surgeon</span><span class="done">Court checks</span><span class="on">Test Medic</span><span>Court verdict</span><span>Report</span></div>
+<div class="list"><h2>Flags</h2>
+<div class="row"><span class="n">DefaultPrivateKeyRotationPolicyAlways</span><span class="s ok">PR ready</span><a href="#">cert-manager #2</a></div>
+<div class="row"><span class="n">CAInjectorMerging</span><span class="s run">Working</span><a href="#">cert-manager #3</a></div>
+<div class="row"><span class="n">UseDomainQualifiedFinalizer</span><span class="s">Held</span><span></span></div>
+<div class="row"><span class="n">AdditionalCertificateOutputFormats</span><span class="s">Held</span><span></span></div>
+<div class="row"><span class="n">DisallowInsecureCSRUsageDefinition</span><span class="s">Held</span><span></span></div>
+<div class="more"><span>Why flags were held</span><span>Timeline</span><span>What Tirion is writing</span></div></div></main>
+</body></html>
