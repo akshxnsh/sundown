@@ -154,5 +154,10 @@ The night fills its hours with real work: an ordered repo list plus an end time 
 ## 2026-12-21 Hand edit: Scout holds flags with unknown age
 Hand edit made with Claude Code (not Tirion), approved by Akshansh. `decideFlag` in `src/scout/decide.ts` only held a flag when `ageDays` was set and below the minimum, so a flag with no age (for example Mattermost flags, which have no age source) skipped the check and could be removed. Added a rule before the "too new" check: `ageDays === undefined` now holds with "age unknown: no age source for this flag, so it can't be proven old enough". Added a unit test in `src/scout/decide.test.ts` (no `ageDays`, usable baseline, no issue text gives hold, source rule). Nothing else in `decideFlag`, `discover.ts`, the adapters or `sundown.night.yml` changed. `npm test`: 435 pass, 0 fail.
 
+<<<<<<< HEAD
 ## 2026-12-21: Phase 6, live view (`node src/cli/watch.ts`)
 A read-only local page at http://127.0.0.1:4400 that shows the run live: a pure reducer over the run log (`src/watch/state.ts`), a small HTTP server on 127.0.0.1 only (`src/cli/watch.ts`), and one page (`src/watch/page.html`, rows built with textContent, links only for GitHub PR URLs). It is a separate process that writes nothing; it also reads Omega's run store, the flag checkpoint and `live-tirion.json` when they exist (they come with later phases) and copes when they don't. All source written by Tirion (prompts and replies in docs/tirion-log, P6a/P6b); gate: npm test 516/516 with and without SUNDOWN_OMEGA_OFF=1, plug test PASS with the page open (kill and resume show as a restart), night tests 11/11. No new dependencies.
+=======
+## 2026-12-21 Phase 5.1: held PR wording
+A held or still-open PR no longer claims "Tests passing with the flag on, before and after". buildPrBody takes an outcome (ready, held, pending) and picks the heading. Built by Tirion (docs/tirion-log, prompt prompts/omega-p5/p5-1-held-pr-wording.txt); planned and checked with Claude Code. The plan expected one old heading assertion to update; none existed, so no existing test was edited.
+>>>>>>> 250a7a9 (Held PR wording depends on Court's outcome (Tirion, Claude Code))
