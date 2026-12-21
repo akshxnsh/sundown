@@ -40,6 +40,34 @@ export function trialNightSpecs(): Spec[] {
   ];
 }
 
+/** A real held reason: the package path does not exist, so no test ran. */
+export const SETUP_FAILED_REASON =
+  "behaviour: touched units: failed\n# ./test/e2e/suite/serving\nmain module (github.com/cert-manager/cert-manager) does not contain package github.com/cert-manager/cert-manager/test/e2e/suite/serving\nFAIL\t./test/e2e/suite/serving [setup failed]\nFAIL";
+
+/** One plug-pull as the rehearsal log recorded it: a single crash that leaves three recovery events. */
+export function rehearsalSpecs(): Spec[] {
+  return [
+    ["09:00:00", "system", "run_start", undefined, { target: "r" }],
+    ["09:00:01", "scout", "queue_entry", "DoneFlag", { decision: "queued" }],
+    ["09:00:01", "scout", "queue_entry", "CAInjectorMerging", { decision: "queued" }],
+    ["09:01:00", "surgeon", "tirion_call", "DoneFlag"],
+    ["09:05:00", "court", "pr_opened", "DoneFlag", { prNumber: 3, prUrl: "https://github.com/o/r/pull/3" }],
+    ["09:06:00", "court", "court_verdict", "DoneFlag", { outcome: "ready", attempt: 1, failedChecks: [] }],
+    ["09:07:00", "system", "step_start", "CAInjectorMerging", { step: "surgeon" }],
+    ["09:10:00", "system", "supervisor_start"],
+    ["09:10:01", "system", "supervisor_restart"],
+    ["09:10:30", "system", "run_resume"],
+    ["09:10:31", "system", "night_repo_start"],
+    ["09:10:32", "system", "resume", "CAInjectorMerging", { skipped: ["scout"], resumedAt: "surgeon", loopPass: 1 }],
+    ["09:10:33", "system", "step_start", "CAInjectorMerging", { step: "surgeon" }],
+    ["09:10:34", "surgeon", "resume", "CAInjectorMerging", { sessionId: "s1" }],
+    ["09:15:00", "surgeon", "step_done", "CAInjectorMerging"],
+    ["09:20:00", "court", "court_verdict", "CAInjectorMerging", { outcome: "held", attempt: 3, reason: "build broke" }],
+    ["09:21:00", "system", "run_summary", undefined, {}],
+    ["09:21:01", "system", "night_end", undefined, { reason: "repos_exhausted" }],
+  ];
+}
+
 export function trialNightLog(): LogLine[] {
   return mk(trialNightSpecs());
 }
