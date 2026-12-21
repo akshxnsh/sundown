@@ -16,7 +16,7 @@ button { background:transparent; border:0; font:inherit; font-size:16px; color:v
 button:hover { text-decoration:underline; }
 a { color:var(--fg); }
 
-aside { display:flex; flex-direction:column; align-items:flex-start; padding:48px 48px 40px 72px; border-right:1px solid var(--hair); }
+aside { position:sticky; top:0; align-self:start; height:100vh; overflow:auto; display:flex; flex-direction:column; align-items:flex-start; padding:48px 48px 40px 72px; border-right:1px solid var(--hair); }
 h1 { font-size:22px; font-weight:600; }
 .status { display:flex; align-items:center; gap:8px; margin-top:10px; color:var(--mut); font-size:16px; }
 #dot { width:9px; height:9px; border-radius:50%; background:var(--mut); }
@@ -50,7 +50,7 @@ main { display:flex; flex-direction:column; min-width:0; padding:48px 80px 40px 
 #crew span.back { border-color:var(--warn); }
 #sendBack { margin-top:12px; }
 
-#bottom { margin-top:auto; padding-top:24px; }
+#bottom { margin-top:56px; }
 h2 { font-size:16px; font-weight:400; color:var(--mut); margin-bottom:6px; }
 .row { display:grid; grid-template-columns:minmax(0, 1fr) 280px 220px; gap:16px; padding:8px 0; font-size:19px; border-top:1px solid var(--hair); }
 .name { font-family:var(--mono); font-size:18px; }
@@ -60,13 +60,12 @@ h2 { font-size:16px; font-weight:400; color:var(--mut); margin-bottom:6px; }
 .row .s.failed { color:var(--warn); }
 .row .s small { font-size:16px; color:var(--mut); margin-left:12px; }
 .row a { justify-self:start; text-decoration:none; border-bottom:1px solid #3d4046; white-space:nowrap; }
-#flags.all, .panel { max-height:40vh; overflow:auto; }
-#more { margin-top:8px; }
-.panel { margin-top:16px; border-top:1px solid var(--hair); padding-top:8px; }
-#heldPanel { max-height:30vh; }
-.heldRow { display:flex; gap:24px; padding:4px 0; }
-.heldRow .name { flex:0 1 auto; max-width:45%; }
-.heldRow .mut { flex:1; }
+.panel { max-height:40vh; overflow:auto; margin-top:16px; border-top:1px solid var(--hair); padding-top:8px; }
+#heldBtn { margin-top:16px; }
+#heldPanel { margin-top:8px; }
+/* Mono on the row so that ch measures the flag name's font; every row then gets the same first column. */
+.heldRow { display:grid; grid-template-columns:min(46ch, 45%) minmax(0, 1fr); column-gap:24px; align-items:baseline; padding:4px 0; font:18px/1.5 var(--mono); }
+.heldRow .mut { font-family:"Segoe UI", system-ui, sans-serif; }
 ul { list-style:none; }
 ul:empty { display:none; }
 #errors { margin-bottom:16px; }
@@ -81,7 +80,7 @@ main.stale #where, main.stale #story, main.stale #crew, main.stale #sendBack, ma
 
 @media (max-width:1099px) {
   body { display:block; }
-  aside { border-right:0; border-bottom:1px solid var(--hair); padding:24px 20px; }
+  aside { position:static; height:auto; overflow:visible; border-right:0; border-bottom:1px solid var(--hair); padding:24px 20px; }
   #totals { margin-top:0; display:flex; flex-wrap:wrap; gap:16px 32px; }
   #reset { margin-top:20px; }
   main { padding:24px 20px 40px; }
@@ -114,16 +113,15 @@ main.stale #where, main.stale #story, main.stale #crew, main.stale #sendBack, ma
     <section id="list" class="hidden">
       <h2>Flags</h2>
       <div id="flags"></div>
-      <button id="more" class="hidden" type="button"></button>
     </section>
-    <div id="heldPanel" class="panel hidden"></div>
+    <button id="heldBtn" class="hidden" type="button" aria-expanded="false"></button>
+    <div id="heldPanel" class="hidden"></div>
     <div id="timePanel" class="panel hidden">
       <div id="errBox" class="hidden"><h2>Needs attention</h2><ul id="errors"></ul></div>
       <ul id="timeline"></ul>
     </div>
     <div id="tirionPanel" class="panel hidden"><pre id="tirion"></pre></div>
     <div class="toggles">
-      <button id="heldBtn" class="hidden" type="button" aria-expanded="false"></button>
       <button id="timeBtn" class="hidden" type="button" aria-expanded="false">Timeline</button>
       <button id="tirionBtn" class="hidden" type="button" aria-expanded="false">What Tirion is writing</button>
     </div>
@@ -137,13 +135,12 @@ var PR_RE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 var REPORT_RE = /^https:\/\/akshxnsh\.github\.io\/sundown\/runs\/\d{4}-\d{2}-\d{2}\/$/;
 var STATUS = { running: "Working", ready: "PR ready", failed: "Failed", queued: "Queued" };
 var ORDER = ["running", "ready", "failed", "queued"];
-var MAX_ROWS = 8;
 var STALE_MS = 15 * 60 * 1000;
 var lastSize = -1, lastGrowth = Date.now();
 var KEY = "sundown.resetAt";
 var resetAt = null, lastRunId = null, noticeUntil = 0, noticeText = "";
 // Local show/hide only; kept across polls.
-var openPanel = null, allRows = false;
+var openPanel = null, heldOpen = false;
 try { resetAt = localStorage.getItem(KEY); } catch (e) { resetAt = null; }
 function setResetAt(v) {
   resetAt = v;
@@ -216,7 +213,8 @@ function renderSentence(s) {
   var text = (s && s.story && s.story.text) || "";
   // While the worker is down nothing is running, so the log's last story line would be wrong.
   var down = !!(v && v.live && v.workerDown === true);
-  if (down) text = "The worker is down and restarting" + restartText(v.restart);
+  // The attempt, delay and reason are in the notice at the top, so they are not repeated here.
+  if (down) text = "The worker is down and restarting";
   // The link comes from the server as it is; the page only checks it and never builds one.
   var url = !down && s && s.report && typeof s.report.url === "string" && REPORT_RE.test(s.report.url) ? s.report.url : null;
   var a = $("report");
@@ -339,9 +337,9 @@ function renderFlags(s) {
   var body = $("flags");
   // A link with keyboard focus is focused again after the rows are rebuilt.
   var focused = body.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
-  var scroll = body.scrollTop;
+  var refocus = null;
   clear(body);
-  (allRows ? rows : rows.slice(0, MAX_ROWS)).forEach(function (f) {
+  rows.forEach(function (f) {
     var row = el("div", null, "row");
     row.appendChild(nameCell(f.flag));
     var st = el("span", STATUS[f.status] || f.status, "s cut " + f.status);
@@ -354,16 +352,13 @@ function renderFlags(s) {
     row.appendChild(st);
     var link = prLink(f.prUrl);
     body.appendChild(row).appendChild(link);
-    if (focused && link.getAttribute("href") === focused) link.focus({ preventScroll: true });
+    if (focused && link.getAttribute("href") === focused) refocus = link;
   });
-  body.className = allRows ? "all" : "";
-  body.scrollTop = scroll;
   show("list", rows.length > 0);
-  show("more", rows.length > MAX_ROWS);
-  $("more").textContent = allRows ? "− Show fewer" : "+ " + (rows.length - MAX_ROWS) + " more";
+  // Focused only once every row is back, so layout never sees a short list and moves the page.
+  if (refocus) refocus.focus({ preventScroll: true });
 
   var panel = $("heldPanel");
-  var top = panel.scrollTop;
   clear(panel);
   held.forEach(function (f) {
     var row = el("div", null, "heldRow");
@@ -373,9 +368,14 @@ function renderFlags(s) {
     row.appendChild(why);
     panel.appendChild(row);
   });
-  panel.scrollTop = top;
-  $("heldBtn").textContent = held.length + " held";
   show("heldBtn", held.length > 0);
+  showHeld(held.length);
+}
+
+function showHeld(n) {
+  $("heldBtn").textContent = (heldOpen ? "Hide " : "Show ") + n + " held flag" + (n === 1 ? "" : "s");
+  $("heldBtn").setAttribute("aria-expanded", String(heldOpen));
+  show("heldPanel", heldOpen && n > 0);
 }
 
 function fillList(id, rows) {
@@ -402,7 +402,7 @@ function renderLogs(s) {
 
 // One panel open at a time; a panel whose toggle is hidden stays closed until the toggle returns.
 function showPanels() {
-  ["held", "time", "tirion"].forEach(function (k) {
+  ["time", "tirion"].forEach(function (k) {
     var btn = $(k + "Btn");
     var on = openPanel === k && !btn.classList.contains("hidden");
     btn.setAttribute("aria-expanded", String(on));
@@ -412,9 +412,7 @@ function showPanels() {
   box.scrollTop = box.scrollHeight;
 }
 
-var last = null;
 function renderBody(s) {
-  last = s;
   renderTotals(s);
   renderSentence(s);
   renderCrew(s);
@@ -442,8 +440,8 @@ function onState(d) {
 
 $("reset").onclick = function () { setResetAt(new Date().toISOString()); poll(); };
 $("showAll").onclick = function () { setResetAt(null); poll(); };
-$("more").onclick = function () { allRows = !allRows; renderFlags(last); showPanels(); };
-["held", "time", "tirion"].forEach(function (k) {
+$("heldBtn").onclick = function () { heldOpen = !heldOpen; showHeld($("heldPanel").childElementCount); };
+["time", "tirion"].forEach(function (k) {
   $(k + "Btn").onclick = function () { openPanel = openPanel === k ? null : k; showPanels(); };
 });
 
