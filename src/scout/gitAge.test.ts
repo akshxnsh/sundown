@@ -38,6 +38,62 @@ test("gitFirstSeen finds earliest commit date per name", () => {
   }
 });
 
+function makeMovedRepo(): string {
+  const dir = mkdtempSync(join(tmpdir(), "gitage-mv-"));
+  git(dir, ["init", "-q"]);
+  git(dir, ["config", "user.email", "t@example.com"]);
+  git(dir, ["config", "user.name", "t"]);
+  git(dir, ["config", "commit.gpgsign", "false"]);
+  const body = "type F struct {\n\tAlpha bool\n\tpadding1 int\n\tpadding2 int\n}\n";
+  writeFileSync(join(dir, "flags.go"), body);
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-q", "-m", "one"], "2020-01-01T00:00:00Z");
+  mkdirSync(join(dir, "newdir"));
+  git(dir, ["mv", "flags.go", "newdir/flags.go"]);
+  git(dir, ["commit", "-q", "-m", "move"], "2022-01-01T00:00:00Z");
+  writeFileSync(join(dir, "newdir", "flags.go"), body.replace("}\n", "\tBeta bool\n}\n"));
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-q", "-m", "three"], "2023-01-01T00:00:00Z");
+  return dir;
+}
+
+test("gitFirstSeen follows renames for a single path", () => {
+  const dir = makeMovedRepo();
+  try {
+    const got = gitFirstSeen(dir, ["Alpha", "Beta"], ["newdir/flags.go"]);
+    assert.equal(got.get("Alpha")?.toISOString(), "2020-01-01T00:00:00.000Z");
+    assert.equal(got.get("Beta")?.toISOString(), "2023-01-01T00:00:00.000Z");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("gitFirstSeen refines root-commit names across moves with a glob pathspec", () => {
+  const dir = makeMovedRepo();
+  try {
+    const got = gitFirstSeen(dir, ["Alpha", "Beta"], ["newdir/*.go"]);
+    assert.equal(got.get("Alpha")?.toISOString(), "2020-01-01T00:00:00.000Z");
+    assert.equal(got.get("Beta")?.toISOString(), "2023-01-01T00:00:00.000Z");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("gitFirstSeen keeps path-based date when refinement fails", () => {
+  const dir = makeMovedRepo();
+  try {
+    const got = gitFirstSeen(dir, ["Alpha"], ["newdir/*.go"], {
+      runGit: (args, cwd, t) => {
+        if (args.some((a) => a.startsWith("-S"))) throw new Error("boom");
+        return execFileSync("git", args, { cwd, encoding: "utf8", timeout: t, windowsHide: true });
+      },
+    });
+    assert.equal(got.get("Alpha")?.toISOString(), "2022-01-01T00:00:00.000Z");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("gitFirstSeen returns empty map for a non-repo dir", () => {
   const dir = mkdtempSync(join(tmpdir(), "gitage-none-"));
   mkdirSync(join(dir, "sub"));

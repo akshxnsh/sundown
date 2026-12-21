@@ -33,21 +33,53 @@ export function gitFirstSeen(
     const run = opts.runGit ?? defaultRunGit;
     const timeoutMs = opts.timeoutMs ?? 60_000;
     if (run(["rev-parse", "--is-shallow-repository"], repoDir, timeoutMs).trim() === "true") return found;
+    const follow = pathspecs.length === 1 && !/[*?[]/.test(pathspecs[0]!) ? ["--follow"] : [];
     const out = run(
-      ["log", "--reverse", "--no-merges", "--format=%x01%aI", "-p", "-U0", "--", ...pathspecs],
+      ["log", ...(follow.length ? [] : ["--reverse"]), "--no-merges", "--format=%x01%aI", "-p", "-U0", ...follow, "--", ...pathspecs],
       repoDir,
       timeoutMs,
     );
     let date: Date | null = null;
-    for (const line of out.split("\n")) {
+    let commitIdx = -1;
+    const rootNames: string[] = [];
+    // `--follow` misbehaves with `--reverse`, so reverse the commit order ourselves.
+    let lines = out.split("\n");
+    if (follow.length) {
+      const chunks = out.split("\x01").slice(1).reverse();
+      lines = chunks.flatMap((c) => ("\x01" + c).split("\n"));
+    }
+    for (const line of lines) {
       if (line.startsWith("\x01")) {
         const d = new Date(line.slice(1).trim());
         date = Number.isNaN(d.getTime()) ? null : d;
+        commitIdx++;
         continue;
       }
       if (!date || !line.startsWith("+") || line.startsWith("+++")) continue;
       for (const id of line.match(/[A-Za-z0-9_]+/g) ?? []) {
-        if (wanted.has(id) && !found.has(id)) found.set(id, date);
+        if (wanted.has(id) && !found.has(id)) {
+          found.set(id, date);
+          if (commitIdx === 0) rootNames.push(id);
+        }
+      }
+    }
+    const deadline = Date.now() + timeoutMs;
+    for (const name of rootNames.slice(0, 50)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      try {
+        const res = run(["log", "--reverse", "--no-merges", "--format=%aI", `-S${name}`, "--", "."], repoDir, remaining);
+        for (const l of res.split("\n")) {
+          const t = l.trim();
+          if (!t) continue;
+          const d = new Date(t);
+          if (Number.isNaN(d.getTime())) continue;
+          const cur = found.get(name);
+          if (cur && d.getTime() < cur.getTime()) found.set(name, d);
+          break;
+        }
+      } catch {
+        // keep path-based date
       }
     }
     return found;
