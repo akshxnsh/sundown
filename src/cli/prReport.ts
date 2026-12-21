@@ -6,6 +6,7 @@ import type { TargetAdapter } from "../targets/adapter.ts";
 import type { createGithub } from "../tools/github.ts";
 import type { CourtVerdict, QueueEntry, SurgeryResult } from "../types.ts";
 import { safeRef } from "../validate.ts";
+import type { NewLogEvent } from "../log.ts";
 
 export interface NumstatRow { path: string; added: number; removed: number }
 
@@ -58,6 +59,24 @@ export function sendBackLines(events: { event: string; flag?: string; data?: unk
       const why = typeof r === "string" && r.trim() ? `: ${oneLine(r)}` : "";
       return `- Attempt ${d.attempt ?? i + 1}, failed ${checks}${keys}${why}`;
     });
+}
+
+export async function reportOnce(
+  d: PrReportDeps,
+  c: { entry: QueueEntry; surgery: SurgeryResult; verdict: CourtVerdict },
+  log: { write(event: NewLogEvent): unknown },
+): Promise<{ flag: string; outcome: CourtVerdict["outcome"]; prUrl: string | null }> {
+  const flag = c.entry.flag;
+  const out = { flag, outcome: c.verdict.outcome, prUrl: c.verdict.prUrl ?? null };
+  // The "report" log event is the durable marker: it covers a kill between the report and the step checkpoint.
+  const reported = d.events().some((e) => {
+    const data = e.data as { outcome?: unknown; prUrl?: unknown } | undefined;
+    return e.event === "report" && e.flag === flag && out.prUrl !== null && data?.prUrl === out.prUrl && data.outcome === out.outcome;
+  });
+  if (reported) return out;
+  await reportToPullRequest(d, c);
+  log.write({ agent: "nightEditor", event: "report", flag, data: { outcome: out.outcome, prUrl: out.prUrl } });
+  return out;
 }
 
 export async function reportToPullRequest(

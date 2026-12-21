@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { Budget, NeedsInputError, StepTimeout, flagSteps, isRetryableHold, runFlags, withTimeLimit, limitFor, recheckScout } from "./steps.ts";
 import { fallbackReason } from "../agents/reason.ts";
+import { reportOnce } from "../cli/prReport.ts";
+import { goAdapter } from "../targets/go.ts";
 import type { Check } from "../agents/court.ts";
 import type { OmegaSwitches } from "./omegaConfig.ts";
 import type { Json } from "./omega.ts";
@@ -387,7 +389,7 @@ test("graph: three reds hold the flag, report runs once and the verdict is kept"
   assert.equal(out[0]!.status, "held");
   assert.equal(out[0]!.hold?.verdict?.outcome, "held");
   assert.equal(stepOrder(s.events).filter((n) => n === "report").length, 1);
-  assert.equal(h.calls.report, undefined); // held flags skip the report body
+  assert.equal(h.calls.report, 1); // a Court hold with a PR is still reported
   assert.equal(h.calls.retrySurgeon, 2);
 });
 
@@ -425,6 +427,115 @@ for (const kill of ["retrySurgeon", "openPr", "testMedic", "leftovers", "report"
     assert.equal(s.events.filter((e) => e.event === "resume").length, 1);
   });
 }
+
+// ---- The pull request report of a held or ready flag: real Omega run, real reportOnce, fake github ----
+
+const PULL_URL = "https://github.com/me/fork/pull/7"; // reportToPullRequest reads the number from /pull/N
+
+/** The harness with its report dep wired as run.ts wires it; `die` throws once, before or after the real report. */
+function prHarness(s: ReturnType<typeof setup>, sc: GraphScenario = {}, die?: "before" | "after") {
+  const h = graphHarness(sc);
+  const make = h.d.court!.make;
+  h.d.court = { make: (ctx) => ({ ...make(ctx), openPr: async () => ({ ...gPr, url: PULL_URL }) }) };
+  const gh: { fn: string; arg: any }[] = [];
+  const call = (fn: string) => async (arg: any) => void gh.push({ fn, arg });
+  const github = { updatePullRequestBody: call("body"), commentOnPullRequest: call("comment"), addLabels: call("labels"), markReady: call("ready"), closePullRequest: call("close") };
+  let dead = false;
+  const kill = (at: "before" | "after") => {
+    if (die === at && !dead) { dead = true; throw new Error("killed"); }
+  };
+  h.d.report = async (c) => {
+    kill("before");
+    const out = await reportOnce(
+      { github, repo: "me/fork", repoDir: s.target.repoDir, baseBranch: "main", adapter: goAdapter, numstat: () => [], events: () => s.events },
+      { entry: c.entry, surgery: c.surgery, verdict: c.verdict },
+      c.log,
+    );
+    kill("after");
+    return out;
+  };
+  const seen = (fn: string) => gh.filter((x) => x.fn === fn).map((x) => x.arg);
+  return { ...h, gh, seen };
+}
+
+function assertHeldReportOnce(h: ReturnType<typeof prHarness>, events: NewLogEvent[]) {
+  const comments = h.seen("comment").map((a) => a.body as string);
+  assert.equal(comments.filter((b) => b.startsWith("## Court verdict")).length, 1);
+  assert.equal(comments.filter((b) => b.startsWith("Held: ")).length, 1);
+  assert.deepEqual(h.seen("labels").flatMap((a) => a.labels), ["sundown", "needs-human-review", "sundown-held"]);
+  assert.equal(h.seen("close").length, 1);
+  assert.match(h.seen("close")[0].comment, /Court held it: /);
+  assert.equal(h.seen("ready").length, 0);
+  const reports = events.filter((e) => e.event === "report");
+  assert.deepEqual(reports.map((e) => e.data), [{ outcome: "held", prUrl: PULL_URL }]);
+}
+
+for (const courtGraph of [true, false]) {
+  const path = courtGraph ? "graph" : "flagSteps";
+  const run = (s: ReturnType<typeof setup>, d: StepDeps) =>
+    runFlags({ target: s.target, entries: [entry("f")], log: s.log, deps: d, runsDir: s.runsDir, omega: { ...GRAPH_ON, courtGraph } });
+  const harness = (s: ReturnType<typeof setup>, die?: "before" | "after") => {
+    const h = prHarness(s, { reds: 3 }, die);
+    // The legacy path takes Court's whole verdict from one dep.
+    h.d.runCourtLoop = async () => heldVerdict([redSonar(["AZ1"])], { prUrl: PULL_URL });
+    return h;
+  };
+
+  test(`${path}: a Court-held flag with a PR is reported exactly once, also after a resume`, async () => {
+    const s = setup();
+    const h = harness(s);
+    const first = await run(s, h.d);
+    assert.equal(first[0]!.status, "held");
+    assertHeldReportOnce(h, s.events);
+    const calls = h.gh.length;
+    const again = await run(s, h.d);
+    assert.equal(again[0]!.status, "held");
+    assert.equal(h.gh.length, calls);
+  });
+
+  for (const die of ["before", "after"] as const) {
+    test(`${path}: killed ${die} the held report, resume reports it exactly once`, async () => {
+      const s = setup();
+      const h = harness(s, die);
+      const first = await run(s, h.d);
+      assert.equal(first[0]!.status, "held");
+      assert.equal(h.seen("close").length, die === "before" ? 0 : 1);
+      const second = await run(s, h.d);
+      assert.equal(second[0]!.status, "held");
+      assert.equal(second[0]!.hold?.verdict?.outcome, "held");
+      assertHeldReportOnce(h, s.events);
+    });
+  }
+}
+
+test("graph: holds without a Court verdict make no github calls", async () => {
+  const cases: [string, (h: ReturnType<typeof prHarness>) => void][] = [
+    ["scout", () => undefined],
+    ["surgeon", (h) => { h.d.runSurgeon = async () => { throw new NeedsInputError("asked"); }; }],
+    ["courtVerdict timeout", (h) => {
+      const make = h.d.court!.make;
+      h.d.court = { make: (ctx) => ({ ...make(ctx), sonar: () => new Promise<Check>(() => undefined) }) };
+    }],
+  ];
+  for (const [name, arrange] of cases) {
+    const s = setup();
+    const h = prHarness(s, name === "scout" ? { scoutHold: "flag already removed on the base branch" } : {});
+    arrange(h);
+    const out = await runFlags({ target: s.target, entries: [entry("f")], log: s.log, deps: h.d, runsDir: s.runsDir, omega: GRAPH_ON, limitsSec: { courtVerdict: 0.05 } });
+    assert.equal(out[0]!.status, "held", name);
+    assert.deepEqual(h.gh, [], name);
+  }
+});
+
+test("graph: a ready flag is still marked ready, once", async () => {
+  const s = setup();
+  const h = prHarness(s);
+  assert.equal((await runGraph(s, h.d))[0]!.status, "done");
+  await runGraph(s, h.d);
+  assert.equal(h.seen("ready").length, 1);
+  assert.equal(h.seen("comment").length, 1);
+  assert.equal(h.seen("close").length, 0);
+});
 
 test("recheckScout holds a flag removed on the base branch or with an open PR", async () => {
   const dir = mkdtempSync(join(tmpdir(), "recheck-"));
