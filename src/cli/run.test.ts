@@ -402,6 +402,8 @@ describe("omega switches", () => {
     await resumeRun(h.mk(OFF), { runId: "omega-run-3" });
     assert.deepEqual(h.seen, [ON]);
   });
+});
+
 // ---- minimum run length (minHours) ----
 
 function fillEnv(h: ReturnType<typeof nightHarness>, repo: string, waits: number[]): RunEnv {
