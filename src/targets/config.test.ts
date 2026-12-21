@@ -218,5 +218,16 @@ test("loadNightConfig rejects bad input and names the field", () => {
 
 test("loads the shipped sundown.night.yml", () => {
   const t = loadTargets("sundown.targets.yml");
-  assert.deepEqual(loadNightConfig("sundown.night.yml", t, process.cwd()), { repos: ["grafana-go", "mattermost"], endTime: "07:00", flagEstimateMin: 40 });
+  assert.deepEqual(loadNightConfig("sundown.night.yml", t, process.cwd()), { repos: ["grafana-go", "mattermost"], endTime: "07:00", flagEstimateMin: 40, minHours: 6.25 });
+});
+
+test("loadNightConfig parses minHours and rejects out-of-range or non-numeric values", () => {
+  const ok = nightFile('repos:\n  - t\nendTime: "07:00"\nminHours: 6.25\n');
+  assert.equal(loadNightConfig(ok.path, known, ok.dir).minHours, 6.25);
+  const none = nightFile('repos:\n  - t\nendTime: "07:00"\n');
+  assert.equal("minHours" in loadNightConfig(none.path, known, none.dir), false);
+  for (const n of ["0.1", "13", "abc"]) {
+    const f = nightFile(`repos:\n  - t\nendTime: "07:00"\nminHours: ${n}\n`);
+    assert.throws(() => loadNightConfig(f.path, known, f.dir), /minHours/);
+  }
 });

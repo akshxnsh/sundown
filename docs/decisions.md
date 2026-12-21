@@ -154,5 +154,28 @@ The night fills its hours with real work: an ordered repo list plus an end time 
 ## 2026-12-21 Hand edit: Scout holds flags with unknown age
 Hand edit made with Claude Code (not Tirion), approved by Akshansh. `decideFlag` in `src/scout/decide.ts` only held a flag when `ageDays` was set and below the minimum, so a flag with no age (for example Mattermost flags, which have no age source) skipped the check and could be removed. Added a rule before the "too new" check: `ageDays === undefined` now holds with "age unknown: no age source for this flag, so it can't be proven old enough". Added a unit test in `src/scout/decide.test.ts` (no `ageDays`, usable baseline, no issue text gives hold, source rule). Nothing else in `decideFlag`, `discover.ts`, the adapters or `sundown.night.yml` changed. `npm test`: 435 pass, 0 fail.
 
+<<<<<<< HEAD
 ## 2026-12-21: Phase 6, live view (`node src/cli/watch.ts`)
 A read-only local page at http://127.0.0.1:4400 that shows the run live: a pure reducer over the run log (`src/watch/state.ts`), a small HTTP server on 127.0.0.1 only (`src/cli/watch.ts`), and one page (`src/watch/page.html`, rows built with textContent, links only for GitHub PR URLs). It is a separate process that writes nothing; it also reads Omega's run store, the flag checkpoint and `live-tirion.json` when they exist (they come with later phases) and copes when they don't. All source written by Tirion (prompts and replies in docs/tirion-log, P6a/P6b); gate: npm test 516/516 with and without SUNDOWN_OMEGA_OFF=1, plug test PASS with the page open (kill and resume show as a restart), night tests 11/11. No new dependencies.
+=======
+## 2026-12-21 Phase 5.1: held PR wording
+A held or still-open PR no longer claims "Tests passing with the flag on, before and after". buildPrBody takes an outcome (ready, held, pending) and picks the heading. Built by Tirion (docs/tirion-log, prompt prompts/omega-p5/p5-1-held-pr-wording.txt); planned and checked with Claude Code. The plan expected one old heading assertion to update; none existed, so no existing test was edited.
+<<<<<<< HEAD
+>>>>>>> 250a7a9 (Held PR wording depends on Court's outcome (Tirion, Claude Code))
+=======
+
+## 2026-12-21 Phase 5.4: preflight checks
+Preflight now checks gh sign-in, that each container target's database container is running, at least 20 GiB free on each local directory's drive, and that runs/ is writable. Built by Tirion (docs/tirion-log, prompt prompts/omega-p5/p5-4-preflight.txt); planned and checked with Claude Code.
+<<<<<<< HEAD
+>>>>>>> 1c841a8 (Preflight: gh sign-in, database container, free disk, runs folder (Tirion, Claude Code))
+=======
+
+## 2026-12-21 Phase 5.2: heartbeat
+A heartbeat event (phase, flag, elapsed seconds) is written every 10 minutes during a run, so a quiet stretch such as a limit wait still shows signs of life. Built by Tirion (docs/tirion-log, prompt prompts/omega-p5/p5-2-heartbeat.txt); planned and checked with Claude Code.
+<<<<<<< HEAD
+>>>>>>> ba60e64 (Heartbeat events during a run (Tirion, Claude Code))
+=======
+
+## 2026-12-21 Phase 5.3: minimum run length
+New night key minHours (0.5 to 12). If the repos run out before that, the night waits and logs night_fill_wait with the target time, with heartbeat phase waiting_for_min_length, then ends as before; a resume keeps the original clock from the run_start event. No rescanning to fill time. sundown.night.yml sets minHours: 6.25. One existing config test compared the real sundown.night.yml and had to gain minHours: 6.25 in its expected value; that is the only existing test touched in Phase 5 (apart from none for 5.1). Built by Tirion (docs/tirion-log, prompt prompts/omega-p5/p5-3-min-hours.txt); planned and checked with Claude Code.
+>>>>>>> ed83e3d (Minimum run length: minHours waits and logs night_fill_wait (Tirion, Claude Code))

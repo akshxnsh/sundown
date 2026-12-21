@@ -2,6 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runNightPreflight, runPreflight, formatText, repoFromRemote, type PreflightDeps, type ExecResult } from "./preflight.ts";
 
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const GIB = 1024 ** 3;
+const RUNS = join(mkdtempSync(join(tmpdir(), "pf-")), "runs");
 const TOKEN = "s3cr3t-token-value";
 const AUTH = "provider   status\nclaude_code  + ok  max plan\n";
 
@@ -22,6 +28,8 @@ function base(over: Partial<PreflightDeps> & { exec?: PreflightDeps["exec"] } = 
     env: { SONAR_TOKEN: TOKEN },
     target: () => ({ repo: "acme/widget", localDir: "/w", container: "img:1", baseBranch: "main" }),
     exists: () => true,
+    freeBytes: () => 100 * GIB,
+    runsDir: RUNS,
     ...over,
   };
 }
@@ -39,7 +47,7 @@ const code1: ExecResult = { code: 1, stdout: "", stderr: "" };
 
 test("all ok", async () => {
   const r = await runPreflight(base(), { target: "t" });
-  assert.deepEqual(r.map((c) => c.name).sort(), ["clone", "docker", "sonar", "tirion"]);
+  assert.deepEqual(r.map((c) => c.name).sort(), ["clone", "disk", "docker", "gh", "runs", "sonar", "tirion"]);
   assert.ok(r.every((c) => c.ok));
 });
 
@@ -81,6 +89,45 @@ test("tirion not signed in", async () => {
   const inner = base().exec;
   const c = await failing({ exec: wrap(inner, (f, a) => (f === "tirion" && a === "auth status" ? { code: 0, stdout: "claude_code  - not signed in\n", stderr: "" } : null)) }, "tirion");
   assert.equal(c.detail, "run: tirion auth login");
+});
+
+test("gh not signed in", async () => {
+  const inner = base().exec;
+  const c = await failing({ exec: wrap(inner, (f, a) => (f === "gh" && a === "auth status" ? code1 : null)) }, "gh");
+  assert.equal(c.detail, "run: gh auth login");
+});
+
+const withNet = (): Partial<PreflightDeps> => ({ target: () => ({ repo: "acme/widget", localDir: "/w", container: "img:1", baseBranch: "main", network: "container:proxy" }) });
+
+test("network container running passes, stopped fails", async () => {
+  const inner = base().exec;
+  const run = (out: string) => wrap(inner, (_f, a) => (a === "inspect -f {{.State.Running}} proxy" ? { code: 0, stdout: out, stderr: "" } : null));
+  const r = await runPreflight(base({ ...withNet(), exec: run("true\n") }), { target: "t" });
+  assert.ok(r.find((c) => c.name === "network")!.ok);
+  const c = await failing({ ...withNet(), exec: run("false\n") }, "network");
+  assert.equal(c.detail, "start it: docker start proxy");
+});
+
+test("disk: 20 GiB passes, less fails and shows the number", async () => {
+  const r = await runPreflight(base({ freeBytes: () => 20 * GIB }), { target: "t" });
+  assert.match(r.find((c) => c.name === "disk")!.detail, /20\.0 GiB/);
+  assert.ok(r.every((c) => c.ok));
+  const c = await failing({ freeBytes: () => 5 * GIB }, "disk");
+  assert.match(c.detail, /5\.0 GiB/);
+});
+
+test("runs writable passes, unwritable fails with error text", async () => {
+  const blocker = join(mkdtempSync(join(tmpdir(), "pf-")), "file");
+  writeFileSync(blocker, "x");
+  const c = await failing({ runsDir: join(blocker, "runs") }, "runs");
+  assert.ok(c.detail.length > 0);
+});
+
+test("night: per-repo network and disk checks", async () => {
+  const t = (n: string) => ({ ...NIGHT_TARGETS[n]!, network: n === "a" ? "container:proxy" : "host" });
+  const r = await runNightPreflight(nightDeps([], { target: t, exec: wrap(nightDeps([]).exec, (_f, a) => (a.startsWith("inspect -f") ? { code: 0, stdout: "true\n", stderr: "" } : null)), freeBytes: (p) => (p === "/b" ? GIB : 50 * GIB) }), { repos: ["a", "b"], timeoutMs: 500 });
+  assert.deepEqual(r.filter((c) => !c.ok).map((c) => c.name), ["disk[b]"]);
+  assert.ok(r.some((c) => c.name === "network[a]") && !r.some((c) => c.name === "network[b]"));
 });
 
 test("a hung check times out", async () => {
@@ -132,7 +179,7 @@ test("night: sonar and tirion once, docker and clone once per repo", async () =>
   const calls: string[] = [];
   const r = await runNightPreflight(nightDeps(calls), { repos: ["a", "b", "c"], timeoutMs: 500 });
   assert.ok(r.every((c) => c.ok));
-  assert.deepEqual(r.map((c) => c.name).sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)), ["clone[a]", "clone[b]", "clone[c]", "docker[a]", "docker[b]", "docker[c]", "sonar", "tirion"]);
+  assert.deepEqual(r.map((c) => c.name).sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)), ["clone[a]", "clone[b]", "clone[c]", "disk[a]", "disk[b]", "disk[c]", "docker[a]", "docker[b]", "docker[c]", "gh", "runs", "sonar", "tirion"]);
   assert.equal(calls.filter((c) => c.startsWith("fetch ")).length, 1);
   assert.equal(calls.filter((c) => c.startsWith("tirion --version")).length, 1);
   assert.equal(calls.filter((c) => c.startsWith("tirion auth status")).length, 1);

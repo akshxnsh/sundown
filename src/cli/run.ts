@@ -20,6 +20,7 @@ import { defaultGitRun } from "../tools/git.ts";
 import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, checkTestIntegrity, runChecks123 } from "../agents/court.ts";
 import { writeReason } from "../agents/reason.ts";
 import { defineSundownCrew, handoffLog } from "../crew/crew.ts";
+import { startHeartbeat } from "../crew/heartbeat.ts";
 import { appendLesson, loadLessons } from "../crew/lessons.ts";
 import { Pacer, realSleep } from "../crew/pacing.ts";
 import type { Sleep } from "../crew/pacing.ts";
@@ -99,6 +100,7 @@ export interface NightPlan {
   repos: string[];
   endAtMs: number;
   flagEstimateMin: number;
+  minHours?: number;
 }
 
 function writeJson(p: string, data: unknown): void {
@@ -187,6 +189,8 @@ function openLog(env: RunEnv, meta: Meta): RunLogger {
 /** Works through the queued flags (one durable run each) and writes the run_summary event. */
 async function work(env: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<RunCounts> {
   const log = openLog(env, meta);
+  const hb = startHeartbeat({ log });
+  try {
   const crew = defineSundownCrew();
   const stepLog = handoffLog(env.wrapLog ? env.wrapLog(log) : log, crew);
   const deps = countingDeps(env.makeDeps(log, { crewDir: crewDir(env, meta.runId), runId: meta.runId, memoryDir: memoryDir(env) }), log);
@@ -201,12 +205,16 @@ async function work(env: RunEnv, meta: Meta, entries: QueueEntry[]): Promise<Run
     limit: env.limit,
     limitsSec: env.limitsSec,
     retryHeld: true,
+    onPhase: (phase, flag) => hb.setPhase(phase, flag),
     ...(env.maxTotalWaitSec !== undefined ? { maxTotalWaitSec: env.maxTotalWaitSec } : {}),
   });
   const counts = summarize(log, meta.runId, entries, outcomes);
   const { queued, ready, held, send_backs, limit_pauses, tirion_calls } = counts;
   log.write({ agent: "system", event: "run_summary", data: { queued, ready, held, send_backs, limit_pauses, tirion_calls } });
   return counts;
+  } finally {
+    hb.stop();
+  }
 }
 
 export async function startRun(env: RunEnv, o: StartOpts): Promise<RunCounts> {
@@ -265,6 +273,7 @@ export interface NightStartOpts {
   /** Local "HH:MM"; the night ends at its next occurrence. */
   endTime: string;
   flagEstimateMin: number;
+  minHours?: number;
   budgetUsd?: number;
   runId?: string;
   now?: () => Date;
@@ -296,10 +305,10 @@ export async function startNight(envFor: NightEnvFactory, o: NightStartOpts): Pr
     targetName: o.repos[0]!,
     logPath: join(start.toISOString().slice(0, 10), `${runId}.jsonl`),
     ...(o.budgetUsd !== undefined ? { budgetUsd: o.budgetUsd } : {}),
-    night: { repos: [...o.repos], endAtMs: start.getTime() + msUntilLocalTime(o.endTime, start), flagEstimateMin: o.flagEstimateMin },
+    night: { repos: [...o.repos], endAtMs: start.getTime() + msUntilLocalTime(o.endTime, start), flagEstimateMin: o.flagEstimateMin, ...(o.minHours !== undefined ? { minHours: o.minHours } : {}) },
   };
   writeJson(metaPath, meta);
-  openLog(env, meta).write({ agent: "system", event: "run_start", data: { target: meta.targetName, night: meta.night } });
+  openLog(env, meta).write({ agent: "system", event: "run_start", ts: start.toISOString(), data: { target: meta.targetName, night: meta.night } });
   return nightWork(envFor, meta, now, o.signal);
 }
 
@@ -318,6 +327,8 @@ async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date, s
   const night = meta.night!;
   const firstEnv = envFor(night.repos[0]!);
   const log = openLog(firstEnv, meta);
+  const hb = startHeartbeat({ log });
+  try {
   const dir = crewDir(firstEnv, meta.runId);
   const statePath = join(dir, "night-state.json");
   const state: NightState = existsSync(statePath) ? (JSON.parse(readFileSync(statePath, "utf8")) as NightState) : { done: {} };
@@ -395,6 +406,7 @@ async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date, s
       limit: env.limit,
       limitsSec: env.limitsSec,
       retryHeld: true,
+      onPhase: (phase, flag) => hb.setPhase(phase, flag),
       canStart: () => {
         if (signal?.aborted) {
           refused = true;
@@ -424,11 +436,34 @@ async function nightWork(envFor: NightEnvFactory, meta: Meta, now: () => Date, s
     throw e;
   }
 
+  if (reason === "repos_exhausted" && night.minHours !== undefined) {
+    const startEv = log.read().find((e) => e.event === "run_start");
+    const startMs = startEv ? Date.parse(startEv.ts) : NaN;
+    if (Number.isFinite(startMs)) {
+      const target = Math.min(startMs + night.minHours * 3_600_000, night.endAtMs);
+      if (now().getTime() < target && !signal?.aborted) {
+        log.write({ agent: "system", event: "night_fill_wait", data: { untilIso: new Date(target).toISOString() } });
+        hb.setPhase("waiting_for_min_length");
+        const sleep: Sleep = firstEnv.sleep ?? ((ms) => new Promise<void>((resolve) => {
+          const done = (): void => { clearTimeout(t); signal?.removeEventListener("abort", done); resolve(); };
+          const t = setTimeout(done, ms);
+          signal?.addEventListener("abort", done, { once: true });
+        }));
+        while (!signal?.aborted && now().getTime() < target) {
+          await sleep(Math.min(300_000, target - now().getTime()));
+        }
+      }
+    }
+  }
+
   writeEnd(reason);
   const counts = summarize(log, meta.runId, allEntries, allOutcomes);
   const { queued, ready, held, send_backs, limit_pauses, tirion_calls } = counts;
   log.write({ agent: "system", event: "run_summary", data: { queued, ready, held, send_backs, limit_pauses, tirion_calls } });
   return counts;
+  } finally {
+    hb.stop();
+  }
 }
 
 // ---- Real dependencies (used by the CLI only; tests inject fakes) ----
@@ -604,7 +639,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
             body: buildPrBody({
               flag, evidence: ctx.entry.evidence, filesChanged: ctx.surgery.filesChanged, linesRemoved: ctx.surgery.linesRemoved,
               linesAdded: ctx.surgery.linesAdded, testsKept: ctx.entry.baselineTests, testsChanged: [], gate: "pending",
-              retries: 0, tirionSessionId: ctx.surgery.tirionSessionId,
+              retries: 0, tirionSessionId: ctx.surgery.tirionSessionId, outcome: "pending",
               review: { adapter, changedPaths: ctx.surgery.filesChanged, generatedPaths: o.generatedPaths },
               ...(o.pr?.bodyFooter ? { bodyFooter: o.pr.bodyFooter } : {}),
               ...(o.runId !== undefined ? { runId: o.runId } : {}),
@@ -762,6 +797,7 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
       repos: plan.repos,
       endTime: values.until ?? plan.endTime,
       flagEstimateMin: plan.flagEstimateMin,
+      ...(plan.minHours !== undefined ? { minHours: plan.minHours } : {}),
       ...(values.budget !== undefined ? { budgetUsd: Number(values.budget) } : {}),
       ...(values["run-id"] !== undefined ? { runId: values["run-id"] } : {}),
       signal: nightSignal(),
