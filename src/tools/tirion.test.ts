@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseResetAt, runTirion } from "./tirion.ts";
 import { createRunLog } from "../log.ts";
+import { configureOmegaWorkers } from "../crew/omegaWorkers.ts";
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fake-tirion.mjs");
 
@@ -112,4 +113,44 @@ test("prompt, retry and reply events are written to the run log", async () => {
   assert.equal((events[2].data as any).finalText, "all done");
   assert.equal((events[2].data as any).outcomeStatus, "completed");
   assert.equal(events[0].agent, "surgeon");
+});
+
+describe("worker path (omega supervised)", () => {
+  before(() => {
+    process.env.OMEGA_STORE_ENCRYPTION = "off";
+    configureOmegaWorkers({ enabled: true, omegaDir: mkdtempSync(join(tmpdir(), "tirion-omega-")) });
+  });
+  after(() => configureOmegaWorkers({ enabled: false }));
+
+  test("success returns ok and the session id", async () => {
+    const { calls } = setup(false);
+    const res = await runTirion({ ...base, prompt: "do it" });
+    assert.equal(res.ok, true);
+    assert.equal(res.sessionId, "sess_fake123");
+    assert.equal(res.finalText, "all done");
+    assert.equal(calls().length, 1);
+  });
+
+  test("a usage limit is reported from stderr", async () => {
+    setup(false, { FAKE_LIMIT: "1" });
+    const res = await runTirion({ ...base, prompt: "do it" });
+    assert.equal(res.limited, true);
+    assert.match(res.limitLine ?? "", /hit your limit/);
+  });
+
+  test("failure then retry with --resume", async () => {
+    const { calls } = setup(true);
+    const res = await runTirion({ ...base, prompt: "do it" });
+    assert.equal(res.attempts, 2);
+    assert.equal(res.ok, true);
+    assert.ok(calls()[1].includes("--resume"));
+  });
+
+  test("run_outcome failed with exit 0 retries", async () => {
+    const { calls } = setup(false, { FAKE_OUTCOME_FAIL_FIRST: "1" });
+    const res = await runTirion({ ...base, prompt: "do it" });
+    assert.equal(res.attempts, 2);
+    assert.equal(res.ok, true);
+    assert.ok(calls()[1].includes("--resume"));
+  });
 });

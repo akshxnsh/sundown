@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import type { LogEvent } from "../types.ts";
 import { safeSessionId } from "../validate.ts";
 import { LimitError, isLimitError } from "../crew/pacing.ts";
+import { omegaWorkersEnabled, runSupervisedCommand } from "../crew/omegaWorkers.ts";
 
 const LIMIT_EXTRA_RE = /hit your limit|resets? (at )?\d|usage limit|5-hour limit|weekly limit/i;
 const STDERR_KEEP = 2048;
@@ -88,13 +89,53 @@ function safeCwd(dir: string): string {
   return resolve(dir);
 }
 
-/** Spawn one Tirion invocation and parse its jsonl stdout. */
-function runOnce(o: TirionOpts, prompt: string, resumeId: string | undefined, timeoutSec: number): Promise<Attempt> {
-  const dir = mkdtempSync(join(tmpdir(), "tirion-prompt-"));
-  const promptFile = join(dir, "prompt.txt");
-  writeFileSync(promptFile, prompt); // @file avoids Windows quoting problems
-  const bin = o.bin ?? process.env.TIRION_BIN ?? "tirion";
-  const cwd = safeCwd(o.cwd);
+/** Line-splits streamed jsonl stdout and folds the events into `out` (shared by the direct and worker paths). */
+function createJsonlParser(out: Attempt, o: TirionOpts): { push(chunk: string): void; end(): void } {
+  let buf = "";
+  let firstLine = true;
+  let run = ""; // current contiguous run of text_delta chunks
+  let inText = false;
+  const handle = (line: string) => {
+    if (!line.trim()) return;
+    let ev: any;
+    try { ev = JSON.parse(line); } catch { return; }
+    if (firstLine) {
+      firstLine = false;
+      if (ev?.type === "stream_header" && typeof ev.data?.session_id === "string") {
+        out.sessionId = ev.data.session_id;
+        o.onSessionId?.(out.sessionId!);
+        return;
+      }
+    }
+    if (ev?.type === "text_delta" && typeof ev.data === "string") {
+      run = inText ? run + ev.data : ev.data;
+      inText = true;
+      out.finalText = run.trim();
+      return;
+    }
+    inText = false;
+    if (ev?.type === "run_outcome") {
+      const s = ev.data?.outcome?.status;
+      if (typeof s === "string") out.outcomeStatus = s;
+    }
+  };
+  return {
+    push(chunk: string) {
+      buf += chunk;
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        handle(buf.slice(0, i));
+        buf = buf.slice(i + 1);
+      }
+    },
+    end() {
+      if (buf) handle(buf);
+      buf = "";
+    },
+  };
+}
+
+function buildArgs(o: TirionOpts, promptFile: string, resumeId: string | undefined, timeoutSec: number): string[] {
   const args = [
     ...(o.binArgs ?? []),
     "--prompt", `@${promptFile}`,
@@ -103,37 +144,55 @@ function runOnce(o: TirionOpts, prompt: string, resumeId: string | undefined, ti
     "--timeout", String(timeoutSec),
   ];
   if (resumeId) args.push("--resume", safeSessionId(resumeId));
+  return args;
+}
+
+function writePrompt(prompt: string): { dir: string; promptFile: string } {
+  const dir = mkdtempSync(join(tmpdir(), "tirion-prompt-"));
+  const promptFile = join(dir, "prompt.txt");
+  writeFileSync(promptFile, prompt); // @file avoids Windows quoting problems
+  return { dir, promptFile };
+}
+
+/** One Tirion invocation: supervised by Omega when the worker switch is on, else spawned directly. */
+function runOnce(o: TirionOpts, prompt: string, resumeId: string | undefined, timeoutSec: number): Promise<Attempt> {
+  return omegaWorkersEnabled() ? runOnceWorker(o, prompt, resumeId, timeoutSec) : runOnceDirect(o, prompt, resumeId, timeoutSec);
+}
+
+async function runOnceWorker(o: TirionOpts, prompt: string, resumeId: string | undefined, timeoutSec: number): Promise<Attempt> {
+  const { dir, promptFile } = writePrompt(prompt);
+  try {
+    const args = buildArgs(o, promptFile, resumeId, timeoutSec);
+    const out: Attempt = { exitCode: null, sessionId: resumeId, finalText: "", stderrTail: "" };
+    const parser = createJsonlParser(out, o);
+    const run = await runSupervisedCommand({
+      role: o.agent ?? "system",
+      command: o.bin ?? process.env.TIRION_BIN ?? "tirion",
+      args,
+      cwd: safeCwd(o.cwd),
+      task: prompt,
+      timeoutMs: timeoutSec * 1000 + 10_000,
+      onStdoutChunk: (chunk) => parser.push(chunk),
+    });
+    parser.end();
+    out.exitCode = run.exitCode;
+    out.stderrTail = run.stderr.slice(-STDERR_KEEP);
+    return out;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Spawn one Tirion invocation and parse its jsonl stdout. */
+function runOnceDirect(o: TirionOpts, prompt: string, resumeId: string | undefined, timeoutSec: number): Promise<Attempt> {
+  const { dir, promptFile } = writePrompt(prompt);
+  const bin = o.bin ?? process.env.TIRION_BIN ?? "tirion";
+  const cwd = safeCwd(o.cwd);
+  const args = buildArgs(o, promptFile, resumeId, timeoutSec);
 
   return new Promise((resolve) => {
     const out: Attempt = { exitCode: null, sessionId: resumeId, finalText: "", stderrTail: "" };
-    let buf = "";
-    let firstLine = true;
-    let run = ""; // current contiguous run of text_delta chunks
-    let inText = false;
-    const handle = (line: string) => {
-      if (!line.trim()) return;
-      let ev: any;
-      try { ev = JSON.parse(line); } catch { return; }
-      if (firstLine) {
-        firstLine = false;
-        if (ev?.type === "stream_header" && typeof ev.data?.session_id === "string") {
-          out.sessionId = ev.data.session_id;
-          o.onSessionId?.(out.sessionId!);
-          return;
-        }
-      }
-      if (ev?.type === "text_delta" && typeof ev.data === "string") {
-        run = inText ? run + ev.data : ev.data;
-        inText = true;
-        out.finalText = run.trim();
-        return;
-      }
-      inText = false;
-      if (ev?.type === "run_outcome") {
-        const s = ev.data?.outcome?.status;
-        if (typeof s === "string") out.outcomeStatus = s;
-      }
-    };
+    const parser = createJsonlParser(out, o);
 
     const child = spawn(bin, args, { cwd, shell: false, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const killer = setTimeout(() => child.kill("SIGKILL"), timeoutSec * 1000 + 10_000);
@@ -142,20 +201,13 @@ function runOnce(o: TirionOpts, prompt: string, resumeId: string | undefined, ti
       if (done) return;
       done = true;
       clearTimeout(killer);
-      if (buf) handle(buf);
+      parser.end();
       rmSync(dir, { recursive: true, force: true });
       out.exitCode = code;
       resolve(out);
     };
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      buf += chunk;
-      let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        handle(buf.slice(0, i));
-        buf = buf.slice(i + 1);
-      }
-    });
+    child.stdout.on("data", (chunk: string) => parser.push(chunk));
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
       out.stderrTail = (out.stderrTail + chunk).slice(-STDERR_KEEP);

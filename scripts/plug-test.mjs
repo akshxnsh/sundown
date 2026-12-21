@@ -2,7 +2,7 @@
 // fixture git repo, hard-kill the process tree while the Surgeon step is running, `resume`, and check that every step's
 // effect happened exactly once and the Tirion session survived. Usage: node scripts/plug-test.mjs
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,10 @@ const tmp = mkdtempSync(join(tmpdir(), "sundown-plug-"));
 const repo = join(tmp, "repo");
 const work = join(tmp, "work"); // cwd of the run: runs/ is created here
 mkdirSync(work);
+// loadOmegaSwitches() reads sundown.omega.json from the cwd: give the run the repo's switches.
+const omegaSrc = join(root, "sundown.omega.json");
+const omegaDst = join(work, "sundown.omega.json");
+if (existsSync(omegaSrc)) copyFileSync(omegaSrc, omegaDst);
 const effectsFile = join(tmp, "effects.jsonl");
 const callsFile = join(tmp, "tirion-calls.jsonl");
 
@@ -100,6 +104,17 @@ try {
     };
     for (const [k, v] of Object.entries(checks)) console.log(v ? "ok  " : "FAIL", k);
     pass = Object.values(checks).every(Boolean);
+    if (pass) {
+      let tirionWorker = false;
+      try { tirionWorker = JSON.parse(readFileSync(omegaDst, "utf8"))?.tirionWorker === true; } catch { /* no switches file */ }
+      const off = process.env.SUNDOWN_OMEGA_OFF === "1";
+      if (tirionWorker && !off) {
+        let stored = false;
+        try { stored = readdirSync(join(work, "runs", "crew", RUN_ID, "omega", "sessions")).some((f) => f.endsWith(".json")); } catch { /* dir missing */ }
+        console.log(stored ? "ok  " : "FAIL", "Omega worker sessions stored");
+        pass = stored;
+      }
+    }
     if (!pass && r.stdout) console.log(`resume output: ${r.stdout.trim().slice(0, 500)} ${(r.stderr ?? "").trim().slice(0, 500)}`);
   }
 } finally {
