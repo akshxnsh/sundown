@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sundown live view</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' aria-hidden='true'%3E%3Cpath d='M4 15a8 8 0 0 1 16 0z' fill='%23a3e635'/%3E%3Crect x='2' y='18' width='20' height='2' rx='1' fill='%23a3e635' opacity='.55'/%3E%3C/svg%3E">
 <style>
 :root { color-scheme:dark; --bg:#0b0c0e; --fg:#ededef; --mut:#80838c; --acc:#a3e635; --warn:#fbbf24; --hair:#17181b; --mono:"Cascadia Mono", Consolas, ui-monospace, monospace; }
 * { box-sizing:border-box; margin:0; padding:0; }
@@ -17,7 +18,8 @@ button:hover { text-decoration:underline; }
 a { color:var(--fg); }
 
 aside { position:sticky; top:0; align-self:start; height:100vh; overflow:auto; display:flex; flex-direction:column; align-items:flex-start; padding:48px 48px 40px 72px; border-right:1px solid var(--hair); }
-h1 { font-size:22px; font-weight:600; }
+h1 { display:inline-flex; align-items:center; gap:10px; font-size:22px; font-weight:600; }
+h1 svg { flex-shrink:0; }
 .status { display:flex; align-items:center; gap:8px; margin-top:10px; color:var(--mut); font-size:16px; }
 #dot { width:9px; height:9px; border-radius:50%; background:var(--mut); }
 #dot.live { background:var(--acc); animation:pulse 1.6s ease-in-out infinite; }
@@ -47,13 +49,15 @@ main { display:flex; flex-direction:column; min-width:0; padding:48px 80px 40px 
 #crew span { flex:1; max-width:190px; padding-top:12px; border-top:3px solid #232529; color:var(--mut); }
 #crew span.done { border-color:#4a4d54; color:#a0a3ab; }
 #crew span.on { border-color:var(--acc); color:var(--fg); font-weight:600; }
-#crew span.back { border-color:var(--warn); }
 #sendBack { margin-top:12px; }
 
 #bottom { margin-top:56px; }
 h2 { font-size:16px; font-weight:400; color:var(--mut); margin-bottom:6px; }
-.row { display:grid; grid-template-columns:minmax(0, 1fr) 280px 220px; gap:16px; padding:8px 0; font-size:19px; border-top:1px solid var(--hair); }
+/* Both lists share one template and gap, so the middle and PR columns start at the same x. The 40% cap leaves room for the name. */
+.row, .heldRow { display:grid; grid-template-columns:minmax(0, 1fr) minmax(280px, min(520px, 40%)) 220px; column-gap:16px; align-items:start; }
+.row { padding:8px 0; font-size:19px; border-top:1px solid var(--hair); }
 .name { font-family:var(--mono); font-size:18px; }
+.row.ready .name { color:var(--fg); }
 .row .s { color:var(--mut); white-space:nowrap; }
 .row .s.ready { color:var(--acc); }
 .row .s.running { color:var(--fg); }
@@ -63,9 +67,11 @@ h2 { font-size:16px; font-weight:400; color:var(--mut); margin-bottom:6px; }
 .panel { max-height:40vh; overflow:auto; margin-top:16px; border-top:1px solid var(--hair); padding-top:8px; }
 #heldBtn { margin-top:16px; }
 #heldPanel { margin-top:8px; }
-/* Mono on the row so that ch measures the flag name's font; every row then gets the same first column. */
-.heldRow { display:grid; grid-template-columns:min(46ch, 45%) minmax(0, 1fr) min(280px, 30%); column-gap:24px; align-items:baseline; padding:4px 0; font:18px/1.5 var(--mono); }
-.heldRow .mut, .heldRow a { font-family:"Segoe UI", system-ui, sans-serif; }
+.heldRow { padding:4px 0; }
+.heldRow .name { color:#b4b6bd; }
+.why { min-width:0; max-height:9em; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.45; }
+.why span { display:block; }
+.why .rest { font-size:16px; color:#6c6f77; }
 .heldRow a { justify-self:start; text-decoration:none; border-bottom:1px solid #3d4046; white-space:nowrap; }
 ul { list-style:none; }
 ul:empty { display:none; }
@@ -77,7 +83,7 @@ pre { font:16px/1.5 var(--mono); white-space:pre-wrap; word-break:break-word; }
 .toggles button::before { content:"+  "; white-space:pre; }
 .toggles button[aria-expanded="true"]::before { content:"−  "; }
 
-main.stale #where, main.stale #story, main.stale #crew, main.stale #sendBack, main.stale #list { opacity:.6; filter:grayscale(1); }
+main.stale #where, main.stale #story, main.stale #crew, main.stale #sendBack { opacity:.6; filter:grayscale(1); }
 
 @media (max-width:1099px) {
   body { display:block; }
@@ -87,13 +93,13 @@ main.stale #where, main.stale #story, main.stale #crew, main.stale #sendBack, ma
   main { padding:24px 20px 40px; }
   #crew { flex-wrap:wrap; }
   #crew span { flex:1 1 110px; }
-  .row { grid-template-columns:minmax(0, 1fr) auto auto; }
+  .row, .heldRow { grid-template-columns:minmax(0, 1fr) minmax(0, 1.2fr) auto; }
 }
 </style>
 </head>
 <body>
 <aside>
-  <h1>Sundown</h1>
+  <h1><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15a8 8 0 0 1 16 0z" fill="#a3e635"/><rect x="2" y="18" width="20" height="2" rx="1" fill="#a3e635" opacity=".55"/></svg>Sundown</h1>
   <div class="status"><span id="dot"></span><span id="statusText">Idle</span></div>
   <div id="totals"></div>
   <button id="reset" class="hidden" type="button">Reset view</button>
@@ -289,16 +295,24 @@ function graphState(s) {
   return { done: i > 0 ? NODES.slice(0, i) : [], next: cur ? [cur] : [], pass: f && f.attempt > 1 ? f.attempt : null, max: null, sendBacks: sendBacks, live: live };
 }
 
-function renderCrew(s) {
+// Only the step of the agent working right now is "on"; none while the worker is down, the night has ended or the view is idle.
+function crewClasses(s, v) {
+  var g = s ? graphState(s) : null;
+  var working = !!(s && !s.ended && !(v && v.idle) && !(v && v.live && v.workerDown === true));
+  return NODES.map(function (name) {
+    var cls = working && g.next[0] === name ? "on" : g && g.done.indexOf(name) >= 0 ? "done" : "";
+    return { name: name, cls: cls };
+  });
+}
+
+function renderCrew(s, v) {
   var box = $("crew");
   clear(box);
   if (!s) { show("sendBack", false); return; }
   var g = graphState(s);
-  NODES.forEach(function (name) {
-    var cls = g.done.indexOf(name) >= 0 ? "done" : g.next.indexOf(name) === 0 ? "on" : "";
-    if (name === "surgeon" && g.live) cls += " back";
-    var node = el("span", LABELS[name], cls);
-    node.title = name;
+  crewClasses(s, v).forEach(function (c) {
+    var node = el("span", LABELS[c.name], c.cls);
+    node.title = c.name;
     box.appendChild(node);
   });
   var sent = !!(g.sendBacks || g.live);
@@ -308,10 +322,11 @@ function renderCrew(s) {
   $("sendBack").className = "small " + (g.live ? "warn" : "mut") + (sent ? "" : " hidden");
 }
 
-function prLink(url) {
+function prLink(url, held) {
   if (!url || !PR_RE.test(url)) return el("span");
   var p = url.split("/");
-  var a = el("a", p[4] + " #" + p[6]);
+  var a = el("a", held ? "Draft PR #" + p[p.length - 1] : p[4] + " #" + p[6]);
+  if (held) a.title = "Opened as a draft; Court held it, so it was not marked ready";
   a.href = url;
   a.rel = "noopener noreferrer";
   a.target = "_blank";
@@ -342,7 +357,7 @@ function renderFlags(s) {
   var refocus = null;
   clear(body);
   rows.forEach(function (f) {
-    var row = el("div", null, "row");
+    var row = el("div", null, "row " + f.status);
     row.appendChild(nameCell(f.flag));
     var st = el("span", STATUS[f.status] || f.status, "s cut " + f.status);
     if (f.reason) st.title = f.reason;
@@ -363,19 +378,27 @@ function renderFlags(s) {
   var panel = $("heldPanel");
   var heldFocused = panel.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
   var heldRefocus = null;
+  // Scrolled reasons keep their place when the rows are rebuilt on the next poll.
+  var scrolled = new Map(), boxes = [];
+  panel.querySelectorAll(".why").forEach(function (b) { scrolled.set(b.parentNode.firstChild.textContent, b.scrollTop); });
   clear(panel);
   held.forEach(function (f) {
     var row = el("div", null, "heldRow");
     row.appendChild(nameCell(f.flag));
-    var why = el("span", f.reason || "", "mut cut");
-    why.title = f.reason || "";
+    var lines = String(f.reason || "").split(/\r\n?|\n/);
+    var why = el("div", null, "why mut");
+    why.appendChild(el("span", lines[0]));
+    if (lines.length > 1) why.appendChild(el("span", lines.slice(1).join("\n"), "rest"));
     row.appendChild(why);
-    var link = prLink(f.prUrl);
+    boxes.push([why, scrolled.get(String(f.flag))]);
+    var link = prLink(f.prUrl, true);
     panel.appendChild(row).appendChild(link);
     if (heldFocused && link.getAttribute("href") === heldFocused) heldRefocus = link;
   });
   show("heldBtn", held.length > 0);
   showHeld(held.length);
+  // Set after the panel is shown: a hidden box cannot scroll.
+  boxes.forEach(function (b) { if (b[1]) b[0].scrollTop = b[1]; });
   if (heldRefocus) heldRefocus.focus({ preventScroll: true });
 }
 
@@ -402,6 +425,16 @@ function renderLogs(s) {
   var errors = (s ? s.errors : []).filter(function (e) {
     return e.event !== "queue_entry" && !(e.event === "court_verdict" && String(e.text).indexOf("Court held ") === 0);
   });
+  ((s && s.crashes) || []).forEach(function (c) {
+    var text = "Worker is down and restarting";
+    if (c.backAt !== null) {
+      text = "Worker crashed and restarted" + (c.downSec === null ? "" : " after " + c.downSec + " s") +
+        (c.stepsInterrupted ? ", " + c.stepsInterrupted + " step" + (c.stepsInterrupted === 1 ? "" : "s") + " interrupted" : "") +
+        (c.stepsRepeated ? ", " + c.stepsRepeated + " repeated" : "");
+    }
+    errors.push({ ts: c.downAt, event: "crash", text: text });
+  });
+  errors.sort(function (a, b) { return String(a.ts) < String(b.ts) ? -1 : String(a.ts) > String(b.ts) ? 1 : 0; });
   var errorCount = errors.length;
   show("errorsBtn", errorCount > 0);
   $("errorsBtn").textContent = "Errors and retries" + (errorCount ? " (" + errorCount + ")" : "");
@@ -428,7 +461,7 @@ function showPanels() {
 function renderBody(s) {
   renderTotals(s);
   renderSentence(s);
-  renderCrew(s);
+  renderCrew(s, s && s.view);
   renderFlags(s);
   renderLogs(s);
   showPanels();
