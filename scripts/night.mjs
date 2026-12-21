@@ -16,6 +16,7 @@ import { archiveNight } from "./archiveNight.mjs";
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const win = process.platform === "win32";
 const taskkill = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const HOUR_MS = 3_600_000;
 const SAFE_ID = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
@@ -47,7 +48,7 @@ function withTimeout(p, ms) {
 function slackWebhookEnv(env) {
   if (env.SLACK_WEBHOOK_URL) return {};
   if (!win) return {};
-  const r = spawnSync("powershell", ["-NoProfile", "-Command", "[Environment]::GetEnvironmentVariable('SLACK_WEBHOOK_URL','User')"], { encoding: "utf8", windowsHide: true });
+  const r = spawnSync(powershell, ["-NoProfile", "-Command", "[Environment]::GetEnvironmentVariable('SLACK_WEBHOOK_URL','User')"], { encoding: "utf8", windowsHide: true });
   const v = r.status === 0 ? (r.stdout ?? "").trim() : "";
   return v ? { SLACK_WEBHOOK_URL: v } : {};
 }
