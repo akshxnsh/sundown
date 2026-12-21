@@ -71,6 +71,21 @@ test("limit stops after N queued entries; held ones do not count", async () => {
   assert.equal(q.filter((e) => e.decision === "queued").length, 2);
 });
 
+test("the target's stageOk reaches decide", async () => {
+  let seen: unknown;
+  const t1 = targets.t1!;
+  const { opts } = setup({
+    targets: { t1: { ...t1, flagDiscovery: { ...t1.flagDiscovery, stageOk: ["Stable"] } } },
+    discover: () => [cands[0]!],
+    decide: async (o: { stageOk?: string[] }) => {
+      seen = o.stageOk;
+      return { decision: "remove", reason: "ok", source: "rule" };
+    },
+  });
+  await runScout(opts as any);
+  assert.deepEqual(seen, ["Stable"]);
+});
+
 test("issue link is added to evidence and issue text reaches decide", async () => {
   let seen: string | undefined;
   const { opts } = setup({

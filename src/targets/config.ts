@@ -13,7 +13,15 @@ export interface FlagDiscovery {
   onByDefault: string;
   /** Free text: where a flag's age comes from. */
   ageSource: string;
+  /** Flag card: regex source (flags "gm") with group `name` and optional group `stage`; replaces the onByDefault finder. */
+  entryPattern?: string;
+  /** Stages that allow removal; default DEFAULT_STAGE_OK. */
+  stageOk?: string[];
+  /** How tests force a flag on; {flag} is replaced. */
+  forceOnHint?: string;
 }
+
+export const DEFAULT_STAGE_OK: readonly string[] = ["GeneralAvailability"];
 
 /** How a target's pull requests are titled, branched and labelled. */
 export interface PrConfig {
@@ -256,7 +264,9 @@ export function renderPrTitle(pr: Pick<PrConfig, "titleTemplate" | "area">, flag
   const f = safeFlagName(flag);
   return pr.titleTemplate.replace(/\{(flag|area)\}/g, (_m, k: string) => (k === "flag" ? f : pr.area));
 }
-const DISCOVERY_KEYS = ["globs", "onByDefault", "ageSource"];
+const DISCOVERY_KEYS = ["globs", "onByDefault", "ageSource", "entryPattern", "stageOk", "forceOnHint"];
+const ENTRY_PATTERN_MAX = 500;
+const HINT_MAX = 500;
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 const NETWORK_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -303,6 +313,34 @@ function noUnknown(d: Dict, allowed: string[], where: string) {
   }
 }
 
+/** The optional flag card keys of flagDiscovery. */
+function parseCard(fd: Dict, where: string): Pick<FlagDiscovery, "entryPattern" | "stageOk" | "forceOnHint"> {
+  const out: Pick<FlagDiscovery, "entryPattern" | "stageOk" | "forceOnHint"> = {};
+  const stageOk = strList(fd.stageOk, `${where}.stageOk`);
+  if (stageOk.some((s) => !s.trim())) throw new Error(`${where}.stageOk items must not be empty`);
+  if (stageOk.length) out.stageOk = stageOk;
+  const pattern = str(fd.entryPattern, `${where}.entryPattern`, false);
+  if (pattern) {
+    if (pattern.length > ENTRY_PATTERN_MAX) throw new Error(`${where}.entryPattern is too long (max ${ENTRY_PATTERN_MAX} characters)`);
+    let groups: object;
+    try {
+      new RegExp(pattern, "gm");
+      // The empty alternative always matches, which exposes the pattern's group names.
+      groups = new RegExp(`${pattern}|`, "gm").exec("")?.groups ?? {};
+    } catch (e) {
+      throw new Error(`${where}.entryPattern does not compile: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (!Object.hasOwn(groups, "name")) throw new Error(`${where}.entryPattern must contain the named group (?<name>...)`);
+    if (Object.hasOwn(groups, "stage") && !stageOk.length) {
+      throw new Error(`${where}.stageOk is required when entryPattern has a (?<stage>...) group`);
+    }
+    out.entryPattern = pattern;
+  }
+  const hint = str(fd.forceOnHint, `${where}.forceOnHint`, false);
+  if (hint) out.forceOnHint = oneLine(hint, `${where}.forceOnHint`, HINT_MAX);
+  return out;
+}
+
 export function parseTargets(text: string, src = "targets"): Targets {
   const root = parseYamlSubset(text, src);
   const out: Targets = Object.create(null) as Targets;
@@ -327,6 +365,7 @@ export function parseTargets(text: string, src = "targets"): Targets {
         globs: strList(fd.globs, `${where} flagDiscovery.globs`, true),
         onByDefault: str(fd.onByDefault, `${where} flagDiscovery.onByDefault`),
         ageSource: str(fd.ageSource, `${where} flagDiscovery.ageSource`),
+        ...parseCard(fd, `${where} flagDiscovery`),
       },
       regenerate: strList(t.regenerate, `${where} regenerate`),
       generatedPaths: strList(t.generatedPaths, `${where} generatedPaths`),
@@ -485,8 +524,10 @@ export function adapterFor(target: TargetConfig): TargetAdapter {
   const containerOpts = (base.containerOpts || target.network || target.containerEnv)
     ? { ...base.containerOpts, ...(Object.keys(env).length ? { env } : {}), ...(target.network ? { network: target.network } : {}) }
     : undefined;
+  const hint = target.flagDiscovery.forceOnHint;
   return {
     ...base,
+    ...(hint ? { forceFlagOnTests: (flag: string) => hint.replaceAll("{flag}", () => flag) } : {}),
     ...(containerOpts ? { containerOpts } : {}),
     buildCommand: build && !wrapped ? () => [...build] : base.buildCommand.bind(base),
     ...(target.buildTimeoutSec !== undefined ? { buildTimeoutSec: target.buildTimeoutSec } : {}),

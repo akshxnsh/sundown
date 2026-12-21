@@ -1,0 +1,8 @@
+TypeScript run directly by Node 22, no new dependencies, no suppression comments (no NOSONAR). Read only src/scout/card.ts and src/scout/card.test.ts.
+
+Fix these 4 SonarQube issues in src/scout/card.ts, keeping behaviour exactly the same:
+- line 87, S2310: do not assign to the loop counter `start` inside the loop (use a while loop or similar).
+- line 237, S8786: that regular expression has super-linear backtracking; replace it with a simple one or plain string methods.
+- line 243, S8786 and S5850: same for that regex, and make its precedence unambiguous (prefer plain string methods).
+Also look for any other regex in this file with the same backtracking shape and simplify it. Add a test only if a behaviour is not already covered.
+Done check: `node --test src/scout/card.test.ts`, then `npm.cmd test`. Reply with the test summary and changed files only.

@@ -65,6 +65,37 @@ test("adapterFor applies config overrides", () => {
   assert.equal(plain.regenerateCommand(), null);
 });
 
+const card = (lines: string) => minimal().replace("    ageSource: y", `    ageSource: y\n${lines}`);
+
+test("flag card keys are optional and parsed; single-quoted backslashes are kept", () => {
+  const plain = parseTargets(minimal()).t!.flagDiscovery;
+  assert.deepEqual([plain.entryPattern, plain.stageOk, plain.forceOnHint], [undefined, undefined, undefined]);
+  const fd = parseTargets(card("    entryPattern: 'flag\\(\"(?<name>\\w+)\", (?<stage>\\w+)\\)'\n    stageOk:\n      - GA\n    forceOnHint: 'set {flag}'\n")).t!.flagDiscovery;
+  assert.equal(fd.entryPattern, 'flag\\("(?<name>\\w+)", (?<stage>\\w+)\\)');
+  assert.deepEqual(fd.stageOk, ["GA"]);
+  assert.equal(fd.forceOnHint, "set {flag}");
+});
+
+test("flag card keys are validated", () => {
+  const bad = (lines: string, re: RegExp) => assert.throws(() => parseTargets(card(lines)), re, lines);
+  bad("    entryPattern: '(?<name>'\n", /does not compile/);
+  bad("    entryPattern: '(\\w+)'\n", /named group/);
+  bad("    entryPattern: '\\(?<name>'\n", /named group/);
+  bad(`    entryPattern: '(?<name>a)${"a".repeat(500)}'\n`, /too long/);
+  bad("    entryPattern: '(?<name>a)(?<stage>b)'\n", /stageOk is required/);
+  bad("    stageOk: GA\n", /stageOk must be a list/);
+  bad("    stageOk:\n      - ''\n", /stageOk items/);
+  bad(`    forceOnHint: '${"a".repeat(501)}'\n`, /forceOnHint is too long/);
+  bad('    forceOnHint: "a\\nb"\n', /single line/);
+});
+
+test("adapterFor uses forceOnHint, replacing every {flag}", () => {
+  const a = adapterFor(parseTargets(card("    forceOnHint: 'set {flag}; unset {flag}'\n")).t!);
+  assert.equal(a.forceFlagOnTests("x$&"), "set x$&; unset x$&");
+  const plain = adapterFor(parseTargets(minimal()).t!);
+  assert.match(plain.forceFlagOnTests("my_flag"), /my_flag/);
+});
+
 test("maxReadSiteFiles is parsed, optional, and must be a positive whole number", () => {
   assert.equal(parseTargets(minimal("  maxReadSiteFiles: 20\n")).t!.maxReadSiteFiles, 20);
   assert.equal(parseTargets(minimal()).t!.maxReadSiteFiles, undefined);

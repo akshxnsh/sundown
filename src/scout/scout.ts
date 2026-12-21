@@ -155,7 +155,8 @@ async function decideEntry(ctx: ExamineContext, c: Candidate, evidence: string[]
   const readIssue = o.readIssue ?? (() => undefined);
   const base = await baselineOf(ctx, c);
   const issueText = await readIssue(c);
-  const d = await decide({ candidate: c, baseline: base, ...(issueText !== undefined ? { issueText } : {}), log: o.log });
+  const stageOk = o.targets[o.targetName]!.flagDiscovery.stageOk;
+  const d = await decide({ candidate: c, baseline: base, ...(issueText !== undefined ? { issueText } : {}), ...(stageOk ? { stageOk } : {}), log: o.log });
   const link = issueText !== undefined ? ISSUE_LINK_RE.exec(issueText)?.[0] : undefined;
   if (link) evidence.splice(1, 0, link);
   return {

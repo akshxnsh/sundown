@@ -1,10 +1,10 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseResetAt, runTirion } from "./tirion.ts";
+import { createJsonlParser, parseResetAt, runTirion } from "./tirion.ts";
 import { createRunLog } from "../log.ts";
 import { configureOmegaWorkers } from "../crew/omegaWorkers.ts";
 
@@ -55,12 +55,42 @@ test("failure then retry with --resume", async () => {
 });
 
 test("only the last contiguous text_delta run is the final text", async () => {
-  const { calls } = setup(false, { FAKE_SPLIT: "1" });
-  const res = await runTirion({ ...base, prompt: "do it" });
+  const { dir } = setup(false);
+  const script = join(dir, "split.mjs");
+  const events = [
+    { type: "stream_header", data: { session_id: "sess_split" } },
+    { type: "text_delta", data: "early chatter" },
+    { type: "tool_call_started" },
+    { type: "text_delta", data: "all done" },
+    { type: "run_outcome", data: { outcome: { status: "completed" } } },
+  ];
+  writeFileSync(script, `process.stdout.write(${JSON.stringify(events.map((e) => JSON.stringify(e) + "\n").join(""))});\n`);
+  const res = await runTirion({ ...base, binArgs: [script], prompt: "do it" });
   assert.equal(res.finalText, "all done");
   assert.equal(res.outcomeStatus, "completed");
   assert.equal(res.ok, true);
-  assert.equal(calls().length, 1);
+});
+
+function finalTextOf(events: { type: string; data?: unknown }[]): string {
+  const out = { exitCode: null, finalText: "", stderrTail: "" };
+  const parser = createJsonlParser(out, {});
+  for (const ev of events) parser.push(JSON.stringify(ev) + "\n");
+  parser.end();
+  return out.finalText;
+}
+
+const delta = (data: string) => ({ type: "text_delta", data });
+
+test("bookkeeping events do not split one reply", () => {
+  const text = finalTextOf([delta("{\"a\":"), { type: "pricing_status" }, delta("1,"), { type: "reasoning_delta", data: "hm" }, delta("\"b\":2}")]);
+  assert.equal(text, '{"a":1,"b":2}');
+});
+
+test("text before a tool call or a new model request is dropped", () => {
+  for (const type of ["tool_call_started", "tool_call_completed", "started"]) {
+    assert.equal(finalTextOf([delta("earlier"), { type }, delta("final")]), "final", type);
+    assert.equal(finalTextOf([delta("last"), { type }]), "last", type);
+  }
 });
 
 test("run_outcome failed with exit 0 triggers a retry", async () => {

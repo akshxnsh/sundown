@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { TargetConfig } from "../targets/config.ts";
-import { discoverFlags } from "./discover.ts";
+import { discoverFlags, readCardEntries } from "./discover.ts";
 
 const repoDir = resolve("fake-repo");
 
@@ -195,6 +195,66 @@ test("unknown style throws", () => {
     () => discoverFlags({ repoDir, target: target("magic", ["a.go"]), readFile: () => "" }),
     /unknown onByDefault style/,
   );
+});
+
+const CARD = {
+  globs: ["a.ts", "b.ts"],
+  onByDefault: "free text",
+  ageSource: "git",
+  entryPattern: "flag\\(['\"](?<name>\\w*)['\"], (?<stage>\\w+)\\)",
+  stageOk: ["GA", "Stable"],
+};
+
+const CARD_FILES = {
+  "b.ts": `flag("twice", GA)\nflag("mixed", Beta)\n`,
+  "a.ts": [
+    `// flag("lineComment", GA)`,
+    `/* flag("blockComment", GA)`,
+    `*/ const url = 'http://x'; flag("one", GA)`,
+    `flag("twice", Stable)`,
+    `flag("mixed", GA)`,
+    `flag("", GA)`,
+  ].join("\n"),
+};
+
+test("readCardEntries skips comments and empty names, merges registrations and keeps the bad stage", () => {
+  assert.deepEqual(readCardEntries(repoDir, CARD, files(CARD_FILES)), [
+    { name: "one", file: "a.ts", line: 3, stage: "GA", ok: true },
+    { name: "twice", file: "a.ts", line: 4, stage: "Stable", ok: true },
+    { name: "mixed", file: "a.ts", line: 5, stage: "Beta", ok: false },
+  ]);
+});
+
+test("readCardEntries: no stage group is ok; an uncaptured stage is not; empty matches end", () => {
+  const read = files({ "a.ts": "on x\non y GA\n" });
+  const fd = { ...CARD, globs: ["a.ts"] };
+  assert.deepEqual(readCardEntries(repoDir, { ...fd, entryPattern: "^on (?<name>\\w+)" }, read).map((e) => [e.name, e.ok]), [["x", true], ["y", true]]);
+  assert.deepEqual(readCardEntries(repoDir, { ...fd, entryPattern: "^on (?<name>\\w+)(?: (?<stage>\\w+))?" }, read).map((e) => [e.name, e.ok]), [["x", false], ["y", true]]);
+  assert.deepEqual(readCardEntries(repoDir, { ...fd, entryPattern: "(?<name>z*)" }, read), []);
+});
+
+test("discoverFlags with entryPattern returns only ok entries, with ages, ignoring onByDefault", () => {
+  const got = discoverFlags({
+    repoDir,
+    target: { ...target("free text", []), flagDiscovery: CARD },
+    readFile: files(CARD_FILES),
+    now: new Date("2026-01-11T00:00:00Z"),
+    gitAges: () => new Map([["one", new Date("2026-01-01T00:00:00Z")]]),
+  });
+  assert.deepEqual(got, [
+    { name: "one", file: "a.ts", line: 3, stage: "GA", ageDays: 10 },
+    { name: "twice", file: "a.ts", line: 4, stage: "Stable" },
+  ]);
+});
+
+test("registryGo honours stageOk", () => {
+  const t = target('Expression: "true"', ["r.go"]);
+  const got = discoverFlags({
+    repoDir,
+    target: { ...t, flagDiscovery: { ...t.flagDiscovery, stageOk: ["Experimental"] } },
+    readFile: files({ "r.go": REGISTRY }),
+  });
+  assert.deepEqual(got.map((c) => c.name), ["experimental"]);
 });
 
 test("glob escaping the repo is rejected", () => {

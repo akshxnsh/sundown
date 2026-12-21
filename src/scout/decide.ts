@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Candidate } from "./discover.ts";
+import { DEFAULT_STAGE_OK } from "../targets/config.ts";
 import { limitErrorFrom, runTirion } from "../tools/tirion.ts";
 import type { TirionOpts } from "../tools/tirion.ts";
 import { safeFlagName } from "../validate.ts";
@@ -49,6 +50,8 @@ export async function decideFlag(o: {
   baseline: { usable: boolean; detail: string; readSites?: string[] };
   issueText?: string;
   minAgeDays?: number;
+  /** Stages that allow removal; default DEFAULT_STAGE_OK. */
+  stageOk?: readonly string[];
   askModel?: (prompt: string) => Promise<string>;
   log: { write: (e: any) => unknown };
 }): Promise<Decision> {
@@ -68,7 +71,8 @@ export async function decideFlag(o: {
   }
   if (c.ageDays === undefined) return hold("age unknown: no age source for this flag, so it can't be proven old enough");
   if (c.ageDays !== undefined && c.ageDays < minAge) return hold(`too new: ${c.ageDays} days old, minimum ${minAge}`);
-  if (c.stage !== undefined && c.stage !== "GeneralAvailability") return hold(`stage is ${c.stage}, not GeneralAvailability`);
+  const stageOk = o.stageOk ?? DEFAULT_STAGE_OK;
+  if (c.stage !== undefined && !stageOk.includes(c.stage)) return hold(`stage is ${c.stage}, not ${stageOk.join(" or ")}`);
 
   if (o.issueText === undefined) {
     return finish({ decision: "remove", reason: "on by default, old enough, baseline tests recorded; no linked issue", source: "rule" });

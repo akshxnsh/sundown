@@ -8,7 +8,7 @@ A five-role crew runs one flag at a time, on [Omega](https://www.npmjs.com/packa
 
 | Agent | What it does |
 | --- | --- |
-| **Scout** | Finds flags through the target's adapter, checks that each is on by default and old enough (when the target has a flag-age source; a flag whose age is unknown is held, not passed), and records the tests that pass with the flag on. Queues the flag with evidence, or holds it with a reason. Read-only. |
+| **Scout** | Finds flags with a built-in finder or the target's flag card, checks that each is on by default and old enough (when the target has a flag-age source; a flag whose age is unknown is held, not passed), and records the tests that pass with the flag on. Queues the flag with evidence, or holds it with a reason. Read-only. |
 | **Surgeon** | Runs Tirion in a fresh branch `sundown/<flag>`: keeps the "on" path, deletes the "off" path and the flag. Touches non-test source only, never generated files. |
 | **Test Medic** | A second Tirion session that fixes tests which switched the flag. Touches test files only, as the adapter defines them. |
 | **Court** | Checks boundaries, build, tests, leftovers (dead code), opens the pull request into the fork's `main`, and waits for the SonarQube gate. Verdict: ready, send back to Surgeon with reasons (limited retries), or held. |
@@ -73,7 +73,15 @@ Targets are forks only, configured in `sundown.targets.yml`:
 
 Two adapters exist, `go` (`src/targets/go.ts`) and `typescript` (`src/targets/typescript.ts`). The core knows no language; an adapter says how to build, test touched code, find dead code and which files are tests.
 
-**Add a target:** add an entry to `sundown.targets.yml` with the keys the existing entries use: `repo`, `adapter` (`go` or `typescript`), `localDir` (local clone), `container`, `flagDiscovery` (`globs`, `onByDefault`, `ageSource`), optional `regenerate` and `generatedPaths` (generated files Surgeon must not hand-edit), `build` (command as a list) and `buildTimeoutSec`. Optional keys seen in use: `baseBranch`, `workDir`, `setup`, `network`. A new language needs a new adapter in `src/targets/`.
+**Add a target:** add an entry to `sundown.targets.yml` with the keys the existing entries use: `repo`, `adapter` (`go` or `typescript`), `localDir` (local clone), `container`, `flagDiscovery` (`globs`, `onByDefault`, `ageSource`, and for a new repo a flag card, below), optional `regenerate` and `generatedPaths` (generated files Surgeon must not hand-edit), `build` (command as a list) and `buildTimeoutSec`. Optional keys seen in use: `baseBranch`, `workDir`, `setup`, `network`. A new language needs a new adapter in `src/targets/`.
+
+**Flag card:** Scout has two built-in flag finders, for Grafana's `registry.go` and Mattermost's `SetDefaults`. A repo that writes its flags any other way needs a flag card under `flagDiscovery`: `globs` (the files to look in), `entryPattern` (a regex that matches one on-by-default flag, with a `name` group and an optional `stage` group), `stageOk` (the stage labels that mean finished) and `forceOnHint` (how a test forces a flag on). The setup command writes the card for you: put the target entry in the file, then run
+
+```
+node src/cli/learn.ts --target <name> --targets-file <this folder>/sundown.targets.yml
+```
+
+Tirion reads the repo and proposes the card, code checks it against the real files and prints the flags it finds, and it is saved only after you type `y`. It is run once per repo by a person, never during a night. So adding a Go or TypeScript repo means a target entry and a card; an adapter is only needed for a new language. Flags kept in a database or an online service are not in the code, so Scout cannot find them.
 
 ### Add a language
 

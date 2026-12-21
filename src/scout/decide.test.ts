@@ -10,6 +10,17 @@ import { buildIssuePrompt, decideFlag, tirionAskModel } from "./decide.ts";
 const fake = join(dirname(fileURLToPath(import.meta.url)), "..", "tools", "fake-tirion.mjs");
 
 const cand = { name: "newThing", file: "registry.go", line: 3, stage: "GeneralAvailability", ageDays: 400 };
+
+test("stageOk decides which stages hold, and the default reason is unchanged", async () => {
+  const base = { usable: true, detail: "ok" };
+  const log = { write: () => {} };
+  const held = await decideFlag({ candidate: { ...cand, stage: "Beta" }, baseline: base, log });
+  assert.equal(held.reason, "stage is Beta, not GeneralAvailability");
+  const allowed = await decideFlag({ candidate: { ...cand, stage: "Beta" }, baseline: base, stageOk: ["Beta"], log });
+  assert.equal(allowed.decision, "remove");
+  const other = await decideFlag({ candidate: cand, baseline: base, stageOk: ["GA", "Stable"], log });
+  assert.equal(other.reason, "stage is GeneralAvailability, not GA or Stable");
+});
 const okBase = { usable: true, detail: "ok" };
 
 function mk() {
