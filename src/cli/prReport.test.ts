@@ -109,6 +109,18 @@ test("held verdict without a PR makes no github calls", async () => {
   assert.equal(s.calls.length, 0);
 });
 
+for (const [outcome, heading] of [
+  ["ready", "Tests passing with the flag on, before and after"],
+  ["held", "Tests passing with the flag on before the change (not confirmed after it: Court held this pull request)"],
+] as const) {
+  test(`report body heading for ${outcome} verdict`, async () => {
+    const s = setup();
+    const verdict: CourtVerdict = { outcome, attempt: 1, checks: checks(outcome === "ready"), prUrl: "https://github.com/me/fork/pull/7" };
+    await reportToPullRequest(s.deps, { entry, surgery, verdict });
+    assert.ok((s.calls[0]!.arg.body as string).split("\n").includes(`## ${heading}`));
+  });
+}
+
 test("sendBackLines is empty without send_back events", () => {
   assert.deepEqual(sendBackLines([], "x"), []);
 });

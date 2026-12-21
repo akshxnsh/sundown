@@ -1,0 +1,11 @@
+Repo root, Node 22 ESM TypeScript (type stripping). No new dependencies. Edit source and tests only; do not run git commands.
+
+Task 5.1: held PR wording. basePrBodyLines in src/agents/court.ts (near line 693) always writes the heading "Tests passing with the flag on, before and after", even on a held PR where "after" was never confirmed.
+
+Change: add `outcome?: "pending" | "ready" | "held"` to buildPrBody's options and thread it into basePrBodyLines. Headings:
+- ready -> "Tests passing with the flag on, before and after"
+- held -> "Tests passing with the flag on before the change (not confirmed after it: Court held this pull request)"
+- pending or missing -> "Tests passing with the flag on before the change (Court has not finished)"
+src/cli/prReport.ts must pass verdict.outcome (anything other than "ready" counts as "held"). The PR opened early inside Court (court.ts, before a verdict exists) must pass "pending". Keep every other body line unchanged.
+
+Tests: in src/agents/court.test.ts and src/cli/prReport.test.ts add one test per outcome that checks the exact heading. One existing assertion checks the old heading and will now fail for a non-ready case: update that single assertion on purpose (do not touch other tests). Run `npm test` and fix until green (expect all passing, 1 skipped). Reply with the files changed and the test summary only.

@@ -8,6 +8,7 @@ import {
   checkBehaviour,
   checkBoundaries,
   checkBuild,
+  buildPrBody,
   runChecks123,
   touchedPackages,
   type Runner,
@@ -232,3 +233,19 @@ test("runChecks123 passes on good branch and stops at the first failure", async 
   assert.deepEqual(b3.map((c) => [c.name, c.passed]), [["boundaries", true], ["build", true], ["behaviour", false]]);
   checkout("main");
 });
+
+const prBodyBase = {
+  flag: "FeatX", evidence: ["flags.go:10"], filesChanged: ["a.go"], linesRemoved: 1, linesAdded: 1,
+  testsKept: ["TestA"], testsChanged: [], gate: "OK", retries: 0, tirionSessionId: "s",
+};
+for (const [outcome, heading] of [
+  ["ready", "Tests passing with the flag on, before and after"],
+  ["held", "Tests passing with the flag on before the change (not confirmed after it: Court held this pull request)"],
+  ["pending", "Tests passing with the flag on before the change (Court has not finished)"],
+  [undefined, "Tests passing with the flag on before the change (Court has not finished)"],
+] as const) {
+  test(`buildPrBody tests heading for outcome ${outcome ?? "missing"}`, () => {
+    const body = buildPrBody({ ...prBodyBase, ...(outcome ? { outcome } : {}) });
+    assert.ok(body.split("\n").includes(`## ${heading}`));
+  });
+}

@@ -84,6 +84,7 @@ export async function reportToPullRequest(
     gate: sonar ? sonar.detail : "no SonarQube result",
     retries: Math.max(0, verdict.attempt - 1),
     tirionSessionId: surgery.tirionSessionId,
+    outcome: verdict.outcome === "ready" ? "ready" : "held",
     review: { adapter: d.adapter, changedPaths: rows.map((r) => r.path), ...(d.generatedPaths ? { generatedPaths: d.generatedPaths } : {}) },
     tail,
     ...(d.bodyFooter ? { bodyFooter: d.bodyFooter } : {}),

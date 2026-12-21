@@ -642,6 +642,8 @@ export function buildPrBody(o: {
   bodyFooter?: string;
   /** Adds the hidden re-run marker as the last line. */
   runId?: string;
+  /** Court outcome so far; picks the tests heading. Missing counts as pending. */
+  outcome?: "pending" | "ready" | "held";
 }): string {
   const list = (xs: string[]) => (xs.length ? xs.map((x) => `- ${x}`).join("\n") : "- none");
   const out = [
@@ -675,6 +677,12 @@ function howToReviewLines(o: { flag: string; evidence: string[]; review?: { adap
   return lines.length ? ["## How to review", "", ...lines, ""] : [];
 }
 
+function testsHeading(outcome: "pending" | "ready" | "held" | undefined): string {
+  if (outcome === "ready") return "Tests passing with the flag on, before and after";
+  if (outcome === "held") return "Tests passing with the flag on before the change (not confirmed after it: Court held this pull request)";
+  return "Tests passing with the flag on before the change (Court has not finished)";
+}
+
 function basePrBodyLines(o: Parameters<typeof buildPrBody>[0], list: (xs: string[]) => string): string[] {
   return [
     "**Sundown never merges. A person must review this pull request before it is merged.**",
@@ -690,7 +698,7 @@ function basePrBodyLines(o: Parameters<typeof buildPrBody>[0], list: (xs: string
     "## Files touched",
     list(o.filesChanged),
     "",
-    "## Tests passing with the flag on, before and after",
+    `## ${testsHeading(o.outcome)}`,
     list(o.testsKept),
     "",
     "## Tests changed",
