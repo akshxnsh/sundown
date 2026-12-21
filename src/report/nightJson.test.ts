@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildNightJson, holdPhrase, parseFailingTests, slug, testWords } from "./nightJson.ts";
-import { mk } from "./testLog.ts";
+import { mk, rehearsalSpecs, SETUP_FAILED_REASON } from "./testLog.ts";
 import type { Spec } from "./testLog.ts";
 
 
@@ -169,6 +169,85 @@ test("failed steps become failed flags and a supervisor restart is an interrupti
   ]));
   assert.equal(n.tiles.interruptions, 1);
   assert.equal(n.gaps.length, 1);
+});
+
+test("one plug-pull is one interruption and one gap", () => {
+  const n = buildNightJson(mk(rehearsalSpecs()));
+  assert.equal(n.tiles.interruptions, 1);
+  assert.deepEqual(n.gaps, [{ startIso: "2026-12-19T09:07:00Z", endIso: "2026-12-19T09:10:30Z" }]);
+});
+
+test("two separate supervised crashes are two interruptions", () => {
+  const crash = (at: string): Spec[] => [
+    [`${at}:00`, "system", "supervisor_restart"],
+    [`${at}:10`, "system", "run_resume"],
+    [`${at}:20`, "system", "resume", "a", { skipped: ["scout"], resumedAt: "surgeon" }],
+  ];
+  const n = buildNightJson(mk([
+    ["10:00:00", "system", "step_start", "a"],
+    ...crash("10:10"),
+    ["10:15:00", "surgeon", "step_done", "a"],
+    ...crash("10:20"),
+  ]));
+  assert.equal(n.tiles.interruptions, 2);
+  assert.deepEqual(n.gaps, [
+    { startIso: "2026-12-19T10:00:00Z", endIso: "2026-12-19T10:10:10Z" },
+    { startIso: "2026-12-19T10:15:00Z", endIso: "2026-12-19T10:20:10Z" },
+  ]);
+});
+
+test("an unsupervised or legacy resume still counts once", () => {
+  const skipResume: Spec = ["10:10:01", "system", "resume", "a", { skipped: ["scout"], resumedAt: "surgeon" }];
+  const legacy = buildNightJson(mk([["10:00:00", "system", "step_start", "a"], skipResume]));
+  assert.equal(legacy.tiles.interruptions, 1);
+  assert.equal(legacy.gaps.length, 1);
+
+  const unsupervised = buildNightJson(mk([["10:00:00", "system", "step_start", "a"], ["10:10:00", "system", "run_resume"], skipResume]));
+  assert.equal(unsupervised.tiles.interruptions, 1);
+  assert.deepEqual(unsupervised.gaps, [{ startIso: "2026-12-19T10:00:00Z", endIso: "2026-12-19T10:10:00Z" }]);
+});
+
+test("a behaviour hold whose tests never ran says so, unless some test also ran and failed", () => {
+  const held = (reason: string) => buildNightJson(mk([["10:00:00", "court", "court_verdict", "h", { outcome: "held", reason }]])).flags[0]!;
+  const notRun = held(SETUP_FAILED_REASON);
+  assert.equal(notRun.outcome, "held");
+  assert.equal(notRun.holdKey, "Tests could not be run");
+  assert.equal(notRun.holdRest, ".");
+  assert.equal(notRun.holdReason, SETUP_FAILED_REASON);
+  assert.equal(held("behaviour: FAIL\tpkg/a [build failed]").holdKey, "Tests could not be run");
+
+  assert.equal(held(`${SETUP_FAILED_REASON}\n--- FAIL: TestX (0.00s)`).holdKey, "Tests fail when the flag is removed");
+  assert.equal(held(`${SETUP_FAILED_REASON}\nfailing tests: TestServing (touched units)`).holdKey, "Serving tests fail");
+  assert.equal(held("behaviour: touched units: failed").holdKey, "Tests fail when the flag is removed");
+});
+
+test("a kill between flags is one interruption", () => {
+  const n = buildNightJson(mk([
+    ["10:00:00", "system", "step_start", "a"],
+    ["10:05:00", "surgeon", "step_done", "a"],
+    ["10:10:00", "system", "supervisor_restart"],
+    ["10:10:30", "system", "run_resume"],
+    ["10:11:00", "system", "step_start", "b"],
+  ]));
+  assert.equal(n.tiles.interruptions, 1);
+  assert.deepEqual(n.gaps, [{ startIso: "2026-12-19T10:05:00Z", endIso: "2026-12-19T10:10:30Z" }]);
+});
+
+test("three kills are three interruptions, even with no progress between the first two", () => {
+  const crash = (at: string): Spec[] => [
+    [`${at}:00`, "system", "supervisor_restart"],
+    [`${at}:10`, "system", "run_resume"],
+    [`${at}:20`, "system", "resume", "a", { skipped: ["scout"], resumedAt: "surgeon" }],
+  ];
+  const n = buildNightJson(mk([
+    ["10:00:00", "system", "step_start", "a"],
+    ...crash("10:10"),
+    ...crash("10:20"),
+    ["10:25:00", "surgeon", "step_done", "a"],
+    ...crash("10:30"),
+  ]));
+  assert.equal(n.tiles.interruptions, 3);
+  assert.equal(n.gaps.length, 3);
 });
 
 const SENT_BACK_READY: Spec[] = [

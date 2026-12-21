@@ -44,7 +44,7 @@ test("report CLI writes night.json, index.html, slack.txt and runs/index.html", 
     const html = readFileSync(join(day, "index.html"), "utf8");
     assert.ok(html.includes("Sundown Morning Report") && html.includes("Version: abc1234") && html.includes('href="log.html#L'));
     const slack = readFileSync(join(day, "slack.txt"), "utf8");
-    assert.ok(slack.includes("https://reports.example/2026-12-19/#flag-usesessionstorageforredirection"));
+    assert.ok(slack.includes("\nFull report: https://reports.example/2026-12-19/\n"));
     const idx = readFileSync(join(cwd, "runs", "index.html"), "utf8");
     assert.ok(idx.includes("2026-12-18/index.html") && idx.includes("2026-12-19/index.html"));
     assert.ok(idx.indexOf("2026-12-19") < idx.indexOf("2026-12-18"));
