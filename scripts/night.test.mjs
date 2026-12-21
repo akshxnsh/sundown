@@ -258,3 +258,133 @@ test("KILL TEST: hard-kill the run's process tree during the Surgeon step; super
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("publish: a finished run publishes once with the run log path", async () => {
+  const s = setup([{ meta: true, summary: true }]);
+  try {
+    const seen = [];
+    const publish = async (ctx) => { seen.push(ctx.logPath); return { ok: true, exitCode: 0 }; };
+    assert.equal(await supervise({ ...s.opts, publish }), 0);
+    assert.deepEqual(seen, [join(s.work, "runs", "2026-01-01", `${RUN_ID}.jsonl`)]);
+    assert.deepEqual(s.events().find((e) => e.event === "supervisor_publish").data, { ok: true, exitCode: 0 });
+  } finally { s.done(); }
+});
+
+test("publish: false disables publishing", async () => {
+  const s = setup([{ meta: true, summary: true }]);
+  try {
+    assert.equal(await supervise({ ...s.opts, publish: false }), 0);
+    assert.ok(!s.events().some((e) => e.event === "supervisor_publish"));
+  } finally { s.done(); }
+});
+
+test("publish: a STOP-file run does not publish", async () => {
+  const s = setup([{ meta: true, exit: 1 }]);
+  try {
+    writeFileSync(join(s.dir, "fake-run.mjs"), `import { mkdirSync, writeFileSync } from "node:fs";
+mkdirSync("runs/crew/${RUN_ID}", { recursive: true });
+writeFileSync("runs/crew/${RUN_ID}/meta.json", JSON.stringify({ runId: "${RUN_ID}", targetName: "t", logPath: "2026-01-01/${RUN_ID}.jsonl" }));
+setInterval(() => {}, 1000);`);
+    let calls = 0;
+    const p = supervise({ ...s.opts, publish: async () => { calls++; return { ok: true, exitCode: 0 }; } });
+    const meta = join(s.work, "runs", "crew", RUN_ID, "meta.json");
+    for (let i = 0; i < 200 && !existsSync(meta); i++) await new Promise((r) => setTimeout(r, 25));
+    writeFileSync(join(s.work, "runs", "crew", RUN_ID, "STOP"), "");
+    assert.equal(await p, 0);
+    assert.equal(calls, 0);
+  } finally { s.done(); }
+});
+
+test("publish: gave_up does not publish", async () => {
+  const s = setup([{ meta: true, exit: 1 }]);
+  try {
+    let calls = 0;
+    assert.equal(await supervise({ ...s.opts, publish: async () => { calls++; return { ok: true, exitCode: 0 }; } }), 1);
+    assert.equal(calls, 0);
+  } finally { s.done(); }
+});
+
+test("publish: a throwing or failing publish is logged as ok:false and the exit code stays 0", async () => {
+  const cases = [
+    [async () => { throw new Error("boom"); }, "boom"],
+    [async () => ({ ok: false, exitCode: 3, reason: "exit 3" }), "exit 3"],
+  ];
+  for (const [publish, reason] of cases) {
+    const s = setup([{ meta: true, summary: true }]);
+    try {
+      assert.equal(await supervise({ ...s.opts, publish }), 0);
+      const ev = s.events().filter((e) => e.event === "supervisor_publish");
+      assert.equal(ev.length, 1);
+      assert.equal(ev[0].data.ok, false);
+      assert.equal(ev[0].data.reason, reason);
+      assert.ok(s.events().some((e) => e.event === "supervisor_end"));
+      assert.ok(!existsSync(join(s.work, "runs", "crew", RUN_ID, "night.lock")));
+    } finally { s.done(); }
+  }
+});
+
+test("publish: night_end reason error (with run_summary) does not publish", async () => {
+  const s = setup([{ meta: true, summary: true }]);
+  try {
+    writeFileSync(join(s.dir, "fake-run.mjs"), `import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+mkdirSync("runs/crew/${RUN_ID}", { recursive: true });
+mkdirSync("runs/2026-01-01", { recursive: true });
+writeFileSync("runs/crew/${RUN_ID}/meta.json", JSON.stringify({ runId: "${RUN_ID}", targetName: "t", logPath: "2026-01-01/${RUN_ID}.jsonl" }));
+for (const [event, data] of [["night_end", { reason: "error" }], ["run_summary", {}]]) appendFileSync("runs/2026-01-01/${RUN_ID}.jsonl", JSON.stringify({ ts: "x", runId: "${RUN_ID}", agent: "system", event, data }) + "\\n");`);
+    let calls = 0;
+    assert.equal(await supervise({ ...s.opts, publish: async () => { calls++; return { ok: true, exitCode: 0 }; } }), 0);
+    assert.equal(calls, 0);
+  } finally { s.done(); }
+});
+
+test("archive: a finished run archives once, after publish, with date and runId", async () => {
+  const s = setup([{ meta: true, summary: true }]);
+  try {
+    const order = [];
+    const seen = [];
+    const publish = async () => { order.push("publish"); return { ok: true, exitCode: 0 }; };
+    const archive = async (ctx) => { order.push("archive"); seen.push(ctx); return { ok: true, branch: "official/" + RUN_ID }; };
+    assert.equal(await supervise({ ...s.opts, publish, archive }), 0);
+    assert.deepEqual(order, ["publish", "archive"]);
+    assert.equal(seen[0].date, "2026-01-01");
+    assert.equal(seen[0].runId, RUN_ID);
+    assert.deepEqual(s.events().find((e) => e.event === "supervisor_archive").data, { ok: true, branch: "official/" + RUN_ID });
+  } finally { s.done(); }
+});
+
+test("archive: absent or false archive is not called", async () => {
+  for (const extra of [{}, { archive: false }]) {
+    const s = setup([{ meta: true, summary: true }]);
+    try {
+      assert.equal(await supervise({ ...s.opts, publish: async () => ({ ok: true, exitCode: 0 }), ...extra }), 0);
+      assert.ok(!s.events().some((e) => e.event === "supervisor_archive"));
+    } finally { s.done(); }
+  }
+});
+
+test("archive: a STOP-file run does not archive", async () => {
+  const s = setup([{ meta: true, exit: 1 }]);
+  try {
+    writeFileSync(join(s.dir, "fake-run.mjs"), `import { mkdirSync, writeFileSync } from "node:fs";
+mkdirSync("runs/crew/${RUN_ID}", { recursive: true });
+writeFileSync("runs/crew/${RUN_ID}/meta.json", JSON.stringify({ runId: "${RUN_ID}", targetName: "t", logPath: "2026-01-01/${RUN_ID}.jsonl" }));
+setInterval(() => {}, 1000);`);
+    let calls = 0;
+    const p = supervise({ ...s.opts, archive: async () => { calls++; return { ok: true, branch: "b" }; } });
+    const meta = join(s.work, "runs", "crew", RUN_ID, "meta.json");
+    for (let i = 0; i < 200 && !existsSync(meta); i++) await new Promise((r) => setTimeout(r, 25));
+    writeFileSync(join(s.work, "runs", "crew", RUN_ID, "STOP"), "");
+    assert.equal(await p, 0);
+    assert.equal(calls, 0);
+  } finally { s.done(); }
+});
+
+test("archive: a throwing archive is logged as ok:false and the exit code stays 0", async () => {
+  const s = setup([{ meta: true, summary: true }]);
+  try {
+    assert.equal(await supervise({ ...s.opts, archive: async () => { throw new Error("boom"); } }), 0);
+    const ev = s.events().filter((e) => e.event === "supervisor_archive");
+    assert.equal(ev.length, 1);
+    assert.deepEqual(ev[0].data, { ok: false, reason: "boom" });
+  } finally { s.done(); }
+});
