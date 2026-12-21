@@ -1,103 +1,142 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { buildNightJson } from "./nightJson.ts";
 import type { NightJson } from "./nightJson.ts";
 import { renderIndex, renderReport, renderSlack, renderTemplate } from "./render.ts";
+import { mk, trialNightLog } from "./testLog.ts";
+import { hms } from "./view.ts";
 
 const TEMPLATE = readFileSync(new URL("./report-template.html", import.meta.url), "utf8");
+const META = { rawLog: "../x/trial.jsonl", configPath: "sundown.targets.yml", version: "abc1234", date: "2026-12-19" };
 
-const NIGHT: NightJson = {
-  date: "2026-12-19",
-  status: "completed_with_issues",
-  repos: ["repo-a", "repo-b"],
-  tiles: { durationSec: 3000, flagsProcessed: 3, prsReady: 1, held: 2, interruptionsRecovered: 1 },
-  actions: ["Decide beta: <b>build</b> broke", "Review alpha"],
-  timeline: {
-    startIso: "2026-12-19T10:00:00Z",
-    endIso: "2026-12-19T10:50:00Z",
-    segments: [
-      { kind: "flag", flag: "alpha", repo: "repo-a", outcome: "ready", startIso: "2026-12-19T10:00:00Z", endIso: "2026-12-19T10:15:00Z", label: "alpha: ready" },
-      { kind: "wait", startIso: "2026-12-19T10:15:00Z", endIso: "2026-12-19T10:25:00Z", label: "Rate-limit wait 600s" },
-      { kind: "repoSwitch", repo: "repo-b", startIso: "2026-12-19T10:25:00Z", endIso: "2026-12-19T10:25:00Z", label: "Switched to repo-b" },
-      { kind: "gap", startIso: "2026-12-19T10:30:00Z", endIso: "2026-12-19T10:40:00Z", label: "interrupted → resumed" },
-    ],
-  },
-  ready: [
-    { repo: "repo-a", flag: "alpha", prUrl: "https://github.com/o/r/pull/7", linesRemoved: 12, filesChanged: 2, tests: "passed", court: "ready (attempt 1)", qualityGate: "OK" },
-    { repo: null, flag: "unsafe", prUrl: "javascript:alert(1)", linesRemoved: null, filesChanged: null, tests: null, court: null, qualityGate: null },
-  ],
-  held: [
-    { repo: "repo-b", flag: "beta", outcome: "held", anchor: "held-beta", reason: "build <b>broke</b>", evidence: ["line 17"], tried: [], openQuestion: null },
-  ],
-  skipped: [
-    { repo: "repo-a", flag: "s1", reason: "flag name not supported" },
-    { repo: "repo-a", flag: "s2", reason: "flag name not supported" },
-    { repo: null, flag: "s3", reason: "baseline not usable" },
-  ],
-  quality: { perRepo: [{ repo: "repo-a", sonarFound: 0, sonarFixed: 0, tests: "1 passed, 0 failed", gate: "OK" }] },
-  knowledge: [{ text: "run the build first", scope: "repo", repo: "repo-b" }, { text: "general tip", scope: "general" }],
-  backlog: { queued: 3, remaining: ["dropped"] },
-  metrics: { costUsd: null, tirionCalls: 1, sendBacks: 1, limitPauses: 1, limitWaitSec: 600 },
-  links: { rawLog: "alpha.jsonl", config: null, version: "https://example.com/v1" },
-};
+function trial(): NightJson {
+  return buildNightJson(trialNightLog(), META);
+}
 
-test("engine escapes values, repeats each blocks and shows empty blocks", () => {
+test("engine escapes values, repeats each blocks, nests, and shows empty and if blocks", () => {
   assert.equal(renderTemplate("<p>{{a}}</p>", { a: `<i>"x" & 'y'</i>` }), "<p>&lt;i&gt;&quot;x&quot; &amp; &#39;y&#39;&lt;/i&gt;</p>");
   assert.equal(renderTemplate("<!--each xs-->[{{item.n}}]<!--/each-->", { xs: [{ n: 1 }, { n: "<" }] }), "[1][&lt;]");
   assert.equal(renderTemplate("<!--each xs-->{{item}},<!--/each-->", { xs: ["a", "b"] }), "a,b,");
   assert.equal(renderTemplate("<!--each xs--><!--each item.ys-->{{item}}<!--/each--><!--/each-->", { xs: [{ ys: [1, 2] }, { ys: [3] }] }), "123");
   assert.equal(renderTemplate("<!--empty xs-->none<!--/empty-->", { xs: [] }), "none");
   assert.equal(renderTemplate("<!--empty xs-->none<!--/empty-->", { xs: [1] }), "");
+  assert.equal(renderTemplate("<!--if v-->yes<!--/if-->", { v: true }), "yes");
+  assert.equal(renderTemplate("<!--if v-->yes<!--/if-->", { v: false }), "");
+  assert.equal(renderTemplate("<!--if v-->yes<!--/if-->", { v: [] }), "");
+  assert.equal(renderTemplate("<!--if v-->yes<!--/if-->", { v: null }), "");
+  assert.equal(renderTemplate("<!--each xs--><!--if item.on-->{{item.n}}<!--/if--><!--/each-->".replace("item.on", "item.on"), { xs: [{ on: true, n: 1 }, { on: false, n: 2 }] }), "1");
   assert.equal(renderTemplate("{{v}}", { v: null }), "—");
 });
 
 test("engine throws on unknown placeholders and malformed blocks", () => {
   assert.throws(() => renderTemplate("{{missing}}", {}), /unknown placeholder: missing/);
+  assert.throws(() => renderTemplate("<!--if missing-->x<!--/if-->", {}), /unknown placeholder/);
   assert.throws(() => renderTemplate("<!--each xs-->{{item.nope}}<!--/each-->", { xs: [{ a: 1 }] }), /unknown placeholder/);
   assert.throws(() => renderTemplate("{{item}}", {}), /unknown placeholder/);
   assert.throws(() => renderTemplate("<!--each xs-->x", { xs: [] }), /unclosed/);
   assert.throws(() => renderTemplate("<!--/each-->", {}), /unbalanced/);
+  assert.throws(() => renderTemplate("<!--each xs-->x<!--/if-->", { xs: [] }), /unbalanced/);
   assert.throws(() => renderTemplate("<!--each xs-->x<!--/each-->", { xs: "no" }), /not a list/);
 });
 
-test("renderReport fills the template, escapes data and only links https URLs", () => {
-  const html = renderReport(NIGHT, TEMPLATE);
-  assert.ok(html.includes("Decide beta: &lt;b&gt;build&lt;/b&gt; broke"));
-  assert.ok(!html.includes("<b>build</b>"));
-  assert.ok(html.includes('id="held-beta"'));
-  assert.ok(html.includes('<a href="https://github.com/o/r/pull/7">PR #7</a>'));
+test("trial-night-like report has the final format and no placeholders left", () => {
+  const html = renderReport(trial(), TEMPLATE);
+  assert.ok(!html.includes("Mockup") && !html.includes("dashed") && !html.includes("{{") && !/<!--(each|empty|if)/.test(html));
+  assert.ok(html.includes("<h1>Sundown Morning Report</h1>"));
+  assert.ok(html.includes("Night of 19 Dec 2026 · repo grafana-go · run time 32m 9s, unattended"));
+  assert.ok(html.includes("<b>2</b><span>flags worked</span>") && html.includes("<b>1</b><span>PR ready</span>"));
+  assert.ok(html.includes("<b>4</b><span>skipped</span>") && html.includes("<b>0</b><span>interruptions</span>"));
+  assert.ok(html.includes('id="flag-readyflag"') && html.includes('id="flag-usesessionstorageforredirection"'));
+  assert.ok(html.includes('<a href="https://github.com/o/r/pull/7">#7</a>'));
+  assert.ok(html.includes("34 lines removed across 8 files"));
+  assert.ok(html.includes("Pull request #7 is open for review. Nothing was merged."));
+  assert.ok(html.includes("Review and merge PR #7"));
+  assert.ok(html.includes("Approved on the first attempt, no send-backs"));
+  assert.ok(html.includes("Quality gate passed") && html.includes(", 0 new issues"));
+  assert.ok(html.includes("Age 817 days · owner identityAccessTeam · defined at "));
+  assert.ok(html.includes("pkg/services/featuremgmt/registry.go:1393"));
+  assert.ok(html.includes('href="../x/trial.jsonl#L19"') && html.includes("log L19"));
+  assert.ok(html.includes("OAuth login redirect tests fail") && html.includes(" when the flag is removed."));
+  assert.ok(html.includes("<li>TestOAuthLogin_Redirect</li>") && !html.includes("(touched units)") && !html.includes("TestLo<"));
+  assert.ok(html.includes("The log cut this list short, so more tests may have failed."));
+  assert.ok(html.includes("Surgeon sent 2 prompts to Tirion. Test Medic ran. Tests still failed."));
+  assert.ok(html.includes("Decide: keep the flag, or fix the tests by hand and let Sundown retry"));
+  assert.ok(html.includes("FLAG 2 OF 2 · grafana-go"));
+  assert.ok(html.includes("0 min") && html.includes("10 min") && html.includes("20 min") && html.includes("30 min") && !html.includes("40 min"));
+  assert.ok(html.includes("No interruptions and no rate-limit waits this night.") && html.includes("Clock times: 17:03 to 17:35 UTC."));
+  assert.ok(html.includes("Skipped by Scout (4)"));
+  assert.ok(html.includes("Flag name format not supported yet (namespaced or unusual)"));
+  assert.ok(html.includes("No code in this repo reads the flag, so there is no test to check the removal against"));
+  assert.ok(html.includes("Not recorded"));
+  assert.ok(html.includes("Version: abc1234") && html.includes("Every figure comes from the run log."));
+  assert.equal(html, renderReport(trial(), TEMPLATE));
+});
+
+test("every th has a scope", () => {
+  const html = renderReport(trial(), TEMPLATE);
+  for (const m of html.matchAll(/<th\b[^>]*>/g)) assert.match(m[0], /scope="col"/);
+  for (const m of renderIndex([]).matchAll(/<th\b[^>]*>/g)) assert.match(m[0], /scope="col"/);
+});
+
+test("zero-flag night shows every fixed empty line", () => {
+  const html = renderReport(buildNightJson(mk([["10:00:00", "system", "run_start", undefined, { target: "r" }], ["10:01:00", "system", "run_summary", undefined, {}]]), META), TEMPLATE);
+  assert.ok(html.includes("No flags were worked tonight."));
+  assert.ok(html.includes("No flags to show on the timeline."));
+  assert.ok(html.includes("Scout skipped no flags tonight.") && html.includes("Skipped by Scout (0)"));
+  assert.ok(html.includes("<b>0</b><span>flags worked</span>"));
+  assert.ok(!html.includes("<table"));
+  assert.ok(!html.includes("{{"));
+});
+
+test("header names one repo, several repos or none", () => {
+  const one = renderReport(trial(), TEMPLATE);
+  assert.ok(one.includes("· repo grafana-go ·") && !one.includes("repos grafana-go"));
+  const three = buildNightJson(mk([["10:00:00", "system", "run_start", undefined, { target: "a" }], ["10:01:00", "system", "run_start", undefined, { target: "b" }], ["10:02:00", "system", "run_start", undefined, { target: "c" }]]), META);
+  const html = renderReport(three, TEMPLATE);
+  assert.ok(html.includes("· repos a, b, c ·") && html.includes("repo b") === false);
+  assert.ok(html.includes("Repo switch") === false);
+  const none = renderReport(buildNightJson(mk([["10:00:00", "system", "step_start", "x"]]), META), TEMPLATE);
+  assert.ok(none.includes("no repo recorded"));
+});
+
+test("timeline shows interruptions, rate-limit waits and repo switches only when they exist", () => {
+  const html = renderReport(
+    buildNightJson(mk([
+      ["10:00:00", "system", "run_start", undefined, { target: "a" }],
+      ["10:00:01", "scout", "queue_entry", "f", { decision: "queued" }],
+      ["10:00:02", "surgeon", "tirion_call", "f"],
+      ["10:05:00", "system", "limit_pause", undefined, { waitSec: 120 }],
+      ["10:10:00", "system", "run_start", undefined, { target: "b" }],
+      ["10:20:00", "system", "supervisor_restart"],
+      ["10:25:00", "court", "court_verdict", "f", { outcome: "ready", failedChecks: [] }],
+    ]), META),
+    TEMPLATE,
+  );
+  assert.ok(html.includes("Interrupted → resumed") && html.includes("Rate-limit wait") && html.includes("Repo switch"));
+  assert.ok(html.includes("bar-gap") && html.includes("bar-wait") && html.includes("bar-switch"));
+  assert.ok(html.includes("1 interruption and 1 rate-limit wait (2m 0s)."));
+  assert.ok(html.includes("1 · f"));
+  assert.ok(html.includes("<b>1</b><span>interruption</span>") && html.includes("1 interruption, recovered automatically"));
+});
+
+test("data is escaped and only https links become links", () => {
+  const night = trial();
+  night.flags[0]!.flag = "<b>x</b>";
+  night.flags[0]!.prUrl = "javascript:alert(1)";
+  night.links.rawLog = "javascript:alert(2)";
+  const html = renderReport(night, TEMPLATE);
+  assert.ok(html.includes("&lt;b&gt;x&lt;/b&gt;") && !html.includes("<b>x</b>"));
   assert.ok(!html.includes('href="javascript:'));
-  assert.ok(html.includes("javascript:alert(1)")); // shown as inert text
-  assert.ok(html.includes('<a href="https://example.com/v1">'));
-  assert.ok(html.includes("seg-ready") && html.includes("seg-wait") && html.includes("seg-gap") && html.includes("seg-switch"));
-  assert.ok(html.includes("interrupted → resumed"));
-  assert.ok(html.includes("repo: repo-b") && html.includes("general"));
-  assert.ok(!/\{\{|<!--each|<!--empty/.test(html));
-  assert.equal(html, renderReport(NIGHT, TEMPLATE)); // deterministic
 });
 
-test("renderReport groups skipped flags, shows the tile subtitle and caps actions", () => {
-  const html = renderReport({ ...NIGHT, actions: Array.from({ length: 11 }, (_, i) => `act${i}`) }, TEMPLATE);
-  assert.ok(html.includes("3 skipped by Scout"));
-  assert.ok(html.includes("flag name not supported (2)") && html.includes("baseline not usable (1)"));
-  assert.ok(html.includes("repo-a / s1"));
-  assert.ok(html.includes("act7") && !html.includes("act8"));
-  assert.ok(html.includes("and 3 more in the report"));
-  assert.ok(renderReport({ ...NIGHT, skipped: [] }, TEMPLATE).includes("No flags skipped by Scout"));
-});
-
-test("renderSlack caps held flags and actions and mentions skipped count", () => {
-  const held = Array.from({ length: 7 }, (_, i) => ({ ...NIGHT.held[0]!, flag: `h${i}`, anchor: `held-h${i}` }));
-  const text = renderSlack({ ...NIGHT, held, actions: Array.from({ length: 6 }, (_, i) => `act${i}`) }, "https://r/");
-  assert.ok(text.includes("h4") && !text.includes("- h5"));
-  assert.ok(text.includes("and 2 more, see the report") && text.includes("and 1 more, see the report"));
-  assert.ok(text.includes("3 flags skipped by Scout"));
-});
-
-test("renderReport shows the fixed empty lines", () => {
-  const html = renderReport({ ...NIGHT, ready: [], held: [], actions: [], knowledge: [], timeline: { ...NIGHT.timeline, segments: [] } }, TEMPLATE);
-  assert.ok(html.includes("No held flags tonight"));
-  assert.ok(html.includes("No PRs ready tonight"));
+test("run details list the fixed labels in order", () => {
+  const html = renderReport(trial(), TEMPLATE);
+  const labels = ["Flags queued", "Left in queue", "Tirion calls", "Court send-backs", "Interruptions", "Rate-limit pauses", "Cost", "Why the run ended"];
+  const at = labels.map((l) => html.indexOf(`<div class="lbl">${l}</div>`));
+  assert.ok(at.every((n, i) => n > 0 && (i === 0 || n > at[i - 1]!)));
+  assert.ok(html.includes("0 (0s)") && html.includes("Not tracked"));
+  assert.equal(hms(1929), "32m 9s");
 });
 
 test("template is self-contained: no http://, scripts or external src/href", () => {
@@ -105,20 +144,21 @@ test("template is self-contained: no http://, scripts or external src/href", () 
   assert.ok(!/<script/i.test(TEMPLATE));
   assert.ok(!/https:\/\//.test(TEMPLATE));
   assert.ok(!/@import|url\(/i.test(TEMPLATE));
-  for (const m of TEMPLATE.matchAll(/\b(?:src|href)="([^"]*)"/g)) assert.match(m[1]!, /^(\{\{[\w.]+\}\}|#.*)$/);
+  for (const m of TEMPLATE.matchAll(/\b(?:src|href)="([^"]*)"/g)) assert.match(m[1]!, /^\{\{[\w.]+\}\}$/);
 });
 
-test("renderSlack gives plain text with anchors and never needs the network", () => {
-  const text = renderSlack(NIGHT, "https://reports.example/2026-12-19/");
+test("renderSlack links held flags to the report anchor and ready PRs to their URL", () => {
+  const text = renderSlack(trial(), "https://reports.example/2026-12-19/");
   assert.ok(text.startsWith("Sundown nightly report 2026-12-19: Completed with issues\n"));
-  assert.ok(text.includes("3 flags processed, 1 PRs ready, 2 held or failed"));
-  assert.ok(text.includes("- repo-a / alpha: https://github.com/o/r/pull/7"));
-  assert.ok(text.includes("- beta (build <b>broke</b>): https://reports.example/2026-12-19/#held-beta"));
-  assert.ok(text.includes("- Review alpha"));
+  assert.ok(text.includes("2 flags processed, 1 PRs ready, 1 held or failed"));
+  assert.ok(text.includes("- grafana-go / readyFlag: https://github.com/o/r/pull/7"));
+  assert.ok(text.includes("https://reports.example/2026-12-19/#flag-usesessionstorageforredirection"));
+  assert.ok(text.includes("- Review readyFlag"));
+  assert.ok(text.includes("4 flags skipped by Scout"));
   assert.ok(text.trimEnd().endsWith("Full report: https://reports.example/2026-12-19/"));
 });
 
-test("renderIndex lists newest first and escapes", () => {
+test("renderIndex lists newest first, escapes, and uses status pills", () => {
   const html = renderIndex([
     { date: "2026-12-18", status: "completed", ready: 1, held: 0, href: "2026-12-18/index.html" },
     { date: "2026-12-19", status: "stopped", ready: 0, held: 2, href: "javascript:x" },
@@ -127,6 +167,7 @@ test("renderIndex lists newest first and escapes", () => {
   assert.ok(html.indexOf("2026-12-19") < html.indexOf("2026-12-18"));
   assert.ok(html.includes('<a href="2026-12-18/index.html">'));
   assert.ok(!html.includes("javascript:"));
-  assert.ok(html.includes("&lt;i&gt;"));
+  assert.ok(html.includes("&lt;i&gt;") && html.includes('class="pill stopped"'));
   assert.ok(!html.includes("<script"));
+  assert.ok(renderIndex([]).includes("No nights recorded"));
 });

@@ -1,21 +1,19 @@
 // Fixed-template renderer: a tiny deterministic engine, a Slack text renderer (never sends) and the nights index.
-import type { NightJson, NightStatus } from "./nightJson.ts";
-import { slug } from "./nightJson.ts";
+import type { NightFlag, NightJson, NightStatus } from "./nightJson.ts";
+import { buildView, hms, safeHref } from "./view.ts";
 
 export function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
-type Node =
-  | { t: "text"; s: string }
-  | { t: "var"; p: string }
-  | { t: "each" | "empty"; p: string; body: Node[] };
+type BlockKind = "each" | "empty" | "if";
+type Node = { t: "text"; s: string } | { t: "var"; p: string } | { t: BlockKind; p: string; body: Node[] };
 
-const TOKEN = /<!--each ([\w.]+)-->|<!--empty ([\w.]+)-->|<!--\/(each|empty)-->|\{\{\s*([\w.]+)\s*\}\}/g;
+const TOKEN = /<!--(each|empty|if) ([\w.]+)-->|<!--\/(each|empty|if)-->|\{\{\s*([\w.]+)\s*\}\}/g;
 
 function parse(template: string): Node[] {
   const root: Node[] = [];
-  const stack: { kind: "each" | "empty"; body: Node[] }[] = [];
+  const stack: { kind: BlockKind; body: Node[] }[] = [];
   let out = root;
   let last = 0;
   for (const m of template.matchAll(TOKEN)) {
@@ -23,11 +21,10 @@ function parse(template: string): Node[] {
     last = m.index + m[0].length;
     if (m[4] !== undefined) {
       out.push({ t: "var", p: m[4] });
-    } else if (m[1] !== undefined || m[2] !== undefined) {
-      const kind = m[1] !== undefined ? "each" : "empty";
+    } else if (m[1] !== undefined) {
       const body: Node[] = [];
-      out.push({ t: kind, p: (m[1] ?? m[2])!, body });
-      stack.push({ kind, body: out });
+      out.push({ t: m[1] as BlockKind, p: m[2]!, body });
+      stack.push({ kind: m[1] as BlockKind, body: out });
       out = body;
     } else {
       const top = stack.pop();
@@ -40,15 +37,19 @@ function parse(template: string): Node[] {
   return root;
 }
 
-function lookup(path: string, root: unknown, item: unknown, hasItem: boolean): unknown {
+interface Scope {
+  root: unknown;
+  item: unknown;
+  hasItem: boolean;
+}
+
+function lookup(path: string, scope: Scope): unknown {
   const parts = path.split(".");
-  let cur: unknown;
+  let cur: unknown = scope.root;
   if (parts[0] === "item") {
-    if (!hasItem) throw new Error(`unknown placeholder: ${path}`);
-    cur = item;
+    if (!scope.hasItem) throw new Error(`unknown placeholder: ${path}`);
+    cur = scope.item;
     parts.shift();
-  } else {
-    cur = root;
   }
   for (const p of parts) {
     if (cur === null || typeof cur !== "object" || !Object.hasOwn(cur, p)) throw new Error(`unknown placeholder: ${path}`);
@@ -58,156 +59,109 @@ function lookup(path: string, root: unknown, item: unknown, hasItem: boolean): u
   return cur;
 }
 
-function run(nodes: Node[], root: unknown, item: unknown, hasItem: boolean): string {
+function renderVar(path: string, scope: Scope): string {
+  const v = lookup(path, scope);
+  if (v === null) return "—";
+  if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return esc(String(v));
+  throw new Error(`placeholder is not a scalar: ${path}`);
+}
+
+function truthy(v: unknown): boolean {
+  return Array.isArray(v) ? v.length > 0 : Boolean(v);
+}
+
+function renderBlock(n: Extract<Node, { body: Node[] }>, scope: Scope): string {
+  const v = lookup(n.p, scope);
+  if (n.t === "if") return truthy(v) ? run(n.body, scope) : "";
+  if (!Array.isArray(v)) throw new Error(`not a list: ${n.p}`);
+  if (n.t === "empty") return v.length === 0 ? run(n.body, scope) : "";
+  return v.map((it) => run(n.body, { root: scope.root, item: it, hasItem: true })).join("");
+}
+
+function run(nodes: Node[], scope: Scope): string {
   let out = "";
   for (const n of nodes) {
-    if (n.t === "text") {
-      out += n.s;
-    } else if (n.t === "var") {
-      const v = lookup(n.p, root, item, hasItem);
-      if (v === null) out += "—";
-      else if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") out += esc(String(v));
-      else throw new Error(`placeholder is not a scalar: ${n.p}`);
-    } else {
-      const list = lookup(n.p, root, item, hasItem);
-      if (!Array.isArray(list)) throw new Error(`not a list: ${n.p}`);
-      if (n.t === "each") for (const it of list) out += run(n.body, root, it, true);
-      else if (list.length === 0) out += run(n.body, root, item, hasItem);
-    }
+    if (n.t === "text") out += n.s;
+    else if (n.t === "var") out += renderVar(n.p, scope);
+    else out += renderBlock(n, scope);
   }
   return out;
 }
 
-/** Fill a template: {{path}} (escaped), <!--each list-->…<!--/each-->, <!--empty list-->…<!--/empty-->. Unknown paths throw. */
+/** Fill a template: {{path}} (escaped), <!--each list-->…<!--/each-->, <!--empty list-->…<!--/empty-->, <!--if path-->…<!--/if-->. Unknown paths throw. */
 export function renderTemplate(template: string, data: unknown): string {
-  return run(parse(template), data, undefined, false);
-}
-
-const STATUS_LABEL: Record<NightStatus, string> = { completed: "Completed", completed_with_issues: "Completed with issues", stopped: "Stopped" };
-
-function isHttps(u: string): boolean {
-  try {
-    return new URL(u).protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
-function linkView(value: string | null, label?: string) {
-  const links = value !== null && isHttps(value) ? [{ url: value, label: label ?? value }] : [];
-  const plain = value !== null && links.length === 0 ? [{ text: value }] : [];
-  return { links, plain, any: [...links, ...plain] };
-}
-
-function hms(sec: number | null): string {
-  if (sec === null) return "—";
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m` : m > 0 ? `${m}m ${Math.floor(sec % 60)}s` : `${Math.floor(sec)}s`;
-}
-
-function timelineView(night: NightJson) {
-  const segs = night.timeline.segments;
-  const markers = segs.filter((s) => s.kind === "repoSwitch").length;
-  const MARK = 0.4;
-  const dur = (s: (typeof segs)[number]) => (s.kind === "repoSwitch" ? 0 : Math.max(0, Date.parse(s.endIso) - Date.parse(s.startIso)));
-  const total = segs.reduce((n, s) => n + dur(s), 0);
-  const room = Math.max(0, 100 - MARK * markers);
-  return segs.map((s) => {
-    const cls =
-      s.kind === "flag" ? `seg-${s.outcome ?? "held"}` : s.kind === "wait" ? "seg-wait" : s.kind === "gap" ? "seg-gap" : "seg-switch";
-    const widthPct = s.kind === "repoSwitch" ? MARK : total > 0 ? Math.round((dur(s) / total) * room * 100) / 100 : 0;
-    const title = s.kind === "repoSwitch" ? `${s.label} at ${s.startIso}` : `${s.label} (${s.startIso} to ${s.endIso})`;
-    return { cls, widthPct, title, label: s.label };
-  });
-}
-
-const MAX_ACTIONS = 8;
-const SLACK_MAX = 5;
-
-function skippedGroups(night: NightJson) {
-  const groups = new Map<string, string[]>();
-  for (const s of night.skipped) {
-    const names = groups.get(s.reason) ?? [];
-    names.push(s.repo ? `${s.repo} / ${s.flag}` : s.flag);
-    groups.set(s.reason, names);
-  }
-  return [...groups].sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1)).map(([reason, flags]) => ({ reason, count: flags.length, flags }));
+  return run(parse(template), { root: data, item: undefined, hasItem: false });
 }
 
 export function renderReport(night: NightJson, template: string): string {
-  const view = {
-    ...night,
-    actions: night.actions.length > MAX_ACTIONS ? [...night.actions.slice(0, MAX_ACTIONS), `and ${night.actions.length - MAX_ACTIONS} more in the report`] : night.actions,
-    skippedGroups: skippedGroups(night),
-    statusLabel: STATUS_LABEL[night.status],
-    tilesText: { duration: hms(night.tiles.durationSec), skipped: `${night.skipped.length} skipped by Scout` },
-    segments: timelineView(night),
-    ready: night.ready.map((r) => ({ ...r, pr: linkView(r.prUrl, `PR #${/\/pull\/(\d+)/.exec(r.prUrl ?? "")?.[1] ?? "?"}`) })),
-    knowledge: night.knowledge.map((k) => ({ ...k, tag: k.scope === "repo" ? `repo: ${k.repo ?? "unknown"}` : "general" })),
-    metricsText: { cost: night.metrics.costUsd === null ? null : night.metrics.costUsd.toFixed(2), wait: hms(night.metrics.limitWaitSec) },
-    footer: [
-      { label: "Raw log", ...linkView(night.links.rawLog) },
-      { label: "Config", ...linkView(night.links.config) },
-      { label: "Version", ...linkView(night.links.version) },
-    ],
-  };
-  return renderTemplate(template, view);
+  return renderTemplate(template, buildView(night));
+}
+
+const STATUS_LABEL: Record<NightStatus, string> = { completed: "Completed", completed_with_issues: "Completed with issues", stopped: "Stopped" };
+const SLACK_MAX = 5;
+
+function slackActions(night: NightJson): string[] {
+  const held = night.flags.filter((f) => f.outcome !== "ready").map((f) => `Decide ${f.flag}: ${f.holdKey ?? "no reason logged"}`);
+  return [...held, ...night.flags.filter((f) => f.outcome === "ready").map((f) => `Review ${f.flag}`)];
+}
+
+function slackReady(f: NightFlag): string {
+  return `- ${f.repo ? `${f.repo} / ` : ""}${f.flag}: ${f.prUrl ?? "no PR link logged"}`;
+}
+
+function slackHeld(f: NightFlag, reportUrl: string): string {
+  return `- ${f.flag}${f.holdKey ? ` (${f.holdKey})` : ""}: ${reportUrl}#flag-${f.slug}`;
+}
+
+function capped(items: string[]): string[] {
+  const shown = items.slice(0, SLACK_MAX);
+  return items.length > SLACK_MAX ? [...shown, `and ${items.length - SLACK_MAX} more, see the report`] : shown;
 }
 
 export function renderSlack(night: NightJson, reportUrl: string): string {
   const t = night.tiles;
+  const ready = night.flags.filter((f) => f.outcome === "ready");
+  const held = night.flags.filter((f) => f.outcome !== "ready");
+  const actions = slackActions(night);
   const out: string[] = [
     `Sundown nightly report ${night.date ?? "(date unknown)"}: ${STATUS_LABEL[night.status]}`,
-    `${t.flagsProcessed} flags processed, ${t.prsReady} PRs ready, ${t.held} held or failed, ${t.interruptionsRecovered} interruptions recovered, duration ${hms(t.durationSec)}`,
+    `${t.flagsWorked} flags processed, ${t.prsReady} PRs ready, ${t.held} held or failed, ${t.interruptions} interruptions recovered, duration ${hms(t.durationSec)}`,
   ];
-  if (night.ready.length) {
-    out.push("", "Ready for review:");
-    for (const r of night.ready) out.push(`- ${r.repo ? `${r.repo} / ` : ""}${r.flag}: ${r.prUrl ?? "no PR link logged"}`);
-  }
-  if (night.held.length) {
-    out.push("", "Held:");
-    for (const h of night.held.slice(0, SLACK_MAX)) out.push(`- ${h.flag}${h.reason ? ` (${h.reason})` : ""}: ${reportUrl}#${h.anchor || `held-${slug(h.flag)}`}`);
-    if (night.held.length > SLACK_MAX) out.push(`and ${night.held.length - SLACK_MAX} more, see the report`);
-  }
-  if (night.actions.length) {
-    out.push("", "Recommended actions:");
-    for (const a of night.actions.slice(0, SLACK_MAX)) out.push(`- ${a}`);
-    if (night.actions.length > SLACK_MAX) out.push(`and ${night.actions.length - SLACK_MAX} more, see the report`);
-  }
+  if (ready.length) out.push("", "Ready for review:", ...ready.map(slackReady));
+  if (held.length) out.push("", "Held:", ...capped(held.map((f) => slackHeld(f, reportUrl))));
+  if (actions.length) out.push("", "Recommended actions:", ...capped(actions.map((a) => `- ${a}`)));
   if (night.skipped.length) out.push("", `${night.skipped.length} flags skipped by Scout (see the report)`);
   out.push("", `Full report: ${reportUrl}`);
   return out.join("\n") + "\n";
 }
 
-const INDEX_CSS = `:root{--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--bg:#f6f8fa;--accent:#0969da;--ok:#1a7f37;--warn:#bf8700;--bad:#cf222e}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
-main{max-width:1040px;margin:0 auto;padding:20px 16px 40px}h1{font-size:22px;margin:0 0 12px}a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
-.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line)}th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line)}
-th{background:var(--bg);font-size:12px;color:var(--muted)}.completed{color:var(--ok)}.completed_with_issues{color:var(--warn)}.stopped{color:var(--bad)}
-@media print{body{background:#fff}main{max-width:none;padding:0}}`;
-
-function safeHref(h: string): string | null {
-  if (isHttps(h)) return h;
-  return /^[A-Za-z0-9_.\-/#]+$/.test(h) ? h : null;
-}
+const INDEX_CSS = `:root{--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--band:#f3f4f6;--ok:#1a7f37;--warn:#9a6700;--bad:#cf222e}
+*{box-sizing:border-box}body{margin:0;background:#fff;color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+main{max-width:860px;margin:0 auto;padding:24px 16px 40px}h1{font-size:24px;margin:0 0 12px;padding-bottom:12px;border-bottom:4px solid var(--fg)}
+a{color:var(--fg)}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}
+th{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.pill{display:inline-block;padding:1px 10px;border-radius:999px;font-size:12px;font-weight:700;color:#fff}
+.completed{background:var(--ok)}.completed_with_issues{background:var(--warn)}.stopped{background:var(--bad)}.unknown{background:var(--muted)}
+@media print{main{max-width:none;padding:0}}`;
 
 export function renderIndex(nights: { date: string; status: string; ready: number; held: number; href: string }[]): string {
   const sorted = [...nights].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
   const rows = sorted.map((n) => {
     const href = safeHref(n.href);
-    const label = (STATUS_LABEL as Record<string, string>)[n.status] ?? n.status;
-    const cls = /^[a-z_]+$/.test(n.status) ? n.status : "";
-    return `<tr><td>${href ? `<a href="${esc(href)}">${esc(n.date)}</a>` : esc(n.date)}</td><td class="${cls}">${esc(label)}</td><td>${n.ready}</td><td>${n.held}</td></tr>`;
+    const known = Object.hasOwn(STATUS_LABEL, n.status);
+    const label = known ? STATUS_LABEL[n.status as NightStatus] : n.status;
+    const date = href ? `<a href="${esc(href)}">${esc(n.date)}</a>` : esc(n.date);
+    return `<tr><td>${date}</td><td><span class="pill ${known ? n.status : "unknown"}">${esc(label)}</span></td><td>${n.ready}</td><td>${n.held}</td></tr>`;
   });
+  const none = rows.length === 0 ? "<p>No nights recorded</p>" : "";
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sundown · Nightly Reports</title>
 <style>${INDEX_CSS}</style></head><body><main>
 <h1>Sundown · Nightly Reports</h1>
-<div class="scroll"><table><thead><tr><th>Date</th><th>Status</th><th>PRs ready</th><th>Held or failed</th></tr></thead><tbody>
+<div class="scroll"><table><thead><tr><th scope="col">Date</th><th scope="col">Status</th><th scope="col">PRs ready</th><th scope="col">Held or failed</th></tr></thead><tbody>
 ${rows.join("\n")}
 </tbody></table></div>
-${rows.length === 0 ? "<p>No nights recorded</p>" : ""}
+${none}
 </main></body></html>
 `;
 }

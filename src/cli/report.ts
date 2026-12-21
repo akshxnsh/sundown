@@ -1,14 +1,14 @@
 // Morning Report CLI: run log in, night.json + index.html + slack.txt out, then runs/index.html. No network, nothing is sent.
 import { parseArgs } from "node:util";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readLogLines } from "../editor/facts.ts";
-import type { Lesson } from "../crew/lessons.ts";
 import { buildNightJson } from "../report/nightJson.ts";
 import type { NightJson } from "../report/nightJson.ts";
 import { renderIndex, renderReport, renderSlack } from "../report/render.ts";
-import { resolveInside, safeSessionId } from "../validate.ts";
+import { resolveInside } from "../validate.ts";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TEMPLATE = fileURLToPath(new URL("../report/report-template.html", import.meta.url));
@@ -25,29 +25,6 @@ function nightDate(logPath: string, firstTs?: string): string {
   const d = firstTs?.slice(0, 10) ?? "";
   if (DATE_RE.test(d)) return d;
   throw new Error("cannot determine the night's date from the log path or its first event");
-}
-
-/** Lessons the run wrote to runs/crew/<runId>/lessons.jsonl; a missing file or torn line is skipped. */
-function readLessons(runsRoot: string, runId: string | undefined): Lesson[] {
-  if (!runId) return [];
-  let file: string;
-  try {
-    file = resolveInside(runsRoot, join(runsRoot, "crew", safeSessionId(runId), "lessons.jsonl"));
-  } catch {
-    return [];
-  }
-  if (!existsSync(file)) return [];
-  const out: Lesson[] = [];
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const r = JSON.parse(line) as Record<string, unknown>;
-      if (typeof r.flag === "string" && typeof r.check === "string" && typeof r.text === "string") out.push({ flag: r.flag, check: r.check, text: r.text });
-    } catch {
-      // torn line
-    }
-  }
-  return out;
 }
 
 function writeRunsIndex(runsRoot: string): string {
@@ -68,7 +45,17 @@ function writeRunsIndex(runsRoot: string): string {
   return file;
 }
 
-export function runReport(a: { log: string; out?: string; reportUrl?: string; cwd?: string }): ReportResult {
+/** The short git commit of the working tree, or null when git cannot say. */
+export function gitCommit(cwd: string): string | null {
+  try {
+    const out = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return out === "" ? null : out;
+  } catch {
+    return null;
+  }
+}
+
+export function runReport(a: { log: string; out?: string; reportUrl?: string; cwd?: string; commit?: (cwd: string) => string | null }): ReportResult {
   const cwd = a.cwd ?? process.cwd();
   const logPath = resolveInside(cwd, a.log);
   if (!logPath.endsWith(".jsonl") || !existsSync(logPath) || !statSync(logPath).isFile()) {
@@ -80,7 +67,7 @@ export function runReport(a: { log: string; out?: string; reportUrl?: string; cw
   const runsRoot = dirname(outDir);
   const config = join(cwd, "sundown.targets.yml");
   const night = buildNightJson(lines, {
-    lessons: readLessons(dirname(dirname(logPath)), lines[0]?.event.runId),
+    version: (a.commit ?? gitCommit)(cwd) ?? "not recorded",
     date,
     rawLog: relative(outDir, logPath).split("\\").join("/"),
     ...(existsSync(config) ? { configPath: "sundown.targets.yml" } : {}),
