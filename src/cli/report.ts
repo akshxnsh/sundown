@@ -46,6 +46,14 @@ function writeRunsIndex(runsRoot: string): string {
 
 const SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
+/** Text after `prefix` (trimmed), or undefined when absent, empty, or spanning several lines. */
+function afterPrefix(text: string, prefix: string): string | undefined {
+  if (!text.startsWith(prefix)) return undefined;
+  const rest = text.slice(prefix.length);
+  if (rest.length === 0 || /[\n\r\u2028\u2029]/.test(rest)) return undefined;
+  return rest.trim();
+}
+
 function readTrim(file: string): string {
   return readFileSync(file, "utf8").trim();
 }
@@ -54,9 +62,9 @@ function readTrim(file: string): string {
 function gitDirOf(cwd: string): string {
   const dot = resolveInside(cwd, ".git");
   if (statSync(dot).isDirectory()) return dot;
-  const m = /^gitdir:\s*(.+)$/.exec(readTrim(dot));
-  if (!m) throw new Error("unrecognised .git file");
-  return resolve(cwd, m[1]!.trim());
+  const target = afterPrefix(readTrim(dot), "gitdir:");
+  if (target === undefined) throw new Error("unrecognised .git file");
+  return resolve(cwd, target);
 }
 
 function refFromPacked(commonDir: string, ref: string): string | undefined {
@@ -78,9 +86,9 @@ export function gitCommit(cwd: string): string | undefined {
     const commonDir = existsSync(commonFile) ? resolve(gitDir, readTrim(commonFile)) : gitDir;
     const head = readTrim(join(gitDir, "HEAD"));
     let sha: string | undefined = head;
-    const ref = /^ref:\s*(.+)$/.exec(head);
-    if (ref) {
-      const name = safeRef(ref[1]!.trim());
+    const refName = afterPrefix(head, "ref:");
+    if (refName !== undefined) {
+      const name = safeRef(refName);
       const candidates = [resolveInside(commonDir, name), resolveInside(gitDir, name)];
       const file = candidates.find((f) => existsSync(f) && statSync(f).isFile());
       sha = file ? readTrim(file) : refFromPacked(commonDir, name);
