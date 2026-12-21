@@ -410,3 +410,30 @@ test("report url appears only after a successful publish", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// ---- hiddenByReset: does ?since= actually hide something? ----
+test("liveView: without ?since= the view has no hiddenByReset key", async () => {
+  const root = lvRoot();
+  lvRun(root, "run-one-1", STARTED, 3);
+  const { json } = await lvState({ root, liveView: true });
+  assert.equal(json.view.runId, "run-one-1");
+  assert.equal("hiddenByReset" in json.view, false);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("liveView: a ?since= after the only run's start gives the unchanged empty response", async () => {
+  const root = lvRoot();
+  lvRun(root, "run-one-1", STARTED, 3);
+  const { json } = await lvState({ root, liveView: true }, `/api/state?since=${encodeURIComponent(at("01:00"))}`);
+  assert.deepEqual(json, { view: { live: false, idle: true, runId: null, startedAt: null, finishedAt: null, liveReason: null }, empty: true });
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("liveView: a ?since= before the run's start serves it with hiddenByReset false", async () => {
+  const root = lvRoot();
+  lvRun(root, "run-one-1", STARTED, 3);
+  const { json } = await lvState({ root, liveView: true }, `/api/state?since=${encodeURIComponent("2026-12-20T23:00:00.000Z")}`);
+  assert.equal(json.view.runId, "run-one-1");
+  assert.equal((json.view as { hiddenByReset?: boolean }).hiddenByReset, false);
+  rmSync(root, { recursive: true, force: true });
+});

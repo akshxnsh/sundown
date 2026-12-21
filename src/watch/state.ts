@@ -515,7 +515,7 @@ function verdictText(flag: string, d: Data): string {
     case "ready":
       return `Court approved ${flag}: ready to merge`;
     case "held":
-      return `Court held ${flag}${str(d.reason) ? `: ${str(d.reason)}` : ""}`;
+      return `Court held ${flag}${shortReason(d.reason) ? `: ${shortReason(d.reason)}` : ""}`;
     case "retry":
       return `Court asked for another pass on ${flag}${names(d.failedChecks) ? ` (failed: ${names(d.failedChecks)})` : ""}`;
     default:
@@ -534,6 +534,12 @@ function restartText(d: Data): string {
 function humanize(event: string): string {
   const t = event.replace(/_/g, " ");
   return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/** The first non-empty line of a reason, cut to 160 chars, so test output never floods the timeline. */
+function shortReason(v: unknown): string | undefined {
+  const line = str(v)?.split(/[\r\n]+/).map((l) => l.trim()).find((l) => l !== "");
+  return line !== undefined && line.length > 160 ? `${line.slice(0, 160)}…` : line;
 }
 
 /** Plain-sentence text for a timeline line, or undefined to leave the event out. */
@@ -572,7 +578,7 @@ function timelineText(e: LogEvent, d: Data, c: Ctx): string | undefined {
       return `Court sent ${flag} back to Surgeon${checks ? `: ${checks}` : ""}`;
     }
     case "send_back_reason":
-      return `Court's reason for sending ${flag} back: ${str(d.reason) ?? "not given"}`;
+      return `Court's reason for sending ${flag} back: ${shortReason(d.reason) ?? "not given"}`;
     case "lesson_written":
       return `Court saved a lesson about ${str(d.check) ?? "this check"} from ${flag}`;
     case "lessons_used": {
@@ -616,8 +622,20 @@ function timelineText(e: LogEvent, d: Data, c: Ctx): string | undefined {
       return "Run resumed after a restart";
     case "supervisor_restart":
       return restartText(d);
-    case "supervisor_end":
-      return `Supervisor finished (${str(d.reason) ?? "ended"})`;
+    case "supervisor_start": // written late, at restart time, so it would read as a second start
+    case "night_repo_start": // the run_start / run_resume / night_end lines already say these
+    case "night_repo_done":
+      return undefined;
+    case "testMedic_summary":
+      return `Test Medic wrote its summary for ${flag}`;
+    case "supervisor_publish":
+      return d.ok === true ? "Morning Report published" : "Publishing the Morning Report failed";
+    case "supervisor_archive":
+      return d.ok === true ? "Night log archived" : "Archiving the night log failed";
+    case "supervisor_end": {
+      const restarts = num(d.restarts) ?? 0;
+      return `Night supervisor finished${restarts > 0 ? ` (${restarts} restart${restarts === 1 ? "" : "s"})` : ""}`;
+    }
     case "run_summary":
       return `Run finished: ${num(d.ready) ?? c.state.counts.ready} ready, ${num(d.held) ?? 0} held, ${num(d.send_backs) ?? c.state.counts.sendBacks} send-back${num(d.send_backs) === 1 ? "" : "s"}`;
     case "night_end":

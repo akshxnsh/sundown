@@ -44,6 +44,8 @@ export interface WatchView {
   /** Absent on the empty (no run) view. */
   workerDown?: boolean;
   restart?: { attempt: number | null; backoffSec: number | null; at: string } | null;
+  /** Set only on a served run's view for a valid ?since=: true when that reset hides the run otherwise served. Absent on the empty view. */
+  hiddenByReset?: boolean;
 }
 
 export interface WatchServer {
@@ -334,13 +336,13 @@ function reportOf(tail: Tail, state: WatchState): { url: string } | null {
   return date ? { url: `${DEFAULT_PAGES_URL}runs/${date}/` } : null;
 }
 
-async function buildState(opts: WatchOptions, runsDir: string, tail: Tail): Promise<unknown> {
+async function buildState(opts: WatchOptions, runsDir: string, tail: Tail, hiddenByReset?: boolean): Promise<unknown> {
   advance(runsDir, tail);
   const state = reduceEvents(tail.events, { runId: tail.runId, now: (opts.now ?? (() => new Date()))() });
   const logMtime = mtimeOf(runsDir, tail.logFile);
   const runs = await omegaRuns(runsDir, tail.runId);
   return {
-    ...(opts.liveView ? { view: viewOf(opts, runsDir, tail, state, logMtime, runs) } : {}),
+    ...(opts.liveView ? { view: { ...viewOf(opts, runsDir, tail, state, logMtime, runs), ...(hiddenByReset === undefined ? {} : { hiddenByReset }) } } : {}),
     ...state,
     report: reportOf(tail, state),
     logUpdatedAt: logMtime >= 0 ? new Date(logMtime).toISOString() : null,
@@ -376,10 +378,17 @@ export async function startWatchServer(opts: WatchOptions): Promise<WatchServer>
   };
 
   const api = async (res: ServerResponse, url: string): Promise<void> => {
-    const t = current(opts.liveView ? sinceOf(url) : undefined);
+    const sinceMs = opts.liveView ? sinceOf(url) : undefined;
+    const t = current(sinceMs);
+    // pickRun only reads, so asking it again without the reset leaves the cached tail alone.
+    let hiddenByReset: boolean | undefined;
+    if (sinceMs !== undefined && t) {
+      const unfiltered = pickRun(runsDir, wanted);
+      hiddenByReset = unfiltered !== undefined && unfiltered !== t.runId;
+    }
     if (!t && opts.liveView) return send(res, 200, "application/json", JSON.stringify({ view: EMPTY_VIEW, empty: true }));
     if (!t) return send(res, 404, "application/json", '{"error":"no run found"}');
-    send(res, 200, "application/json", JSON.stringify(await buildState(opts, runsDir, t)));
+    send(res, 200, "application/json", JSON.stringify(await buildState(opts, runsDir, t, hiddenByReset)));
   };
 
   const server = createServer((req, res) => {
