@@ -184,3 +184,6 @@ With `scoutGraph` on, Scout's scan of a repo is an Omega workflow with one check
 
 ## 2026-12-21 Omega v2, Phase 7: docs
 README and night runbook now describe the Omega graph per flag, supervised Tirion workers, the run store, Scout's resumable scan, the switches in `sundown.omega.json` with the `SUNDOWN_OMEGA_OFF=1` fallback, and the live page. Docs only, no `src/` change. Written with Claude Code.
+
+## 2026-12-21 Omega v2, Phase 8: preflight fails on a shallow clone
+A shallow Mattermost clone (52 commits) made Scout's git-history flag age unknown, so every flag was held ("age unknown: no age source"). Found in the first real Mattermost run; fixed by `git fetch --unshallow` (now 24,530 commits). Preflight now has a `shallow[<target>]` check that fails when `git rev-parse --is-shallow-repository` prints `true`, with the fix in its detail, so it cannot happen silently on the official night. A missing clone or an unclear answer adds no result (the clone check already reports a missing clone). Code by Tirion (docs/tirion-log/*omega-p8b*); plan, prompt and review by Claude Code (written with Claude Code).
