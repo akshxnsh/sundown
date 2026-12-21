@@ -5,19 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sundown live view</title>
 <style>
-:root { --bg:#fff; --fg:#1f2328; --mut:#59636e; --line:#d8dee4; --band:#f3f4f6; --acc:#0969da; --ok:#1a7f37; --err:#cf222e; --warn:#b7791f; --okbg:#e6f4ea; --warnbg:#fdf3dc; --errbg:#fde8e8; --accbg:#ddf4ff; --mono:ui-monospace, SFMono-Regular, Consolas, monospace; }
-@media (prefers-color-scheme: dark) {
-  :root { --bg:#0d1117; --fg:#e6edf3; --mut:#9198a1; --line:#30363d; --band:#161b22; --acc:#4493f8; --ok:#3fb950; --err:#f85149; --warn:#d29922; --okbg:#12261a; --warnbg:#2b2111; --errbg:#2d1516; --accbg:#121d2f; }
-}
+:root { color-scheme: dark; --bg:#0b0d10; --surface:#12151a; --fg:#eceff3; --mut:#9aa5b1; --line:#20252c; --acc:#6cb2ff; --ok:#4ade80; --warn:#f5b544; --err:#ff7b72; --okbg:rgba(74,222,128,.14); --warnbg:rgba(245,181,68,.14); --errbg:rgba(255,123,114,.14); --accbg:rgba(108,178,255,.14); --mono:ui-monospace, SFMono-Regular, Consolas, monospace; }
 * { box-sizing: border-box; }
-body { margin:0; padding:28px 20px 48px; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-main { max-width:1000px; margin:0 auto; display:grid; grid-template-columns:minmax(0, 1fr); gap:20px; }
-header { border-bottom:4px solid var(--fg); padding-bottom:16px; }
+body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-variant-numeric:tabular-nums; }
+main { max-width:1000px; margin:0 auto; padding:32px 24px 64px; display:grid; grid-template-columns:minmax(0, 1fr); gap:36px; }
 .top { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
 h1 { font-size:28px; line-height:1.2; margin:0; }
-h2 { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--mut); margin:6px 0 8px; }
+h2 { font-size:12px; text-transform:uppercase; letter-spacing:.1em; color:var(--mut); margin:0 0 12px; }
 .mut { color:var(--mut); }
-.pill { display:inline-flex; align-items:center; gap:6px; padding:1px 10px; border-radius:999px; font-size:12px; font-weight:700; white-space:nowrap; background:var(--band); color:var(--mut); }
+.pill { display:inline-flex; align-items:center; gap:6px; padding:1px 10px; border-radius:999px; font-size:12px; font-weight:700; white-space:nowrap; background:var(--surface); color:var(--mut); }
 #pill { padding:2px 12px; font-size:13px; }
 .pill.p-ok { background:var(--okbg); color:var(--ok); }
 .pill.p-warn { background:var(--warnbg); color:var(--warn); }
@@ -25,74 +21,72 @@ h2 { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(-
 .pill.p-run { background:var(--accbg); color:var(--acc); }
 .dot { width:9px; height:9px; border-radius:50%; background:var(--mut); display:inline-block; }
 .dot.live { background:var(--ok); animation:pulse 1.4s ease-in-out infinite; }
-.sub { color:var(--mut); margin:4px 0 14px; overflow-wrap:anywhere; }
-.strip { display:flex; flex-wrap:wrap; row-gap:8px; margin-bottom:6px; }
-.strip div { padding:0 20px; border-left:1px solid var(--line); }
-.strip div:first-child { padding-left:0; border-left:0; }
-.strip b { font-size:30px; margin-right:6px; font-variant-numeric:tabular-nums; }
-.strip span { color:var(--mut); }
-.quiet { font-size:13px; color:var(--mut); }
-.bar { height:8px; background:var(--band); border:1px solid var(--line); border-radius:4px; overflow:hidden; margin:10px 0 4px; }
-.bar > div { height:100%; background:var(--fg); width:0; }
-.story { border:1px solid var(--line); border-left:6px solid var(--acc); background:var(--band); padding:14px 18px; }
-.story h2 { margin:0; font-size:11px; }
-.story p { margin:2px 0 0; font-size:21px; font-weight:600; overflow-wrap:anywhere; }
-.card { border:1px solid var(--line); border-left:6px solid var(--ok); }
+.chips { margin-left:auto; font-size:13px; color:var(--mut); overflow-wrap:anywhere; }
+.chips strong { font-weight:600; }
+#resetHint { font-size:13px; margin-top:8px; }
+.strip { display:flex; flex-wrap:wrap; gap:20px 48px; margin-top:28px; }
+.strip b { display:block; font-size:36px; font-weight:600; line-height:1.2; }
+.strip span { display:block; font-size:13px; color:var(--mut); }
+.story { border-left:3px solid var(--acc); background:var(--surface); padding:18px 22px; }
+.story h2 { margin:0 0 6px; }
+.story p { margin:0; font-size:24px; line-height:1.4; font-weight:600; overflow-wrap:anywhere; }
+.card { border-left:3px solid var(--ok); background:var(--surface); padding:6px 0; }
 .card.down { border-left-color:var(--warn); }
-.card .band { background:var(--band); padding:10px 14px; display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; font-size:16px; font-weight:700; }
+.card .band { padding:12px 22px; display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; font-weight:700; }
 .card .band span { font-size:13px; font-weight:400; }
-.kv { display:flex; flex-wrap:wrap; border-top:1px solid var(--line); }
-.kv div { flex:1 1 170px; padding:10px 14px; }
-.kv b { display:block; font-size:22px; font-variant-numeric:tabular-nums; }
-.kv span, .kv small { display:block; color:var(--mut); font-size:12px; }
+.kv { display:flex; flex-wrap:wrap; }
+.kv div { flex:1 1 170px; padding:10px 22px; }
+.kv b { display:block; font-size:22px; }
+.kv span, .kv small { display:block; color:var(--mut); font-size:13px; }
 .kv .amber { color:var(--warn); }
-.repeated { padding:0 14px 10px; font-size:12px; color:var(--mut); overflow-wrap:anywhere; }
-.report { border:1px solid var(--ok); background:var(--okbg); padding:14px 18px; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; }
-.report strong { display:block; font-size:17px; color:var(--ok); }
-.report a { font-weight:700; color:var(--fg); }
-.publishFail { border:1px solid var(--warn); background:var(--warnbg); color:var(--warn); padding:8px 14px; font-size:13px; }
-.graph { display:grid; grid-template-columns:repeat(11, auto); justify-content:start; align-items:center; gap:6px 6px; overflow-x:auto; overflow-y:hidden; padding:2px 0 8px; }
-.node { padding:6px 12px; border:2px solid var(--line); border-radius:6px; white-space:nowrap; text-align:center; font:13px var(--mono); }
-.node.done { background:var(--fg); border-color:var(--fg); color:var(--bg); }
-.node.run { border-color:var(--acc); color:var(--acc); font-weight:700; }
+.repeated { padding:0 22px 10px; font-size:13px; color:var(--mut); overflow-wrap:anywhere; }
+.report { background:var(--okbg); padding:18px 22px; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; }
+.report strong { display:block; font-size:18px; color:var(--ok); }
+.report a { font-weight:700; }
+.publishFail { border-left:3px solid var(--warn); background:var(--surface); color:var(--warn); padding:10px 18px; font-size:14px; }
+.graph { display:grid; grid-template-columns:repeat(11, auto); justify-content:start; align-items:center; gap:6px; overflow-x:auto; overflow-y:hidden; padding:2px 0 8px; }
+.node { padding:7px 12px; border-radius:6px; background:var(--surface); color:var(--mut); white-space:nowrap; text-align:center; font-size:14px; }
+.node.done { background:var(--okbg); color:var(--ok); }
+.node.run { background:var(--accbg); box-shadow:inset 0 0 0 1px var(--acc); color:var(--acc); font-weight:700; }
 .arrow { color:var(--mut); text-align:center; }
-.back { grid-row:2; grid-column:3 / 10; height:26px; margin:0 28px; border:2px dashed var(--line); border-top:none; border-radius:0 0 8px 8px; position:relative; color:var(--mut); font-size:12px; text-align:center; line-height:30px; }
+.back { grid-row:2; grid-column:3 / 10; height:26px; margin:0 28px; border:2px dashed var(--line); border-top:none; border-radius:0 0 8px 8px; position:relative; color:var(--mut); font-size:12px; text-align:center; line-height:30px; white-space:nowrap; }
 .back::before { content:"▲"; position:absolute; left:-8px; top:-12px; font-size:12px; line-height:1; color:var(--line); }
 .back.lit { border-color:var(--warn); border-style:solid; color:var(--warn); }
 .back.lit::before { color:var(--warn); }
 .back.live { animation:pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity:.45; } }
 .ok { color:var(--ok); }
-.chips { display:flex; flex-wrap:wrap; gap:4px 14px; margin-top:4px; }
-code { font:12px var(--mono); }
-pre { margin:0; border:1px solid var(--line); background:var(--band); padding:10px 14px; font:12px/1.4 var(--mono); white-space:pre-wrap; word-break:break-word; max-height:260px; overflow:auto; }
-table { width:100%; border-collapse:collapse; }
-th, td { text-align:left; vertical-align:top; padding:8px 10px; border-bottom:1px solid var(--line); }
-th { color:var(--mut); font-size:12px; font-weight:600; }
-#flags td:first-child { font:13px var(--mono); overflow-wrap:anywhere; }
+pre { margin:0; background:var(--surface); padding:14px 18px; font:13px/1.5 var(--mono); white-space:pre-wrap; word-break:break-word; max-height:260px; overflow:auto; }
+table { width:100%; border-collapse:collapse; font-size:15px; }
+th, td { text-align:left; vertical-align:top; padding:10px; border-bottom:1px solid var(--line); }
+tr > :first-child { padding-left:0; }
+tbody tr:last-child td { border-bottom:0; }
+th { color:var(--mut); font-size:13px; font-weight:600; }
+#flags td:first-child { font:14px var(--mono); overflow-wrap:anywhere; }
 #flags td:last-child { overflow-wrap:anywhere; }
-#flags .reason { display:block; font-size:12px; color:var(--mut); }
+#flags .reason { display:block; font-size:13px; color:var(--mut); }
 #graphFlag { font-family:var(--mono); text-transform:none; letter-spacing:0; }
-a { color:var(--fg); }
+a { color:var(--acc); }
 .err { color:var(--err); }
-ul { list-style:none; margin:0; padding:0; max-height:340px; overflow:auto; border:1px solid var(--line); }
+ul { list-style:none; margin:0; padding:0; max-height:340px; overflow:auto; font-size:15px; }
 ul:empty { display:none; }
-li { padding:5px 14px; border-bottom:1px solid var(--band); overflow-wrap:anywhere; }
+li { padding:5px 0; overflow-wrap:anywhere; }
+li .time { font-family:var(--mono); font-size:13px; color:var(--mut); margin-right:12px; }
 .hidden { display:none !important; }
-.banner { padding:12px 16px; border:1px solid var(--line); border-left-width:6px; background:var(--band); font-weight:600; }
+.banner { padding:12px 18px; border-left:3px solid var(--mut); background:var(--surface); font-weight:600; }
 .banner.idle { font-size:18px; }
-.banner.warn { border-color:var(--warn); background:var(--warnbg); color:var(--warn); }
-.banner.note { font-weight:400; color:var(--acc); }
+.banner.warn { border-left-color:var(--warn); }
+.banner.note { border-left-color:var(--acc); font-weight:400; }
 #banners:empty { display:none !important; }
 .dot.amber { background:var(--warn); }
-main.stale > header, main.stale > section { opacity:.55; filter:grayscale(1); }
+main.stale > header, main.stale > section { opacity:.6; filter:grayscale(1); }
 main.stale .dot.live { background:var(--mut); animation:none; }
-button { font:inherit; font-size:13px; margin-left:auto; cursor:pointer; }
+button { font:inherit; font-size:13px; cursor:pointer; background:var(--surface); color:var(--fg); border:0; border-radius:6px; padding:3px 12px; }
 @media (max-width:720px) {
-  body { padding:18px 12px 32px; }
+  main { padding:20px 12px 40px; }
   th:nth-child(2), td:nth-child(2), th:nth-child(5), td:nth-child(5) { display:none; }
-  th, td { padding:6px; }
-  .strip div { padding:0 12px; }
+  th, td { padding:8px 6px; }
+  .strip { gap:16px 28px; }
 }
 </style>
 </head>
@@ -101,27 +95,23 @@ button { font:inherit; font-size:13px; margin-left:auto; cursor:pointer; }
   <div id="report" class="hidden"></div>
   <div id="banners" style="display:grid;gap:14px"></div>
   <header id="head">
-    <div class="top"><h1>Sundown live run</h1><span id="pill" class="pill"><span id="dot" class="dot"></span><span id="pillText">Idle</span></span><button id="reset" class="hidden" type="button">Reset view</button></div>
-    <div class="sub"><span id="runId">Sundown</span><span id="sub"></span></div>
+    <div class="top"><h1>Sundown live run</h1><span id="pill" class="pill"><span id="dot" class="dot"></span><span id="pillText">Idle</span></span><span class="chips" id="chips"></span><button id="reset" class="hidden" type="button">Reset view</button></div>
     <div class="mut hidden" id="resetHint"></div>
     <div class="strip hidden" id="totals"></div>
-    <div class="bar"><div id="prog"></div></div>
-    <div class="quiet" id="meta"></div>
-    <div class="chips quiet" id="chips"></div>
   </header>
   <section id="storyBox" class="story hidden"><h2>Right now</h2><p id="story"></p></section>
   <section id="crashBox" class="hidden"><h2>Crash proof</h2><div id="crash" class="card"></div></section>
-  <section><h2>Now</h2><div id="now" class="mut">idle</div></section>
   <section id="scoutBox" class="hidden"><h2>Scout</h2><div id="scout"></div></section>
-  <section><h2>Omega graph <span id="graphFlag"></span></h2><div id="graph" class="graph"></div><div id="pass" class="mut"></div></section>
+  <section><h2>Where it is <span id="graphFlag"></span></h2><div id="graph" class="graph"></div><div id="pass" class="mut"></div></section>
   <section id="tirionBox" class="hidden"><h2>Tirion is writing</h2><pre id="tirion"></pre></section>
   <section><h2>Flags</h2><table><thead><tr><th>Flag</th><th>Repo</th><th>Status</th><th>Pass</th><th>Send-backs</th><th>Sonar</th><th>PR</th></tr></thead><tbody id="flags"></tbody></table></section>
-  <section id="errBox" class="hidden"><h2>Errors, retries and holds</h2><ul id="errors" class="err"></ul></section>
+  <section id="errBox" class="hidden"><h2>Needs attention</h2><ul id="errors" class="err"></ul></section>
   <section><h2>Timeline</h2><ul id="timeline"></ul></section>
 </main>
 <script>
 "use strict";
 var NODES = ["scout", "surgeon", "courtCheck", "testMedic", "courtVerdict", "report"];
+var LABELS = { scout: "Scout", surgeon: "Surgeon", courtCheck: "Court checks", testMedic: "Test Medic", courtVerdict: "Court verdict", report: "Report" };
 var PR_RE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 var REPORT_RE = /^https:\/\/akshxnsh\.github\.io\/sundown\/runs\/\d{4}-\d{2}-\d{2}\/$/;
 var STATUS = { ready: ["PR ready", "p-ok"], held: ["Held", "p-warn"], running: ["Working", "p-run"], queued: ["Queued", ""], failed: ["Failed", "p-bad"] };
@@ -155,39 +145,12 @@ function hhmmss(iso) {
   var d = new Date(iso);
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
-function chip(box, label, value, cls) {
-  var c = el("span", null, cls);
-  c.appendChild(document.createTextNode(label + " "));
-  c.appendChild(el("strong", value));
-  box.appendChild(c);
-}
-
 function renderHead(s) {
-  $("runId").textContent = s.runId || "Sundown";
-  var total = (s.minHours || 6) * 3600;
-  $("prog").style.width = Math.min(100, (s.elapsedSec / total) * 100) + "%";
-  var parts = ["elapsed " + fmtDur(s.elapsedSec) + " of " + (s.minHours || 6) + "h"];
-  if (s.endAtIso) parts.push("ends " + hhmm(s.endAtIso));
-  if (s.phase) parts.push("phase: " + s.phase);
-  if (s.ended) parts.push("ended: " + s.ended.reason);
-  $("meta").textContent = parts.join(" · ");
   var box = $("chips");
   clear(box);
-  var g = s.graph;
-  if (g && g.omegaRunId) chip(box, "Omega run", g.omegaRunId + (g.workflowRunId ? " (" + g.workflowRunId + ")" : ""));
-  var c = s.counts || {};
-  chip(box, "resumed after restart", String(c.restarts || 0) + (c.resumes ? " · " + c.resumes + " Omega run" + (c.resumes === 1 ? "" : "s") + " picked up from checkpoint" : ""), (c.restarts || c.resumes) ? "ok" : "");
-  chip(box, "last updated", s.logUpdatedAt ? hhmmss(s.logUpdatedAt) : "—");
-  chip(box, "checked", hhmmss(s.servedAt || new Date().toISOString()));
-}
-
-function renderSub(s) {
-  var parts = [];
-  if (s.repo) parts.push("repo " + s.repo);
-  if (s.startedAt) parts.push("started " + hhmm(s.startedAt));
-  if (s.endAtIso) parts.push("ends " + hhmm(s.endAtIso));
-  parts.push("checked " + hhmmss(s.servedAt || new Date().toISOString()));
-  $("sub").textContent = " · " + parts.join(" · ");
+  var at = s.logUpdatedAt || s.servedAt;
+  box.appendChild(document.createTextNode("Last updated "));
+  box.appendChild(el("strong", at ? hhmmss(at) : "—"));
 }
 
 // The pill says what the dot shows, so it runs after renderView has had its say on the dot.
@@ -338,23 +301,18 @@ function renderView(v, empty, s) {
   }
   $("main").className = stale ? "stale" : "";
   if (s && v) {
-    if (stale) { $("dot").className = "dot"; $("now").textContent = "idle"; }
+    if (stale) { $("dot").className = "dot"; }
     else if (v.workerDown) $("dot").className = "dot amber";
   }
 }
 
 function renderEmpty() {
-  $("runId").textContent = "Sundown";
-  $("prog").style.width = "0";
-  $("meta").textContent = "";
   clear($("chips"));
-  $("sub").textContent = "";
   renderTotals(null);
   renderStory(null);
   renderCrashes(null);
   renderReport(null);
   $("dot").className = "dot";
-  $("now").textContent = "idle";
   $("scoutBox").className = "hidden";
   clear($("graph"));
   $("graphFlag").textContent = "";
@@ -364,15 +322,6 @@ function renderEmpty() {
   $("errBox").className = "hidden";
   clear($("errors"));
   clear($("timeline"));
-}
-
-function renderNow(s) {
-  var n = $("now");
-  if (!s.current) { n.textContent = s.ended ? "run ended" : "idle"; return; }
-  var cur = s.current;
-  n.textContent = cur.flag
-    ? "Flag " + cur.flag + " · " + cur.role + " · step " + cur.step + " · since " + hhmm(cur.since)
-    : cur.role + " examining candidates" + (cur.repo ? " in " + cur.repo : "") + " · step " + cur.step + " · since " + hhmm(cur.since);
 }
 
 function renderScout(s) {
@@ -406,10 +355,12 @@ function renderGraph(s) {
   NODES.forEach(function (name, i) {
     if (i > 0) box.appendChild(el("span", "→", "arrow"));
     var cls = "node" + (g.done.indexOf(name) >= 0 ? " done" : g.next.indexOf(name) === 0 ? " run" : "");
-    box.appendChild(el("span", name, cls));
+    var node = el("span", LABELS[name], cls);
+    node.title = name;
+    box.appendChild(node);
   });
   // Court's send-back edge: courtVerdict -> surgeon, lit once taken, pulsing while the flag is on its way back.
-  var label = "send back: courtVerdict → surgeon" + (g.sendBacks ? " · taken " + g.sendBacks + "×" : "");
+  var label = "Court sends it back to Surgeon" + (g.sendBacks ? " · taken " + g.sendBacks + "×" : "");
   var back = el("div", label, "back" + (g.sendBacks || g.live ? " lit" : "") + (g.live ? " live" : ""));
   back.title = "Court sends the flag back to Surgeon with the reason";
   box.appendChild(back);
@@ -469,28 +420,31 @@ function renderFlags(s) {
   });
 }
 
-function fillList(id, rows, fmt) {
+function fillList(id, rows) {
   var ul = $(id);
   clear(ul);
-  rows.forEach(function (r) { ul.appendChild(el("li", fmt(r))); });
+  rows.forEach(function (r) {
+    var li = el("li");
+    li.appendChild(el("span", hhmm(r.ts), "time"));
+    li.appendChild(document.createTextNode(r.text));
+    ul.appendChild(li);
+  });
 }
 
 function render(s) {
   renderHead(s);
-  renderSub(s);
   renderTotals(s);
   renderStory(s);
   renderCrashes(s);
   renderReport(s);
   renderLive(s);
-  renderNow(s);
   renderScout(s);
   renderGraph(s);
   renderTirion(s);
   renderFlags(s);
   $("errBox").className = s.errors.length ? "" : "hidden";
-  fillList("errors", s.errors.slice().reverse(), function (e) { return hhmm(e.ts) + " " + e.text; });
-  fillList("timeline", s.timeline.slice().reverse(), function (t) { return hhmm(t.ts) + " " + t.text; });
+  fillList("errors", s.errors.slice().reverse());
+  fillList("timeline", s.timeline.slice().reverse());
 }
 
 function onState(d) {
@@ -513,7 +467,7 @@ function poll() {
   fetch("/api/state" + (resetAt ? "?since=" + encodeURIComponent(resetAt) : ""), { cache: "no-store" })
     .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)); })
     .then(onState)
-    .catch(function (e) { $("meta").textContent = "waiting for a run… (" + e.message + ")"; });
+    .catch(function (e) { $("chips").textContent = "waiting for a run… (" + e.message + ")"; });
 }
 poll();
 setInterval(poll, 2000);
