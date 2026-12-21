@@ -37,6 +37,15 @@ test("rule holds: baseline, age, stage", async () => {
   assert.equal(a.events.filter((e) => e.event === "decision").length, 4);
 });
 
+test("rule holds: age unknown (no ageDays) is held, not let through", async () => {
+  const a = mk();
+  const { ageDays: _omit, ...noAge } = cand;
+  const r = await decideFlag({ candidate: noAge, baseline: okBase, log: a.log });
+  assert.equal(r.decision, "hold");
+  assert.equal(r.source, "rule");
+  assert.match(r.reason, /age unknown/);
+});
+
 test("rule holds: no read site outside registry, generated and docs-like files", async () => {
   const a = mk();
   const r = await decideFlag({ candidate: cand, baseline: { ...okBase, readSites: [] }, askModel: async () => { throw new Error("no model"); }, issueText: "x", log: a.log });

@@ -66,6 +66,7 @@ export async function decideFlag(o: {
   if (o.baseline.readSites !== undefined && o.baseline.readSites.length === 0) {
     return hold("no read site in this repo; plugins outside it may still read the flag");
   }
+  if (c.ageDays === undefined) return hold("age unknown: no age source for this flag, so it can't be proven old enough");
   if (c.ageDays !== undefined && c.ageDays < minAge) return hold(`too new: ${c.ageDays} days old, minimum ${minAge}`);
   if (c.stage !== undefined && c.stage !== "GeneralAvailability") return hold(`stage is ${c.stage}, not GeneralAvailability`);
 
