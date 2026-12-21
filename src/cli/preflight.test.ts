@@ -213,3 +213,23 @@ test("default per-check timeout is 20 s and capped by the 30 s overall deadline"
   const { OVERALL_DEADLINE_MS } = await import("./preflight.ts");
   assert.equal(OVERALL_DEADLINE_MS, 30000);
 });
+
+const shallowExec = (answer: string): PreflightDeps["exec"] =>
+  wrap(base().exec, (_f, a) => (a === "rev-parse --is-shallow-repository" ? { code: 0, stdout: answer, stderr: "" } : null));
+
+test("shallow: true fails with the unshallow hint", async () => {
+  const c = await failing({ exec: shallowExec("true\n") }, "shallow");
+  assert.equal(c.detail, "clone is shallow, so the git-history flag age is unknown and Scout holds flags: run git fetch --unshallow in /w");
+});
+
+test("shallow: false is ok", async () => {
+  const r = await runPreflight(base({ exec: shallowExec("false\n") }), { target: "t" });
+  assert.ok(r.find((c) => c.name === "shallow")!.ok);
+  assert.ok(r.every((c) => c.ok));
+});
+
+test("shallow: missing clone adds no extra failure; night names the repo", async () => {
+  await failing({ exists: () => false, exec: shallowExec("true\n") }, "clone");
+  const r = await runNightPreflight(nightDeps([], { exec: wrap(nightDeps([]).exec, (_f, a) => (a === "rev-parse --is-shallow-repository" ? { code: 0, stdout: "true\n", stderr: "" } : null)) }), { repos: ["a"], timeoutMs: 500 });
+  assert.deepEqual(r.filter((c) => !c.ok).map((c) => c.name), ["shallow[a]"]);
+});

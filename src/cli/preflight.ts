@@ -82,6 +82,23 @@ async function checkClone(d: PreflightDeps, t: { repo: string; localDir: string 
   return ok(`clean clone of ${t.repo}`);
 }
 
+const SHALLOW_SKIP = "shallow: not reported";
+
+/** Skipped (no result) when the clone is missing or git gives no clear true/false; the clone check owns those. */
+async function checkShallow(d: PreflightDeps, t: { localDir: string }): Promise<{ ok: boolean; detail: string }> {
+  const dir = t.localDir;
+  if (!d.exists(dir)) return ok(SHALLOW_SKIP);
+  const r = await tryExec(d, GIT_BIN, ["rev-parse", "--is-shallow-repository"], dir);
+  const out = r && r.code === 0 ? r.stdout.trim() : "";
+  if (out === "true") return fail(`clone is shallow, so the git-history flag age is unknown and Scout holds flags: run git fetch --unshallow in ${dir}`);
+  return out === "false" ? ok("clone is complete") : ok(SHALLOW_SKIP);
+}
+
+async function shallowResults(d: PreflightDeps, name: string, ms: number, t: { localDir: string }): Promise<CheckResult[]> {
+  const r = await withTimeout(name, ms, () => checkShallow(d, t));
+  return r.detail === SHALLOW_SKIP ? [] : [r];
+}
+
 async function checkTirion(d: PreflightDeps): Promise<{ ok: boolean; detail: string }> {
   const bad = fail("run: tirion auth login");
   const v = await tryExec(d, "tirion", ["--version"]);
@@ -143,7 +160,8 @@ export async function runPreflight(deps: PreflightDeps, opts: { target: string; 
   if (!t) throw new Error(`unknown target ${JSON.stringify(opts.target)}`);
   const ms = opts.timeoutMs ?? 20000;
   const each = Math.min(ms, OVERALL_DEADLINE_MS);
-  const results = await Promise.all([
+  const results = (await Promise.all([
+    shallowResults(deps, "shallow", each, t),
     withTimeout("sonar", each, () => checkSonar(deps)),
     withTimeout("docker", each, () => checkDocker(deps, t.container)),
     withTimeout("clone", each, () => checkClone(deps, t)),
@@ -152,7 +170,7 @@ export async function runPreflight(deps: PreflightDeps, opts: { target: string; 
     ...(t.network?.startsWith("container:") ? [withTimeout("network", each, () => checkNetwork(deps, t.network!))] : []),
     withTimeout("disk", each, async () => checkDisk(deps, t.localDir)),
     withTimeout("runs", each, async () => checkRuns(deps)),
-  ]);
+  ])).flat();
   const token = deps.env.SONAR_TOKEN;
   return token ? results.map((r) => ({ ...r, detail: r.detail.split(token).join("***") })) : results;
 }
@@ -166,7 +184,8 @@ export async function runNightPreflight(deps: PreflightDeps, opts: { repos: stri
   });
   const ms = opts.timeoutMs ?? 20000;
   const each = Math.min(ms, OVERALL_DEADLINE_MS);
-  const results = await Promise.all([
+  const results = (await Promise.all([
+    ...ts.map(({ name, t }) => shallowResults(deps, `shallow[${name}]`, each, t)),
     withTimeout("sonar", each, () => checkSonar(deps)),
     ...ts.map(({ name, t }) => withTimeout(`docker[${name}]`, each, () => checkDocker(deps, t.container))),
     ...ts.map(({ name, t }) => withTimeout(`clone[${name}]`, each, () => checkClone(deps, t))),
@@ -175,7 +194,7 @@ export async function runNightPreflight(deps: PreflightDeps, opts: { repos: stri
     ...ts.filter(({ t }) => t.network?.startsWith("container:")).map(({ name, t }) => withTimeout(`network[${name}]`, each, () => checkNetwork(deps, t.network!))),
     ...ts.map(({ name, t }) => withTimeout(`disk[${name}]`, each, async () => checkDisk(deps, t.localDir))),
     withTimeout("runs", each, async () => checkRuns(deps)),
-  ]);
+  ])).flat();
   const token = deps.env.SONAR_TOKEN;
   return token ? results.map((r) => ({ ...r, detail: r.detail.split(token).join("***") })) : results;
 }
