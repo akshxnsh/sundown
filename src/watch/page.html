@@ -68,7 +68,7 @@ h2 { font-size:16px; font-weight:400; color:var(--mut); margin-bottom:6px; }
 .heldRow .mut { font-family:"Segoe UI", system-ui, sans-serif; }
 ul { list-style:none; }
 ul:empty { display:none; }
-#errors { margin-bottom:16px; }
+#errors { color:var(--warn); }
 li { padding:4px 0; overflow-wrap:anywhere; }
 li .time { font:16px var(--mono); color:var(--mut); margin-right:14px; }
 pre { font:16px/1.5 var(--mono); white-space:pre-wrap; word-break:break-word; }
@@ -117,12 +117,13 @@ main.stale #where, main.stale #story, main.stale #crew, main.stale #sendBack, ma
     <button id="heldBtn" class="hidden" type="button" aria-expanded="false"></button>
     <div id="heldPanel" class="hidden"></div>
     <div id="timePanel" class="panel hidden">
-      <div id="errBox" class="hidden"><h2>Needs attention</h2><ul id="errors"></ul></div>
       <ul id="timeline"></ul>
     </div>
+    <div id="errorsPanel" class="panel hidden"><ul id="errors"></ul></div>
     <div id="tirionPanel" class="panel hidden"><pre id="tirion"></pre></div>
     <div class="toggles">
       <button id="timeBtn" class="hidden" type="button" aria-expanded="false">Timeline</button>
+      <button id="errorsBtn" class="hidden" type="button" aria-expanded="false">Errors and retries</button>
       <button id="tirionBtn" class="hidden" type="button" aria-expanded="false">What Tirion is writing</button>
     </div>
   </div>
@@ -391,7 +392,9 @@ function fillList(id, rows) {
 
 function renderLogs(s) {
   show("timeBtn", !!s);
-  show("errBox", !!(s && s.errors.length));
+  var errorCount = s ? s.errors.length : 0;
+  show("errorsBtn", errorCount > 0);
+  $("errorsBtn").textContent = "Errors and retries" + (errorCount ? " (" + errorCount + ")" : "");
   fillList("errors", s ? s.errors.slice().reverse() : []);
   fillList("timeline", s ? s.timeline.slice().reverse() : []);
   var t = s && s.tirion;
@@ -402,7 +405,7 @@ function renderLogs(s) {
 
 // One panel open at a time; a panel whose toggle is hidden stays closed until the toggle returns.
 function showPanels() {
-  ["time", "tirion"].forEach(function (k) {
+  ["time", "errors", "tirion"].forEach(function (k) {
     var btn = $(k + "Btn");
     var on = openPanel === k && !btn.classList.contains("hidden");
     btn.setAttribute("aria-expanded", String(on));
@@ -441,7 +444,7 @@ function onState(d) {
 $("reset").onclick = function () { setResetAt(new Date().toISOString()); poll(); };
 $("showAll").onclick = function () { setResetAt(null); poll(); };
 $("heldBtn").onclick = function () { heldOpen = !heldOpen; showHeld($("heldPanel").childElementCount); };
-["time", "tirion"].forEach(function (k) {
+["time", "errors", "tirion"].forEach(function (k) {
   $(k + "Btn").onclick = function () { openPanel = openPanel === k ? null : k; showPanels(); };
 });
 
