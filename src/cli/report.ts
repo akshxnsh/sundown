@@ -1,6 +1,5 @@
 // Morning Report CLI: run log in, night.json + index.html + slack.txt out, then runs/index.html. No network, nothing is sent.
 import { parseArgs } from "node:util";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -8,7 +7,7 @@ import { readLogLines } from "../editor/facts.ts";
 import { buildNightJson } from "../report/nightJson.ts";
 import type { NightJson } from "../report/nightJson.ts";
 import { renderIndex, renderReport, renderSlack } from "../report/render.ts";
-import { resolveInside } from "../validate.ts";
+import { resolveInside, safeRef } from "../validate.ts";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TEMPLATE = fileURLToPath(new URL("../report/report-template.html", import.meta.url));
@@ -45,17 +44,54 @@ function writeRunsIndex(runsRoot: string): string {
   return file;
 }
 
-/** The short git commit of the working tree, or null when git cannot say. */
-export function gitCommit(cwd: string): string | null {
+const SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+function readTrim(file: string): string {
+  return readFileSync(file, "utf8").trim();
+}
+
+/** The git directory: `.git` itself, or the target of a worktree's `gitdir:` pointer file. */
+function gitDirOf(cwd: string): string {
+  const dot = resolveInside(cwd, ".git");
+  if (statSync(dot).isDirectory()) return dot;
+  const m = /^gitdir:\s*(.+)$/.exec(readTrim(dot));
+  if (!m) throw new Error("unrecognised .git file");
+  return resolve(cwd, m[1]!.trim());
+}
+
+function refFromPacked(commonDir: string, ref: string): string | undefined {
+  const packed = join(commonDir, "packed-refs");
+  if (!existsSync(packed)) return undefined;
+  for (const line of readFileSync(packed, "utf8").split(/\r?\n/)) {
+    if (line.startsWith("#") || line.startsWith("^")) continue;
+    const [sha, name] = line.split(" ");
+    if (name === ref && sha !== undefined) return sha;
+  }
+  return undefined;
+}
+
+/** The 7-character git commit of the working tree read from `.git` without spawning git; undefined when not recorded. */
+export function gitCommit(cwd: string): string | undefined {
   try {
-    const out = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return out === "" ? null : out;
+    const gitDir = gitDirOf(cwd);
+    const commonFile = join(gitDir, "commondir");
+    const commonDir = existsSync(commonFile) ? resolve(gitDir, readTrim(commonFile)) : gitDir;
+    const head = readTrim(join(gitDir, "HEAD"));
+    let sha: string | undefined = head;
+    const ref = /^ref:\s*(.+)$/.exec(head);
+    if (ref) {
+      const name = safeRef(ref[1]!.trim());
+      const candidates = [resolveInside(commonDir, name), resolveInside(gitDir, name)];
+      const file = candidates.find((f) => existsSync(f) && statSync(f).isFile());
+      sha = file ? readTrim(file) : refFromPacked(commonDir, name);
+    }
+    return sha !== undefined && SHA_RE.test(sha) ? sha.slice(0, 7) : undefined;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
-export function runReport(a: { log: string; out?: string; reportUrl?: string; cwd?: string; commit?: (cwd: string) => string | null }): ReportResult {
+export function runReport(a: { log: string; out?: string; reportUrl?: string; cwd?: string; commit?: (cwd: string) => string | null | undefined }): ReportResult {
   const cwd = a.cwd ?? process.cwd();
   const logPath = resolveInside(cwd, a.log);
   if (!logPath.endsWith(".jsonl") || !existsSync(logPath) || !statSync(logPath).isFile()) {

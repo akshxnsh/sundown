@@ -130,7 +130,7 @@ function wordOf(w: string, i: number): string {
 export function testWords(name: string): string {
   const top = name.split("/")[0] ?? name;
   const body = top.startsWith("Test") && top.length > 4 ? top.slice(4) : top;
-  return body.split(/(?<=[a-z0-9])(?=[A-Z])|_+/).filter((w) => w !== "").map(wordOf).join(" ");
+  return body.split(/(?<=[a-z0-9])(?=[A-Z])|_+/).filter((w) => w !== "").map((w, i) => wordOf(w, i)).join(" ");
 }
 
 export function holdPhrase(reason: string | null, firstTest: string | null): { key: string; rest: string } {

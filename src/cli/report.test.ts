@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trialNightSpecs } from "../report/testLog.ts";
-import { runReport } from "./report.ts";
+import { gitCommit, runReport } from "./report.ts";
 
 const events = trialNightSpecs().map(([time, agent, event, flag, data]) => ({
   ts: `2026-12-19T${time}Z`,
@@ -61,6 +61,51 @@ test("report CLI records a missing git commit as not recorded", () => {
     assert.ok(readFileSync(join(day, "index.html"), "utf8").includes("Version: not recorded"));
   } finally {
     rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+const SHA2 = "fedcba9876543210fedcba9876543210fedcba98";
+
+test("gitCommit reads a plain .git directory (loose and packed refs, detached HEAD)", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "sundown-git-"));
+  try {
+    assert.equal(gitCommit(cwd), undefined);
+    const git = join(cwd, ".git");
+    mkdirSync(join(git, "refs", "heads"), { recursive: true });
+    writeFileSync(join(git, "HEAD"), "ref: refs/heads/main\n");
+    assert.equal(gitCommit(cwd), undefined);
+    writeFileSync(join(git, "packed-refs"), `# pack-refs\n${SHA2} refs/heads/main\n`);
+    assert.equal(gitCommit(cwd), "fedcba9");
+    writeFileSync(join(git, "refs", "heads", "main"), SHA + "\n");
+    assert.equal(gitCommit(cwd), "0123456");
+    writeFileSync(join(git, "HEAD"), SHA2 + "\n");
+    assert.equal(gitCommit(cwd), "fedcba9");
+    writeFileSync(join(git, "HEAD"), "ref: refs/../../etc\n");
+    assert.equal(gitCommit(cwd), undefined);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("gitCommit follows a worktree .git file to its common dir", () => {
+  const root = mkdtempSync(join(tmpdir(), "sundown-git-"));
+  try {
+    const common = join(root, "main", ".git");
+    const wtGit = join(common, "worktrees", "wt");
+    const wt = join(root, "wt");
+    mkdirSync(join(common, "refs", "heads"), { recursive: true });
+    mkdirSync(wtGit, { recursive: true });
+    mkdirSync(wt, { recursive: true });
+    writeFileSync(join(common, "refs", "heads", "feat"), SHA2 + "\n");
+    writeFileSync(join(wtGit, "HEAD"), "ref: refs/heads/feat\n");
+    writeFileSync(join(wtGit, "commondir"), "../..\n");
+    writeFileSync(join(wt, ".git"), `gitdir: ${wtGit}\n`);
+    assert.equal(gitCommit(wt), "fedcba9");
+    writeFileSync(join(wt, ".git"), "garbage\n");
+    assert.equal(gitCommit(wt), undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
