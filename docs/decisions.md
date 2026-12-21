@@ -156,3 +156,6 @@ Hand edit made with Claude Code (not Tirion), approved by Akshansh. `decideFlag`
 
 ## 2026-12-21 Phase 5.1: held PR wording
 A held or still-open PR no longer claims "Tests passing with the flag on, before and after". buildPrBody takes an outcome (ready, held, pending) and picks the heading. Built by Tirion (docs/tirion-log, prompt prompts/omega-p5/p5-1-held-pr-wording.txt); planned and checked with Claude Code. The plan expected one old heading assertion to update; none existed, so no existing test was edited.
+
+## 2026-12-21 Phase 5.4: preflight checks
+Preflight now checks gh sign-in, that each container target's database container is running, at least 20 GiB free on each local directory's drive, and that runs/ is writable. Built by Tirion (docs/tirion-log, prompt prompts/omega-p5/p5-4-preflight.txt); planned and checked with Claude Code.
