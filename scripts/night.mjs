@@ -1,12 +1,17 @@
 // Overnight supervisor for a Sundown run: starts `run.ts`, restarts it with `resume` when it dies without finishing.
-// Usage: node scripts/night.mjs --target <name> [--run-id id] [--max-restarts-per-hour 5] [-- extra run.ts start args]
+// Usage: node scripts/night.mjs --target <name> [--run-id id] [--max-restarts-per-hour 5] [--no-publish] [--no-archive] [-- extra run.ts start args]
+// After publishing it archives the run log to the branch official/<runId> (scripts/archiveNight.mjs, temp worktree of origin/main);
+// `--no-archive` (or `--no-publish`) turns that off. A failed archive never changes the exit code.
+// When the night finishes normally (not stopped, gave up, or ended by a night_end error/stopped) it publishes the Morning Report
+// by running `src/cli/publish.ts --log <run log>` once; `--no-publish` turns that off. A failed publish never changes the exit code.
 // With `--night` in the extra args, preflight runs `preflight.ts --night [--night-file path]` (all repos) instead of `--target <name>`.
 // Foreground process; changes no system settings. Exit: 0 finished/stopped, 1 gave up, 2 preflight failed or start exit 2, 3 another copy is live.
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRunLog } from "../src/log.ts";
+import { archiveNight } from "./archiveNight.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const win = process.platform === "win32";
@@ -28,6 +33,44 @@ const pidAlive = (pid) => {
   }
 };
 
+const PUBLISH_TIMEOUT_MS = 20 * 60_000;
+const ARCHIVE_TIMEOUT_MS = 5 * 60_000;
+
+/** Resolve with p, or reject after ms. */
+function withTimeout(p, ms) {
+  let timer;
+  const t = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout")), ms); });
+  return Promise.race([p, t]).finally(() => clearTimeout(timer));
+}
+
+/** SLACK_WEBHOOK_URL from the environment, else (Windows) the User-level variable. Never logged. */
+function slackWebhookEnv(env) {
+  if (env.SLACK_WEBHOOK_URL) return {};
+  if (!win) return {};
+  const r = spawnSync("powershell", ["-NoProfile", "-Command", "[Environment]::GetEnvironmentVariable('SLACK_WEBHOOK_URL','User')"], { encoding: "utf8", windowsHide: true });
+  const v = r.status === 0 ? (r.stdout ?? "").trim() : "";
+  return v ? { SLACK_WEBHOOK_URL: v } : {};
+}
+
+/** Run publish.ts for one run log; resolves { ok, exitCode, reason }. Output goes to ctx.tee. */
+function runPublishChild(ctx) {
+  return new Promise((done) => {
+    let env;
+    try { env = { ...process.env, ...slackWebhookEnv(process.env) }; } catch { env = { ...process.env }; }
+    const child = spawn(process.execPath, [ctx.publishTs, "--log", ctx.logPath], { cwd: ctx.cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: !win, windowsHide: true });
+    child.stdout.on("data", ctx.tee);
+    child.stderr.on("data", ctx.tee);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; killTree(child.pid); }, ctx.timeoutMs);
+    const end = (r) => { clearTimeout(timer); done(r); };
+    child.on("error", (e) => end({ ok: false, exitCode: -1, reason: `spawn error: ${e.message}` }));
+    child.on("close", (code) => {
+      if (timedOut) end({ ok: false, exitCode: code, reason: "timeout" });
+      else end(code === 0 ? { ok: true, exitCode: 0 } : { ok: false, exitCode: code, reason: `exit ${code}` });
+    });
+  });
+}
+
 /** Kill a child and everything it started. */
 export function killTree(pid) {
   if (!pid) return;
@@ -38,7 +81,7 @@ export function killTree(pid) {
 }
 
 /**
- * Supervise one run. Injectable: sleep, now (ms), env, signal (AbortSignal = SIGINT/SIGTERM), out, onSpawn.
+ * Supervise one run. Injectable: publish (true = real publish.ts, async (ctx) => { ok, exitCode } = fake, falsy/absent = off; main() passes true unless --no-publish), archive (same shape, ctx { cwd, runId, date, files }; main() passes true unless --no-archive/--no-publish), sleep, now (ms), env, signal (AbortSignal = SIGINT/SIGTERM), out, onSpawn.
  * Returns the supervisor's exit code.
  */
 export async function supervise(o) {
@@ -78,16 +121,60 @@ export async function supervise(o) {
       while (pending.length > 0) log.write(pending.shift());
     } catch { /* meta half-written: flushed with the next event */ }
   };
-  const finished = () => {
+  // The run log's absolute path and parsed events; null when meta.json or the log is missing.
+  const readRunLog = () => {
     try {
       const meta = JSON.parse(readFileSync(metaPath, "utf8"));
       const file = resolve(runsDir, meta.logPath);
-      if (!existsSync(file)) return false;
-      return readFileSync(file, "utf8").split("\n").some((l) => {
-        if (!l.trim()) return false;
-        try { const e = JSON.parse(l); return e.event === "run_summary" || e.event === "run_end"; } catch { return false; }
-      });
-    } catch { return false; }
+      if (!existsSync(file)) return null;
+      const events = [];
+      for (const l of readFileSync(file, "utf8").split("\n")) {
+        if (!l.trim()) continue;
+        try { events.push(JSON.parse(l)); } catch { /* partial line */ }
+      }
+      return { file, events };
+    } catch { return null; }
+  };
+  const finished = () => !!readRunLog()?.events.some((e) => e.event === "run_summary" || e.event === "run_end");
+  const tee = (d) => { out(d); try { appendFileSync(supLog, d); } catch { /* log dir gone */ } };
+
+  // The run log when the night ended normally (no night_end reason error/stopped), else null.
+  const normalLog = () => {
+    const log = readRunLog();
+    return !log || log.events.some((e) => e.event === "night_end" && (e.data?.reason === "error" || e.data?.reason === "stopped")) ? null : log;
+  };
+  // Publish the Morning Report once after a normal finish; never throws, never changes the exit code.
+  const publishStep = async () => {
+    try {
+      const log = normalLog();
+      if (!log) return;
+      say("publishing the Morning Report");
+      const ctx = { logPath: log.file, cwd, tee, timeoutMs: o.publishTimeoutMs ?? PUBLISH_TIMEOUT_MS, publishTs: o.publishTs ?? join(root, "src", "cli", "publish.ts") };
+      const r = await (typeof o.publish === "function" ? o.publish : runPublishChild)(ctx);
+      if (r?.ok) { emit("supervisor_publish", { ok: true, exitCode: 0 }); say("publish ok"); }
+      else { emit("supervisor_publish", { ok: false, exitCode: r?.exitCode ?? null, reason: r?.reason ?? "failed" }); say(`publish failed (${r?.reason ?? "failed"}); night unaffected`); }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      try { emit("supervisor_publish", { ok: false, exitCode: null, reason }); say(`publish failed (${reason}); night unaffected`); } catch { /* logging must not throw */ }
+    }
+  };
+  // Archive the night's log into the repo (official/<runId> branch) after publish; never throws, never changes the exit code.
+  const archiveStep = async () => {
+    try {
+      const log = normalLog();
+      if (!log) return;
+      say("archiving the night log");
+      const date = relative(runsDir, log.file).split(sep)[0];
+      const day = join(runsDir, date);
+      const files = [log.file, supLog, ...["night.json", "index.html", "log.html"].map((f) => join(day, f))];
+      const run = typeof o.archive === "function" ? o.archive : archiveNight;
+      const r = await withTimeout(run({ cwd, runId, date, files }), o.archiveTimeoutMs ?? ARCHIVE_TIMEOUT_MS);
+      if (r?.ok) { emit("supervisor_archive", { ok: true, branch: r.branch }); say(`archive ok (${r.branch})`); }
+      else { emit("supervisor_archive", { ok: false, reason: r?.reason ?? "failed" }); say(`archive failed (${r?.reason ?? "failed"}); night unaffected`); }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      try { emit("supervisor_archive", { ok: false, reason }); say(`archive failed (${reason}); night unaffected`); } catch { /* logging must not throw */ }
+    }
   };
   const stopRequested = () => !!o.signal?.aborted || existsSync(stopPath);
 
@@ -123,7 +210,6 @@ export async function supervise(o) {
   const runChild = (mode, attempt) => new Promise((done) => {
     const env = typeof o.env === "function" ? o.env(attempt, mode) : { ...process.env, ...(o.env ?? {}) };
     const child = spawn(process.execPath, baseArgs(mode), { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: !win, windowsHide: true });
-    const tee = (d) => { out(d); try { appendFileSync(supLog, d); } catch { /* log dir gone */ } };
     child.stdout.on("data", tee);
     child.stderr.on("data", tee);
     let killed = false;
@@ -182,6 +268,8 @@ export async function supervise(o) {
       await wait(backoffSec);
     }
   } finally {
+    if (reason === "finished" && o.publish && finished()) await publishStep();
+    if (reason === "finished" && o.archive && finished()) await archiveStep();
     emit("supervisor_end", { reason, exitCode: code, restarts: attempt });
     try {
       const lock = JSON.parse(readFileSync(lockPath, "utf8"));
@@ -197,11 +285,11 @@ export async function main(argv = process.argv.slice(2)) {
   const extraArgs = dd === -1 ? [] : argv.slice(dd + 1);
   const opt = (name) => { const i = own.indexOf(name); return i === -1 ? undefined : own[i + 1]; };
   const target = opt("--target");
-  if (!target) { console.log("usage: node scripts/night.mjs --target <name> [--run-id id] [--max-restarts-per-hour 5] [-- extra run.ts start args]"); return 2; }
+  if (!target) { console.log("usage: node scripts/night.mjs --target <name> [--run-id id] [--max-restarts-per-hour 5] [--no-publish] [--no-archive] [-- extra run.ts start args]"); return 2; }
   const max = opt("--max-restarts-per-hour");
   const ac = new AbortController();
   for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => ac.abort());
-  return supervise({ target, runId: opt("--run-id"), maxRestartsPerHour: max === undefined ? 5 : Number(max), extraArgs, signal: ac.signal });
+  return supervise({ target, runId: opt("--run-id"), maxRestartsPerHour: max === undefined ? 5 : Number(max), extraArgs, signal: ac.signal, publish: !own.includes("--no-publish"), archive: !own.includes("--no-archive") && !own.includes("--no-publish") });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
