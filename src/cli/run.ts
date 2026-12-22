@@ -19,7 +19,7 @@ import type { CourtStepDeps } from "../agents/courtSteps.ts";
 import type { Check } from "../agents/court.ts";
 import { createCheckMemo } from "../agents/checkMemo.ts";
 import { defaultGitRun } from "../tools/git.ts";
-import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, checkTestIntegrity, runChecks123 } from "../agents/court.ts";
+import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, checkTestIntegrity, killLiveCommands, runChecks123 } from "../agents/court.ts";
 import { writeReason } from "../agents/reason.ts";
 import { defineSundownCrew, handoffLog } from "../crew/crew.ts";
 import type { SundownCrew } from "../crew/crew.ts";
@@ -714,6 +714,11 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
     gitHere(["reset", "--hard", "-q"]);
     gitHere(["clean", "-fdq", "-e", ".gocache-tmp", "-e", ".tirion*"]);
   };
+  /** A stopped step's command may still be writing to the tree; nothing touches it until all of them have exited. */
+  const endCommands = () =>
+    killLiveCommands({
+      warn: (alive) => o.log.write({ agent: "system", event: "prepare_warning", data: { error: `${alive} stopped command(s) still running after 60 s; waiting` } }),
+    });
   /** Waits for the remote to answer (network down, VPN, laptop waking up), for at most 30 minutes. */
   const waitForOrigin = async (): Promise<void> => {
     const sleep = o.sleep ?? realSleep;
@@ -733,6 +738,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
   const ownerFile = join(repoDir, ".git", "sundown", "tree-owner");
   return {
     prepareRepo: async ({ flag, fresh }) => {
+      await endCommands();
       // A kill during a git command leaves the lock behind, and every later git command would fail on it.
       rmSync(join(repoDir, ".git", "index.lock"), { force: true });
       const owner = existsSync(ownerFile) ? readFileSync(ownerFile, "utf8").trim() : undefined;
@@ -765,7 +771,10 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
       return open.includes(branchFor(safeFlagName(entry.flag), branchPrefix)) ? "an open PR already exists for this flag" : undefined;
     },
     court: { make: (ctx) => ({ ...courtClosures(ctx), log: ctx.log, flag: safeFlagName(ctx.entry.flag) }) },
-    discardLeftovers: async () => dropChanges(),
+    discardLeftovers: async () => {
+      await endCommands();
+      dropChanges();
+    },
     runCourtLoop: async (ctx: CourtContext): Promise<CourtVerdict> => {
       const flag = safeFlagName(ctx.entry.flag);
       const branch = ctx.surgery.branch;

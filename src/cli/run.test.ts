@@ -11,6 +11,8 @@ import { goAdapter } from "../targets/go.ts";
 import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, realDeps, resetToSurgeonCommit, resumeNight, resumeRun, startNight, startRun, summarize } from "./run.ts";
 import type { RunEnv } from "./run.ts";
 import { runFlags } from "../crew/steps.ts";
+import { stepStorage } from "../crew/stepAbort.ts";
+import { defaultRunner } from "../agents/court.ts";
 import type { QueueEntry } from "../types.ts";
 import { existsSync, copyFileSync, mkdirSync } from "node:fs";
 
@@ -232,6 +234,25 @@ test("realDeps prepareRepo removes a stale index.lock and cleans a fresh flag's 
   assert.equal(existsSync(join(f.repo, "new.txt")), false);
   assert.ok(existsSync(join(f.repo, ".gocache-tmp", "keep")));
   assert.ok(existsSync(join(f.repo, ".tirion-home", "keep")));
+});
+
+test("a stopped step's command without a container is dead before prepareRepo or discardLeftovers return", async () => {
+  const f = prepareFixture();
+  const late = join(f.repo, "late.txt");
+  const script = "setTimeout(() => require('node:fs').writeFileSync('late.txt', 'x'), 3000)";
+  for (const touchTree of [() => f.real.prepareRepo!({ flag: "flag_a", fresh: true }), () => f.real.discardLeftovers!()]) {
+    const controller = new AbortController();
+    let ended = false;
+    const pending = stepStorage.run(controller.signal, () => defaultRunner([process.execPath, "-e", script], { cwd: f.repo, timeoutSec: 60 }))
+      .then((r) => { ended = true; return r; });
+    await new Promise((resolve) => setTimeout(resolve, 500)); // the command is running
+    controller.abort();
+    await touchTree();
+    await pending;
+    assert.equal(ended, true);
+    await new Promise((resolve) => setTimeout(resolve, 3500));
+    assert.equal(existsSync(late), false);
+  }
 });
 
 test("realDeps prepareRepo waits for origin and continues after 30 minutes", async () => {
