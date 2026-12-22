@@ -50,6 +50,7 @@ import { createGithub } from "../tools/github.ts";
 import { reportOnce } from "./prReport.ts";
 import { createSonar } from "../tools/sonar.ts";
 import { GIT_BIN } from "../tools/bins.ts";
+import { killLabelledContainers } from "../tools/godocker.ts";
 import type { CourtVerdict, QueueEntry } from "../types.ts";
 import { branchFor, resolveInside, safeFlagName, safeRef, safeSessionId, workspaceRoot } from "../validate.ts";
 
@@ -885,8 +886,10 @@ function nightSignal(): AbortSignal {
   return ac.signal;
 }
 
-export async function main(argv: string[] = process.argv.slice(2), inject: { preflight?: (target: string, targetsFile: string) => Promise<CheckResult[]>; nightPreflight?: (repos: string[], targetsFile: string) => Promise<CheckResult[]>; ensureLabels?: (repo: string) => Promise<{ created: string[]; failed: { name: string; error: string }[] }> } = {}): Promise<number> {
+export async function main(argv: string[] = process.argv.slice(2), inject: { preflight?: (target: string, targetsFile: string) => Promise<CheckResult[]>; nightPreflight?: (repos: string[], targetsFile: string) => Promise<CheckResult[]>; ensureLabels?: (repo: string) => Promise<{ created: string[]; failed: { name: string; error: string }[] }>; killContainers?: () => Promise<void> } = {}): Promise<number> {
   const fake = process.env.SUNDOWN_FAKE === "1";
+  // Containers of an earlier, killed run of this checkout may still be writing to the repos: stop them before any step.
+  const killContainers = inject.killContainers ?? (fake ? async () => {} : () => killLabelledContainers());
   const { values, positionals } = parseArgs({
     args: argv,
     options: {
@@ -933,6 +936,7 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
       }
     }
     const nightOmega = loadOmegaSwitches();
+    await killContainers();
     counts = await startNight((repo) => ({ ...(fake ? fakeFromEnv() : cliEnv(repo, targetsFile)), omega: nightOmega }), {
       repos: plan.repos,
       endTime: values.until ?? plan.endTime,
@@ -968,6 +972,7 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
         console.error(`labels_warning: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
+    await killContainers();
     counts = await startRun({ ...(fake ? fakeFromEnv() : cliEnv(values.target, targetsFile)), omega: loadOmegaSwitches() }, {
       targetName: values.target,
       ...(values.flags !== undefined ? { flags: Number(values.flags) } : {}),
@@ -981,6 +986,7 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
     const metaPath = join(resolve("runs"), "crew", runId, "meta.json");
     if (!existsSync(metaPath)) throw new Error(`no run ${runId} to resume`);
     const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { targetName: string; night?: NightPlan };
+    await killContainers();
     counts = meta.night
       ? await resumeNight((repo) => (fake ? fakeFromEnv() : cliEnv(repo, targetsFile)), { runId, runsRoot: resolve("runs"), signal: nightSignal() })
       : await resumeRun(fake ? fakeFromEnv() : cliEnv(meta.targetName, targetsFile), { runId });

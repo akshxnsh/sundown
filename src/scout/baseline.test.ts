@@ -61,6 +61,19 @@ test("no read site: returns at once, runs no test", async () => {
   }
 });
 
+test("Docker not available: says so, never that no test passed", async () => {
+  const dir = repo(goFiles);
+  try {
+    const seen: string[][] = [];
+    const b = await recordBaseline({ repoDir: dir, flag: "my_flag", flagFile: "internal/a/a.go", adapter: goAdapter, runner: fake({ exitCode: 1, output: "", infra: true }, seen) });
+    assert.equal(b.usable, false);
+    assert.equal(b.detail, "Docker was not available");
+    assert.equal(seen.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("blastRadius is read-site files plus units", async () => {
   const dir = repo(goFiles);
   try {

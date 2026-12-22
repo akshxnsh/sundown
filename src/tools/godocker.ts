@@ -1,6 +1,9 @@
 // Opt-in Docker mode: run any command in a container image (generalised from the Go-only helper).
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { DOCKER_BIN } from "./bins.ts";
 
 const IMAGE_RE = /^[a-z0-9][a-z0-9._/:-]*$/;
 const NETWORK_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
@@ -28,7 +31,35 @@ export interface ContainerOpts {
   network?: string;
 }
 
-/** Pure: builds the docker argv (argv[0] is the bare `docker` name) that runs `cmd` in a container with cwd mounted at /src. */
+/** Runs one short docker CLI command (not `run`); never rejects. `output` is stdout only. */
+export type DockerExec = (args: string[]) => Promise<{ exitCode: number | null; output: string }>;
+
+export const dockerExec: DockerExec = (args) =>
+  new Promise((resolve) => {
+    execFile(DOCKER_BIN, args, { encoding: "utf8", timeout: 30_000, windowsHide: true }, (error, stdout) => {
+      resolve({ exitCode: error ? (typeof error.code === "number" ? error.code : -1) : 0, output: stdout });
+    });
+  });
+
+/** Label on every container started from this checkout (the run's working directory). */
+export function checkoutLabel(checkout: string = process.cwd()): string {
+  return `sundown.checkout=${checkout}`;
+}
+
+/** Kills containers an earlier run of this checkout left running. Docker failures are ignored. */
+export async function killLabelledContainers(exec: DockerExec = dockerExec): Promise<void> {
+  try {
+    const listed = await exec(["ps", "-q", "--filter", `label=${checkoutLabel()}`]);
+    if (listed.exitCode !== 0) return;
+    const ids = listed.output.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    // One at a time: a container that just exited must not stop the others being killed.
+    for (const id of ids) await exec(["kill", id]);
+  } catch {
+    // Best effort.
+  }
+}
+
+/** Builds the docker argv (argv[0] is the bare `docker` name) that runs `cmd` in a uniquely named container with cwd mounted at /src. */
 export function dockerCommand(c: ContainerOpts, cwd: string, cmd: string[]): string[] {
   if (!IMAGE_RE.test(c.image)) throw new Error(`invalid docker image: ${JSON.stringify(c.image)}`);
   if (!isAbsolute(cwd) || !isDirectory(cwd)) throw new Error(`cwd must be an existing absolute directory: ${cwd}`);
@@ -39,6 +70,8 @@ export function dockerCommand(c: ContainerOpts, cwd: string, cmd: string[]): str
   const volArgs = (c.volumes ?? []).flatMap((v) => ["-v", v]);
   return [
     "docker", "run", "--rm",
+    "--name", `sundown-${randomBytes(8).toString("hex")}`,
+    "--label", checkoutLabel(),
     ...(c.network ? ["--network", c.network] : []),
     ...envArgs,
     "-v", `${cwd}:/src`,
