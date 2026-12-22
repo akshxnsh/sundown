@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { reportToPullRequest, sendBackLines } from "./prReport.ts";
+import { reportOnce, reportToPullRequest, sendBackLines } from "./prReport.ts";
 import { goAdapter } from "../targets/go.ts";
 import type { CourtVerdict, QueueEntry, SurgeryResult } from "../types.ts";
 
@@ -101,6 +101,16 @@ test("markReady or close throwing does not crash the report; it warns", async ()
   assert.equal(r2.updated, true);
   assert.equal(s.warnings.length, 2);
 });
+
+for (const closeFails of [false, true]) {
+  test(`reportOnce records closed ${!closeFails} on a held report`, async () => {
+    const s = setup([], closeFails);
+    const written: { data?: unknown }[] = [];
+    const prUrl = "https://github.com/me/fork/pull/8";
+    await reportOnce(s.deps, { entry, surgery, verdict: { outcome: "held", attempt: 1, checks: checks(false), prUrl } }, { write: (e) => written.push(e) });
+    assert.deepEqual(written.map((e) => e.data), [{ outcome: "held", prUrl, closed: !closeFails }]);
+  });
+}
 
 test("held verdict without a PR makes no github calls", async () => {
   const s = setup();

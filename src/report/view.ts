@@ -126,14 +126,30 @@ function summary(f: NightFlag): string {
     return `${pr} is open for review. Nothing was merged.`;
   }
   const why = `${f.holdKey ?? "No reason was recorded"}${f.holdRest ?? "."}`;
-  return f.outcome === "failed" ? `No pull request opened. The flag failed. ${why}` : `No pull request opened. ${why}`;
+  const name = f.prNumber === null ? "The pull request" : `Pull request #${f.prNumber}`;
+  const pr = hasPr(f) ? `${name}, ${prState(f)}.` : "No pull request opened.";
+  return f.outcome === "failed" ? `${pr} The flag failed. ${why}` : `${pr} ${why}`;
+}
+
+function hasPr(f: NightFlag): boolean {
+  return f.prUrl !== null || f.prNumber !== null;
+}
+
+/** What became of a held or failed flag's pull request. */
+function prState(f: NightFlag): string {
+  if (f.prClosed === null) return "state not recorded";
+  return f.prClosed ? "closed by Sundown (branch kept)" : "still open, not ready to merge";
+}
+
+function prRef(f: NightFlag): Part {
+  const link = f.prUrl !== null && isHttps(f.prUrl) ? f.prUrl : null;
+  return ref(f.prNumber === null ? "Opened" : `#${f.prNumber}`, link);
 }
 
 function prRow(f: NightFlag, raw: string | null): Row {
-  if (f.outcome !== "ready") return row("Pull request", [part("None opened")]);
-  const text = f.prNumber === null ? "Opened" : `#${f.prNumber}`;
-  const link = f.prUrl !== null && isHttps(f.prUrl) ? f.prUrl : null;
-  return row("Pull request", [ref(text, link), ...chip(raw, f.prLine)]);
+  if (f.outcome === "ready") return row("Pull request", [prRef(f), ...chip(raw, f.prLine)]);
+  if (!hasPr(f)) return row("Pull request", [part("None opened")]);
+  return row("Pull request", [prRef(f), part(`, ${prState(f)}`), ...chip(raw, f.prLine)]);
 }
 
 function changeRow(f: NightFlag): Row {
@@ -209,7 +225,7 @@ function rowsOf(f: NightFlag, raw: string | null): Row[] {
 
 function flagView(f: NightFlag, total: number, raw: string | null) {
   const st = STATUS[f.outcome];
-  const prHref = f.prUrl !== null && isHttps(f.prUrl) ? f.prUrl : null;
+  const showPr = f.outcome === "ready" ? f.prNumber !== null : hasPr(f);
   return {
     anchor: `flag-${f.slug}`,
     href: `#flag-${f.slug}`,
@@ -220,7 +236,7 @@ function flagView(f: NightFlag, total: number, raw: string | null) {
     statusLabel: st.label,
     summary: summary(f),
     nextStep: nextStep(f),
-    pr: f.outcome === "ready" && f.prNumber !== null ? ref(`#${f.prNumber}`, prHref) : part("none"),
+    pr: showPr ? prRef(f) : part("none"),
     rows: rowsOf(f, raw),
   };
 }

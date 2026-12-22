@@ -6,7 +6,7 @@ import type { NightJson } from "./nightJson.ts";
 import { renderIndex, renderReport, renderSlack, renderTemplate } from "./render.ts";
 import { mk, rehearsalSpecs, SETUP_FAILED_REASON, trialNightLog } from "./testLog.ts";
 import type { Spec } from "./testLog.ts";
-import { hms } from "./view.ts";
+import { buildView, hms } from "./view.ts";
 
 const TEMPLATE = readFileSync(new URL("./report-template.html", import.meta.url), "utf8");
 const META = { rawLog: "../x/trial.jsonl", configPath: "sundown.targets.yml", version: "abc1234", date: "2026-12-19" };
@@ -119,6 +119,61 @@ test("timeline shows interruptions, rate-limit waits and repo switches only when
   assert.ok(html.includes("1 interruption and 1 rate-limit wait (2m 0s)."));
   assert.ok(html.includes("1 · f"));
   assert.ok(html.includes("<b>1</b><span>interruption</span>") && html.includes("1 interruption, recovered automatically"));
+});
+
+test("a held or failed flag with a PR shows it linked with its recorded state; without one it keeps the old words", () => {
+  const url = "https://github.com/o/r/pull/7";
+  const link = `<a href="${url}">#7</a>`;
+  const build = (report?: unknown, opened = true, end = "court_verdict") => {
+    const specs: Spec[] = [
+      ["10:00:00", "system", "run_start", undefined, { target: "a" }],
+      ["10:00:01", "surgeon", "tirion_call", "f"],
+    ];
+    if (opened) specs.push(["10:01:00", "court", "pr_opened", "f", { prNumber: 7, prUrl: url }]);
+    specs.push(["10:02:00", "court", end, "f", end === "court_verdict" ? { outcome: "held", attempt: 1, reason: "build broke" } : { error: "build broke" }]);
+    if (report !== undefined) specs.push(["10:03:00", "nightEditor", "report", "f", report]);
+    return buildNightJson(mk(specs), META);
+  };
+
+  for (const [report, closed, state] of [
+    [{ outcome: "held", prUrl: url, closed: true }, true, "closed by Sundown (branch kept)"],
+    [{ outcome: "held", prUrl: url, closed: false }, false, "still open, not ready to merge"],
+    [{ outcome: "held", prUrl: url }, null, "state not recorded"],
+    [undefined, null, "state not recorded"],
+  ] as const) {
+    const night = build(report);
+    assert.equal(night.flags[0]!.prClosed, closed);
+    const view = buildView(night).flags[0]!;
+    assert.equal(view.summary, `Pull request #7, ${state}. The build fails when the flag is removed.`);
+    assert.deepEqual(view.rows[0]!.parts.slice(0, 2).map((p) => [p.text, p.href]), [["#7", url], [`, ${state}`, ""]]);
+    assert.deepEqual([view.pr.text, view.pr.href], ["#7", url]);
+    const html = renderReport(night, TEMPLATE);
+    assert.ok(html.includes(link) && !html.includes("No pull request opened") && !html.includes("None opened"));
+  }
+
+  const failed = build(undefined, true, "step_failed");
+  assert.equal(failed.flags[0]!.outcome, "failed");
+  assert.match(buildView(failed).flags[0]!.summary, /^Pull request #7, state not recorded\. The flag failed\. /);
+
+  const none = buildView(build(undefined, false)).flags[0]!;
+  assert.equal(none.summary, "No pull request opened. The build fails when the flag is removed.");
+  assert.deepEqual(none.rows[0]!.parts.map((p) => p.text), ["None opened"]);
+  assert.equal(none.pr.text, "none");
+});
+
+test("prClosed comes from the last report of that repo's flag", () => {
+  const night = buildNightJson(mk([
+    ["10:00:00", "system", "run_start", undefined, { target: "a" }],
+    ["10:00:01", "surgeon", "tirion_call", "f"],
+    ["10:00:30", "court", "court_verdict", "f", { outcome: "held", attempt: 1 }],
+    ["10:01:00", "nightEditor", "report", "f", { outcome: "held", closed: false }],
+    ["10:02:00", "nightEditor", "report", "f", { outcome: "held", closed: true }],
+    ["10:10:00", "system", "run_start", undefined, { target: "b" }],
+    ["10:10:01", "surgeon", "tirion_call", "f"],
+    ["10:10:30", "court", "court_verdict", "f", { outcome: "held", attempt: 1 }],
+    ["10:11:00", "nightEditor", "report", "f", { outcome: "held", closed: false }],
+  ]), META);
+  assert.deepEqual(night.flags.map((f) => [f.repo, f.prClosed]), [["a", true], ["b", false]]);
 });
 
 test("data is escaped and only https links become links", () => {

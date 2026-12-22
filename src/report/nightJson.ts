@@ -24,6 +24,8 @@ export interface NightFlag {
   prUrl: string | null;
   prNumber: number | null;
   prLine: number | null;
+  /** Whether Sundown closed the held PR, from the last "report" event; null when not recorded. */
+  prClosed: boolean | null;
   linesRemoved: number | null;
   filesChanged: number | null;
   tests: "passed" | "failed" | null;
@@ -227,6 +229,12 @@ function prNumberOf(ls: LogLine[], url: string | null): number | null {
   return m ? Number(m[1]) : null;
 }
 
+function prClosedOf(ls: LogLine[]): boolean | null {
+  const report = lastOf(ls, "report");
+  const closed = report ? dataOf(report).closed : undefined;
+  return typeof closed === "boolean" ? closed : null;
+}
+
 function holdFields(f: FlagFacts, ls: LogLine[]) {
   if (f.outcome === "ready") {
     return { holdReason: null, holdKey: null, holdRest: null, reasonLine: null, failingTests: [] as string[], failingTruncated: false };
@@ -250,6 +258,7 @@ function buildFlag(f: FlagFacts, ls: LogLine[], flagSlug: string): Omit<NightFla
     prUrl,
     prNumber: prUrl === null && !pr ? null : prNumberOf(ls, prUrl),
     prLine: pr ? pr.line : null,
+    prClosed: prClosedOf(ls),
     ...statsOf(ls),
     tests: testsOf(ls),
     sendBacks: f.sendBacks.length,
