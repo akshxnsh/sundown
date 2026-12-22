@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createGithub, type CommandRunner } from "./github.ts";
+import { stepStorage } from "../crew/stepAbort.ts";
 
 function fake(responses: ((cmd: string[]) => { code: number; stdout: string; stderr?: string })[]) {
   const calls: string[][] = [];
@@ -34,6 +35,35 @@ test("a transient error gives up after 4 retries", async () => {
   await assert.rejects(gh.listOpenSundownBranches("me/fork"), /resolve host/);
   assert.equal(f.calls.length, 5);
   assert.deepEqual(waits, [10_000, 20_000, 40_000, 80_000]);
+});
+
+test("a step stopped during a retry wait ends the wait and starts no retry", async () => {
+  const down = () => ({ code: 1, stdout: "", stderr: "HTTP 502" });
+  // Both an injected sleep that never ends and the default sleep must give way to the abort.
+  for (const sleep of [() => new Promise<void>(() => {}), undefined]) {
+    const controller = new AbortController();
+    const f = fake([down, down]);
+    const gh = createGithub(f.run, { allowedRepos: [], ...(sleep ? { sleep } : {}) });
+    setTimeout(() => controller.abort(), 20);
+    await assert.rejects(stepStorage.run(controller.signal, () => gh.listOpenSundownBranches("me/fork")), /step stopped/);
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test("no command starts once the step is stopped", async () => {
+  const controller = new AbortController();
+  const f = fake([
+    () => {
+      controller.abort();
+      return { code: 0, stdout: "https://github.com/me/fork.git" };
+    },
+  ]);
+  const gh = createGithub(f.run, { allowedRepos: ["me/fork"] });
+  await stepStorage.run(controller.signal, async () => {
+    await assert.rejects(gh.pushBranch({ repoDir: "/r", repo: "me/fork", branch: "sundown/x" }), /step stopped/);
+    await assert.rejects(gh.openPullRequest(pr), /step stopped/);
+  });
+  assert.equal(f.calls.length, 1);
 });
 
 test("a non-transient error fails at once, even when a branch name says timeout", async () => {

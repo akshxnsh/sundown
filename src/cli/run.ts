@@ -726,14 +726,24 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
     }
     o.log.write({ agent: "system", event: "prepare_warning", data: { error: "origin did not answer within 30 minutes; continuing" } });
   };
+  /** Names the flag the working tree's uncommitted edits belong to. */
+  const ownerFile = join(repoDir, ".git", "sundown", "tree-owner");
   return {
-    prepareRepo: async ({ fresh }) => {
+    prepareRepo: async ({ flag, fresh }) => {
       // A kill during a git command leaves the lock behind, and every later git command would fail on it.
       rmSync(join(repoDir, ".git", "index.lock"), { force: true });
-      if (!fresh) return; // resume in the middle of a flag: its uncommitted edits stay
-      await waitForOrigin();
+      const owner = existsSync(ownerFile) ? readFileSync(ownerFile, "utf8").trim() : undefined;
+      if (!fresh && owner === flag) return; // resume in the middle of a flag: its uncommitted edits stay
+      if (fresh) await waitForOrigin();
+      // No owner while the tree changes, so a kill in between never leaves a wrong one.
+      rmSync(ownerFile, { force: true });
       dropChanges();
-      gitHere(["switch", "-q", safeRef(baseBranch)]);
+      // A flag with finished steps goes on from its own branch, if it has one.
+      const branch = branchFor(safeFlagName(flag), branchPrefix);
+      const hasBranch = !fresh && (await defaultGitRun(repoDir)(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0;
+      gitHere(["switch", "-q", hasBranch ? branch : safeRef(baseBranch)]);
+      mkdirSync(join(ownerFile, ".."), { recursive: true });
+      writeFileSync(ownerFile, flag);
     },
     limitsSec: stepLimitsFor({ buildTimeoutSec: o.adapter.buildTimeoutSec, sonarWaitSec: o.sonarWaitSec }),
     runSurgeon: surgeonRun,

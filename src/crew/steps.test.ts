@@ -70,7 +70,8 @@ test("prepareRepo runs before each flag, is fresh only with no finished step, an
   const calls: string[] = [];
   let surgeonRuns = 0;
   const d = deps({
-    prepareRepo: async ({ fresh }) => {
+    prepareRepo: async ({ flag, fresh }) => {
+      assert.equal(flag, "a");
       calls.push(`prepare ${fresh}`);
       throw new Error("no repo");
     },
