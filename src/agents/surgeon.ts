@@ -12,6 +12,7 @@ import { goAdapter } from "../targets/go.ts";
 import { isGeneratedPath } from "../targets/glob.ts";
 import { defaultRunner, REGENERATE_COMMIT } from "./court.ts";
 import type { Runner } from "./court.ts";
+import { throwIfStopped } from "../crew/stepAbort.ts";
 
 export interface SurgeonOpts {
   repoDir: string;
@@ -177,9 +178,11 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
   }
   const { include, excluded } = splitChanges(repoDir, adapter);
   for (const p of excluded) log.write({ ...base, event: "skip", data: { path: p, reason: "build output or tool state" } });
+  throwIfStopped();
   if (include.length) git(repoDir, ["--literal-pathspecs", "add", "--", ...include]);
   const staged = include.length > 0 && !gitOk(repoDir, ["diff", "--cached", "--quiet"]);
   if (staged) {
+    throwIfStopped();
     git(repoDir, [
       "-c", "user.name=Sundown",
       "-c", "user.email=sundown@users.noreply.github.com",
@@ -195,12 +198,15 @@ export async function runSurgeon(opts: SurgeonOpts): Promise<SurgeryResult> {
       timeoutSec: opts.timeoutSec ?? 600,
       ...(image ? { container: { image, ...adapter.containerOpts } } : {}),
     });
+    throwIfStopped(); // the command may have outlasted the step
     log.write({ ...base, event: "regenerate", data: { command: regen, exitCode: r.exitCode, timedOut: r.timedOut === true } });
     if (r.exitCode === 0) {
       const generated = splitChanges(repoDir, adapter).include.filter((p) => isGeneratedPath(adapter, p));
       if (generated.length) {
+        throwIfStopped();
         git(repoDir, ["--literal-pathspecs", "add", "--", ...generated]);
         if (!gitOk(repoDir, ["diff", "--cached", "--quiet"])) {
+          throwIfStopped();
           git(repoDir, ["-c", "user.name=Sundown", "-c", "user.email=sundown@users.noreply.github.com", "commit", "-m", REGENERATE_COMMIT]);
         }
       }

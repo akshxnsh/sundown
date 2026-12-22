@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runSurgeon } from "./surgeon.ts";
 import { LimitError } from "../crew/pacing.ts";
+import { stepStorage } from "../crew/stepAbort.ts";
 import { goAdapter } from "../targets/go.ts";
 import type { TirionOpts, TirionResult } from "../tools/tirion.ts";
 
@@ -71,6 +72,27 @@ test("runs the regenerate command and commits its output as Regenerate", async (
   assert.equal(git(dir, "show", "--name-only", "--format=", "HEAD"), "internal/gen.txt");
   assert.equal(git(dir, "rev-list", "--count", "main..sundown/ref_iterator"), "2");
   assert.deepEqual(r.filesChanged.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), ["internal/flag.go", "internal/gen.txt"]);
+});
+
+test("a step stopped during the regenerate command commits no generated files", async () => {
+  const dir = makeRepo();
+  const controller = new AbortController();
+  const adapter = { ...goAdapter, regenerateCommand: () => ["make", "gen"], generatedPaths: ["internal/gen.txt"] };
+  const run = stepStorage.run(controller.signal, () =>
+    runSurgeon({
+      ...base(dir, fakeTirion()),
+      adapter,
+      runCommand: async () => {
+        writeFileSync(join(dir, "internal", "gen.txt"), "generated\n");
+        controller.abort();
+        return { exitCode: 0, output: "" };
+      },
+    }),
+  );
+  await assert.rejects(run, /step stopped after its time limit/);
+  assert.equal(git(dir, "log", "-1", "--format=%s"), "Remove stale feature flag ref_iterator");
+  assert.equal(git(dir, "rev-list", "--count", "main..sundown/ref_iterator"), "1");
+  assert.match(git(dir, "status", "--porcelain"), /gen\.txt/);
 });
 
 test("creates branch, commits, and reports stats", async () => {
