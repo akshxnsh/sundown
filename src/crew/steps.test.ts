@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { Budget, NeedsInputError, StepTimeout, flagSteps, isRetryableHold, runFlags, withTimeLimit, limitFor, recheckScout } from "./steps.ts";
+import { Budget, NeedsInputError, StepTimeout, flagSteps, isRetryableHold, runFlags, withTimeLimit, limitFor, stepLimitsFor, recheckScout } from "./steps.ts";
 import { fallbackReason } from "../agents/reason.ts";
 import { reportOnce } from "../cli/prReport.ts";
 import { goAdapter } from "../targets/go.ts";
@@ -47,6 +47,11 @@ test("limits per step", () => {
   assert.equal(limitFor("testMedic"), 600);
   assert.equal(limitFor("court"), 2700);
   assert.equal(limitFor("report"), 300);
+});
+
+test("step limits grow with the target's build timeout and SonarQube wait", () => {
+  assert.deepEqual(stepLimitsFor({}), { courtCheck: 1800, courtVerdict: 2400, court: 4200 });
+  assert.deepEqual(stepLimitsFor({ buildTimeoutSec: 1800, sonarWaitSec: 3600 }), { courtCheck: 3300, courtVerdict: 6300, court: 9600 });
 });
 
 test("withTimeLimit throws StepTimeout with the step name and limit", async () => {
@@ -508,21 +513,82 @@ for (const courtGraph of [true, false]) {
   }
 }
 
-test("graph: holds without a Court verdict make no github calls", async () => {
+/** Records what the report dep was given. */
+function spyReport(h: ReturnType<typeof prHarness>) {
+  const got: Parameters<StepDeps["report"]>[0][] = [];
+  const report = h.d.report;
+  h.d.report = async (c) => { got.push(c); return report(c); };
+  return got;
+}
+
+test("graph: a courtVerdict timeout with a PR open reports once, also when the PR url comes from the checkpoint", async () => {
+  for (const restart of [false, true]) {
+    const s = setup();
+    const h = prHarness(s);
+    const got = spyReport(h);
+    const run = () => runFlags({ target: s.target, entries: [entry("f")], log: s.log, deps: h.d, runsDir: s.runsDir, omega: GRAPH_ON, limitsSec: { courtVerdict: 0.05 } });
+    const make = h.d.court!.make;
+    if (restart) {
+      // A sonar error is retried; flagGone is called without a try, so this dies inside courtVerdict.
+      h.d.court = { make: (ctx) => ({ ...make(ctx), flagGone: async () => { throw new Error("killed"); } }) };
+      assert.equal((await run())[0]!.status, "failed");
+      assert.deepEqual(stepOrder(s.events).slice(-2), ["testMedic", "courtVerdict"]);
+    }
+    h.d.court = { make: (ctx) => ({ ...make(ctx), sonar: () => new Promise<Check>(() => undefined) }) };
+    const out = await run();
+    await run();
+    assert.equal(out[0]!.reason, "step courtVerdict over 0.05s");
+    assert.equal(isRetryableHold(out[0]!.hold!), false);
+    assert.deepEqual(got.map((c) => c.verdict), [{ outcome: "held", attempt: 1, checks: [], prUrl: PULL_URL, reasonForSurgeon: "step courtVerdict over 0.05s" }]);
+    assertHeldReportOnce(h, s.events);
+  }
+});
+
+for (const die of [undefined, "before"] as const) {
+  test(`graph: a Surgeon send-back timeout reports with the first surgery's branch${die ? ", also after a resume" : ""}`, async () => {
+    const s = setup();
+    const h = prHarness(s, { reds: 1 }, die);
+    const got = spyReport(h);
+    h.d.retrySurgeon = () => new Promise<SurgeryResult>(() => undefined);
+    const run = () => runFlags({ target: s.target, entries: [entry("f")], log: s.log, deps: h.d, runsDir: s.runsDir, omega: GRAPH_ON, limitsSec: { surgeon: 0.05 } });
+    let out = await run();
+    if (die) out = await run();
+    assert.equal(out[0]!.reason, "step surgeon over 0.05s");
+    assert.equal(got.length, die ? 2 : 1);
+    for (const c of got) {
+      assert.equal(c.surgery.branch, "sundown/f");
+      assert.equal(c.verdict.attempt, 2);
+    }
+    assertHeldReportOnce(h, s.events);
+  });
+}
+
+test("flagSteps: a court timeout with a PR open reports once", async () => {
+  const s = setup();
+  const h = prHarness(s);
+  h.d.runCourtLoop = async (ctx) => {
+    ctx.onPr?.({ number: 7, url: PULL_URL });
+    return new Promise<CourtVerdict>(() => undefined);
+  };
+  const run = () => runFlags({ target: s.target, entries: [entry("f")], log: s.log, deps: h.d, runsDir: s.runsDir, limitsSec: { court: 0.05 } });
+  assert.equal((await run())[0]!.status, "held");
+  await run();
+  assertHeldReportOnce(h, s.events);
+});
+
+test("graph: holds without a PR make no report", async () => {
   const cases: [string, (h: ReturnType<typeof prHarness>) => void][] = [
     ["scout", () => undefined],
     ["surgeon", (h) => { h.d.runSurgeon = async () => { throw new NeedsInputError("asked"); }; }],
-    ["courtVerdict timeout", (h) => {
-      const make = h.d.court!.make;
-      h.d.court = { make: (ctx) => ({ ...make(ctx), sonar: () => new Promise<Check>(() => undefined) }) };
-    }],
+    ["surgeon timeout", (h) => { h.d.runSurgeon = () => new Promise<SurgeryResult>(() => undefined); }],
   ];
   for (const [name, arrange] of cases) {
     const s = setup();
     const h = prHarness(s, name === "scout" ? { scoutHold: "flag already removed on the base branch" } : {});
     arrange(h);
-    const out = await runFlags({ target: s.target, entries: [entry("f")], log: s.log, deps: h.d, runsDir: s.runsDir, omega: GRAPH_ON, limitsSec: { courtVerdict: 0.05 } });
+    const out = await runFlags({ target: s.target, entries: [entry("f")], log: s.log, deps: h.d, runsDir: s.runsDir, omega: GRAPH_ON, limitsSec: { surgeon: 0.05 } });
     assert.equal(out[0]!.status, "held", name);
+    assert.equal(h.calls.report, undefined, name);
     assert.deepEqual(h.gh, [], name);
   }
 });
