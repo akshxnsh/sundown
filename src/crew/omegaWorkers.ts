@@ -1,4 +1,5 @@
 // Runs a command (Tirion) as an Omega-supervised subagent session and records the session in a per-flag store.
+import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -131,6 +132,53 @@ function createLiveTail(role: string, flag: string | undefined) {
   };
 }
 
+/** Kills a process and everything it started. Off Windows, pid must lead its own process group. */
+export function killTree(pid: number): void {
+  try {
+    if (process.platform === "win32") {
+      const taskkill = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+      execFileSync(taskkill, ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    } else {
+      process.kill(-pid, "SIGKILL");
+    }
+  } catch {
+    // Already gone, or the tree kill was refused: still stop the process itself.
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+  }
+}
+
+// Omega reports the spawned pid to a function a run command carries under this symbol.
+const SPAWN_OBSERVER = Symbol.for("omega.sandbox.spawn-observer");
+
+/**
+ * Omega's abort signals only the command itself on Windows, which leaves its children running. The tree has to be
+ * killed while the command is still alive, so Omega is told of the abort only after that.
+ */
+class TreeKillSandbox extends LocalSandbox {
+  override async run(command: Parameters<LocalSandbox["run"]>[0]): ReturnType<LocalSandbox["run"]> {
+    const signal = command.signal;
+    if (!signal) return super.run(command);
+    const inner = new AbortController();
+    let pid: number | undefined;
+    const stop = (): void => {
+      if (pid !== undefined) killTree(pid);
+      inner.abort(signal.reason);
+    };
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+    try {
+      const observed = { ...command, signal: inner.signal, [SPAWN_OBSERVER]: (s: { pid?: number }) => { pid = s.pid; } };
+      return await super.run(observed);
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
+}
+
 export async function runSupervisedCommand(o: {
   role: string;
   command: string;
@@ -139,6 +187,8 @@ export async function runSupervisedCommand(o: {
   task: string;
   timeoutMs: number;
   onStdoutChunk(chunk: string): void;
+  /** Aborting it kills the command and its child processes. */
+  signal?: AbortSignal;
 }): Promise<WorkerRun> {
   const ctx = currentOmegaContext();
   const meta = { role: o.role, ...(ctx.flag !== undefined ? { flag: ctx.flag } : {}) };
@@ -165,7 +215,8 @@ export async function runSupervisedCommand(o: {
       task: o.task || "(empty task)",
       stdin: "",
       profile,
-      sandbox: new LocalSandbox({ mode: "local", root: o.cwd, inheritEnv: true }),
+      sandbox: new TreeKillSandbox({ mode: "local", root: o.cwd, inheritEnv: true }),
+      ...(o.signal ? { signal: o.signal } : {}),
       cwd: o.cwd,
       ...(config.trace ? { trace: config.trace } : {}),
       parent,

@@ -289,6 +289,28 @@ function onVerdict(c: Ctx, e: LogEvent, d: Data): void {
   if (d.outcome === "held") addError(c, e, `Court held ${e.flag}: ${reason ?? (names(d.failedChecks) || "no reason given")}`);
 }
 
+function onFlagHeld(c: Ctx, e: LogEvent, d: Data): void {
+  if (!e.flag) return;
+  const f = flagFor(c, e.flag);
+  f.status = "held";
+  f.endedAt = e.ts;
+  f.sentBackNow = false;
+  const reason = str(d.reason);
+  if (reason) f.reason = reason;
+  if (f.sonar?.status === "waiting") delete f.sonar;
+  for (const [key, step] of c.open) {
+    if ("flag" in step && step.flag === e.flag) c.open.delete(key);
+  }
+}
+
+function onRetryFlag(c: Ctx, e: LogEvent): void {
+  if (!e.flag) return;
+  const f = flagFor(c, e.flag);
+  f.status = "queued";
+  delete f.reason;
+  delete f.endedAt;
+}
+
 function onQueueEntry(c: Ctx, e: LogEvent, d: Data): void {
   const s = scoutFor(c);
   const repo = str(d.repo);
@@ -398,6 +420,9 @@ const HANDLERS: Record<string, (c: Ctx, e: LogEvent, d: Data) => void> = {
   scout_rank: onScoutRank,
   send_back: (c, e) => onSendBack(c, e),
   court_verdict: onVerdict,
+  flag_held: onFlagHeld,
+  flag_held_restored: onFlagHeld,
+  retry_flag: (c, e) => onRetryFlag(c, e),
   queue_entry: onQueueEntry,
   sonar_wait: (c, e) => onSonarWait(c, e),
   sonar_result: onSonarResult,

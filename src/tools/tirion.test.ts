@@ -1,12 +1,13 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createJsonlParser, parseResetAt, runTirion } from "./tirion.ts";
 import { createRunLog } from "../log.ts";
 import { configureOmegaWorkers } from "../crew/omegaWorkers.ts";
+import { stepStorage } from "../crew/stepAbort.ts";
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fake-tirion.mjs");
 
@@ -70,6 +71,45 @@ test("only the last contiguous text_delta run is the final text", async () => {
   assert.equal(res.outcomeStatus, "completed");
   assert.equal(res.ok, true);
 });
+
+for (const path of ["direct", "worker"] as const) {
+  test(`an abort during attempt 1 kills Tirion and its child and never retries (${path})`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tirion-abort-"));
+    const calls = join(dir, "calls");
+    const marker = join(dir, "marker");
+    const spawned = join(dir, "spawned");
+    const script = join(dir, "tree.mjs");
+    const childCode = `setTimeout(() => require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x"), 3000)`;
+    // Detached on Windows only: it then outlives its parent unless the tree is killed. Elsewhere it stays in the group.
+    writeFileSync(script, [
+      'import { spawn } from "node:child_process";',
+      'import { appendFileSync, writeFileSync } from "node:fs";',
+      `appendFileSync(${JSON.stringify(calls)}, "x");`,
+      'console.log(JSON.stringify({ type: "stream_header", data: { session_id: "sess_tree" } }));',
+      `const child = spawn(process.execPath, ["-e", ${JSON.stringify(childCode)}], { stdio: "ignore", detached: process.platform === "win32" });`,
+      `child.once("spawn", () => writeFileSync(${JSON.stringify(spawned)}, "x"));`,
+      "setTimeout(() => {}, 30_000);",
+    ].join("\n"));
+    if (path === "worker") {
+      process.env.OMEGA_STORE_ENCRYPTION = "off";
+      configureOmegaWorkers({ enabled: true, omegaDir: join(dir, "omega") });
+    }
+    try {
+      const controller = new AbortController();
+      const run = stepStorage.run(controller.signal, () => runTirion({ ...base, binArgs: [script], cwd: dir, prompt: "do it" }));
+      const rejected = assert.rejects(run, /step stopped after its time limit/);
+      for (let i = 0; i < 200 && !existsSync(spawned); i++) await new Promise((r) => setTimeout(r, 50));
+      assert.ok(existsSync(spawned), "the fake Tirion started its child");
+      controller.abort();
+      await rejected;
+      await new Promise((r) => setTimeout(r, 4000));
+      assert.equal(existsSync(marker), false, "the child was killed");
+      assert.equal(readFileSync(calls, "utf8"), "x", "one attempt");
+    } finally {
+      configureOmegaWorkers({ enabled: false });
+    }
+  });
+}
 
 function finalTextOf(events: { type: string; data?: unknown }[]): string {
   const out = { exitCode: null, finalText: "", stderrTail: "" };
