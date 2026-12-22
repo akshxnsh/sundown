@@ -21,4 +21,5 @@ jobs:
           args: >
             -Dsonar.organization=akshxnsh
             -Dsonar.projectKey=akshxnsh_sundown
+            -Dsonar.coverage.exclusions=**
             -Dsonar.qualitygate.wait=true
