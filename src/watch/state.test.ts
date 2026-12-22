@@ -393,6 +393,43 @@ test("story: a scan", () => {
   assert.equal(s.story.text, "Scout is examining candidates in r (0 of 2 done)");
 });
 
+const scanning = (repo: string) => ev("step_start", undefined, { step: "examine-001", repo });
+const entry = (flag: string, decision = "held") => ev("queue_entry", flag, { decision }, "scout");
+const topTen = Array.from({ length: 10 }, (_, i) => ({ flag: `F${i}` }));
+
+test("scan count: the total is all ranked candidates, not the listed top 10", () => {
+  const entries = Array.from({ length: 27 }, (_, i) => entry(`F${i}`, i % 2 ? "queued" : "held"));
+  const s = reduce([ev("scout_rank", undefined, { target: "grafana-go", total: 47, flags: topTen }), ...entries, scanning("grafana-go")]);
+  assert.equal(s.story.text, "Scout is examining candidates in grafana-go (27 of 47 done)");
+  assert.equal(s.timeline[0]!.text, "Scout ranked 47 candidate flags in grafana-go");
+
+  const old = reduce([ev("scout_rank", undefined, { target: "grafana-go", flags: topTen }), ...entries, scanning("grafana-go")]);
+  assert.equal(old.story.text, "Scout is examining candidates in grafana-go");
+  assert.equal(old.timeline[0]!.text, "Scout ranked the candidate flags in grafana-go");
+  assert.equal(old.scout?.total, undefined);
+});
+
+test("scan count: no count when done would exceed the total", () => {
+  const s = reduce([ev("scout_rank", undefined, { target: "r", total: 1 }), entry("A"), entry("B"), scanning("r")]);
+  assert.equal(s.story.text, "Scout is examining candidates in r");
+});
+
+test("scan count: kept across a resume and a return to a repo; a second repo starts at 0", () => {
+  const start = (repo: string) => ev("night_repo_start", undefined, { repo });
+  const first = [start("one"), ev("scout_rank", undefined, { target: "one", total: 47, flags: topTen }), entry("A", "queued"), entry("B")];
+  const resumed = [...first, ev("run_resume"), start("one"), entry("B"), scanning("one")];
+  assert.deepEqual(reduce(resumed).scout, { repo: "one", examined: 2, total: 47, queued: 1, held: 1 });
+
+  const second = [...resumed, ev("step_done", undefined, { step: "examine-001", repo: "one" }), start("two")];
+  assert.deepEqual(reduce(second).scout, { repo: "two", examined: 0, queued: 0, held: 0 });
+  const scanned = [...second, ev("scout_rank", undefined, { target: "two", total: 12, flags: topTen }), entry("A")];
+  assert.deepEqual(reduce(scanned).scout, { repo: "two", examined: 1, total: 12, queued: 0, held: 1 });
+
+  const back = reduce([...scanned, start("one"), entry("C"), scanning("one")]);
+  assert.deepEqual(back.scout, { repo: "one", examined: 3, total: 47, queued: 1, held: 2 });
+  assert.equal(back.story.text, "Scout is examining candidates in one (3 of 47 done)");
+});
+
 test("story: waiting for SonarQube", () => {
   const s = reduce([ev("step_start", "f", { step: "courtCheck" }), ev("step_done", "f", { step: "courtCheck" }), ev("sonar_wait", "f", { prNumber: 7 })]);
   assert.equal(s.story.text, "Waiting for SonarQube on PR #7");

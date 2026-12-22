@@ -132,6 +132,7 @@ test("ranks fewest files first, then oldest; logs scout_rank; holds too-large fl
   assert.equal(rank.length, 1);
   assert.deepEqual(rank[0].data.flags[0], { flag: "heldOne", files: 2 });
   assert.equal(rank[0].data.flags.length, 4);
+  assert.equal(rank[0].data.total, 4);
 });
 
 test("maxReadSiteFiles from the target overrides the default; limit counts queued only", async () => {
