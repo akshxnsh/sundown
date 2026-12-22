@@ -1,5 +1,5 @@
 // Timestamped JSON-lines run log.
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { LogEvent } from "./types.ts";
 import { resolveInside } from "./validate.ts";
@@ -19,13 +19,33 @@ export function redact(value: unknown): unknown {
   return value;
 }
 
-/** Read every event from a JSON-lines log; empty array if the file is missing. */
+/** Read every event from a JSON-lines log; empty array if the file is missing. Unparsable lines are skipped. */
 export function readLog(filePath: string): LogEvent[] {
   if (!existsSync(filePath)) return [];
   return readFileSync(filePath, "utf8")
     .split("\n")
-    .filter((line) => line.trim() !== "")
-    .map((line) => JSON.parse(line) as LogEvent);
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line) as LogEvent];
+      } catch {
+        return []; // blank, or a half line left by a kill mid-write
+      }
+    });
+}
+
+/** True when the file has content that does not end with a newline. */
+function endsMidLine(filePath: string): boolean {
+  if (!existsSync(filePath)) return false;
+  const fd = openSync(filePath, "r");
+  try {
+    const { size } = fstatSync(fd);
+    if (size === 0) return false;
+    const last = Buffer.alloc(1);
+    readSync(fd, last, 0, 1, size - 1);
+    return last[0] !== 0x0a;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export type NewLogEvent = Omit<LogEvent, "ts" | "runId"> & Partial<Pick<LogEvent, "ts">>;
@@ -38,7 +58,7 @@ export function createRunLog(rawPath: string, runId: string, runsDir: string = r
       const stored: LogEvent = { ts: new Date().toISOString(), runId, ...event };
       if (stored.data !== undefined) stored.data = redact(stored.data);
       mkdirSync(dirname(filePath), { recursive: true });
-      appendFileSync(filePath, JSON.stringify(stored) + "\n");
+      appendFileSync(filePath, (endsMidLine(filePath) ? "\n" : "") + JSON.stringify(stored) + "\n");
       return stored;
     },
     read(): LogEvent[] {

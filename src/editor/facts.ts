@@ -60,7 +60,7 @@ export interface NightFacts {
   nightEnd?: { reason: string; endAtIso: string; reposDone: string[]; reposNotDone: string[]; line: number };
 }
 
-/** Read a jsonl log keeping 1-based line numbers; blank lines are skipped but still counted. */
+/** Read a jsonl log keeping 1-based line numbers; blank and unparsable lines are skipped but still counted. */
 export function readLogLines(path: string, base: string): LogLine[] {
   const safe = resolveInside(base, path);
   if (!existsSync(safe)) return [];
@@ -69,7 +69,9 @@ export function readLogLines(path: string, base: string): LogLine[] {
     .split("\n")
     .forEach((text, i) => {
       if (text.trim() === "") return;
-      out.push({ event: JSON.parse(text) as LogEvent, line: i + 1 });
+      try {
+        out.push({ event: JSON.parse(text) as LogEvent, line: i + 1 });
+      } catch { /* half line left by a kill mid-write */ }
     });
   return out;
 }
