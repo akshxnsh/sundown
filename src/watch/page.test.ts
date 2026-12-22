@@ -66,6 +66,22 @@ test("nothing is lit once the night has ended or the view is idle", () => {
   assert.deepEqual(lit(crewClasses(stateAt("surgeon"), { ...working, idle: true })), []);
 });
 
+const scan = { current: { repo: "r", step: "examine-000" } };
+
+test("a scan lights only Scout", () => {
+  assert.deepEqual(classes(crewClasses(scan, working)), ["on", "", "", "", "", ""]);
+});
+
+test("a scan ignores the previous flag's finished graph", () => {
+  const graph = { flag: "f", completedNodeIds: NODES, nextNodeIds: [], sendBacks: 1 };
+  const s = { ...scan, graph, graphFlag: "f", flags: [{ flag: "f", sendBacks: 1, attempt: 2 }] };
+  assert.deepEqual(classes(crewClasses(s, working)), ["on", "", "", "", "", ""]);
+});
+
+test("a scan lights nothing while the worker is down", () => {
+  assert.deepEqual(lit(crewClasses(scan, { ...working, workerDown: true })), []);
+});
+
 test("no state gives six plain steps", () => {
   for (const s of [null, undefined]) {
     assert.deepEqual(classes(crewClasses(s, working)), ["", "", "", "", "", ""]);

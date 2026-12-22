@@ -301,6 +301,8 @@ function renderStatus(s) {
 }
 
 function graphState(s) {
+  // A scan has no flag yet; the graph still in the state belongs to an earlier repo.
+  if (s.current && !s.current.flag) return { done: [], next: ["scout"], pass: null, max: null, sendBacks: 0, live: false };
   var g = s.graph;
   var f = null;
   var name = (g && g.flag) || (s.current && s.current.flag) || s.graphFlag;
