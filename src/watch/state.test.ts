@@ -522,6 +522,30 @@ test("a held step keeps the flag held through the report; a retry runs it again"
   assert.equal(again.counts.held, 0);
 });
 
+test("a usage-limit wait is the story until Tirion or a step is active again", () => {
+  const step = ev("step_start", "f", { step: "surgeon" });
+  const pause = ev("limit_pause", "f", { waitSec: 7200 });
+  const at = (events: LogEvent[], afterSec: number) =>
+    reduceEvents(events, { runId: "r1", now: new Date(Date.parse(pause.ts) + afterSec * 1000) }).story;
+  assert.deepEqual(at([step, pause], 0), { text: "Waiting for the Claude usage limit (about 120 min left)", ts: pause.ts });
+  assert.equal(at([step, pause, ev("heartbeat")], 3630).text, "Waiting for the Claude usage limit (about 60 min left)");
+  assert.equal(at([step, pause], 9000).text, "Waiting for the Claude usage limit (about 0 min left)");
+  for (const event of ["tirion_prompt", "tirion_reply"]) {
+    assert.equal(at([step, pause, ev(event, "f")], 60).text, "Surgeon is rewriting f");
+  }
+  assert.equal(at([step, pause, ev("step_start", "f", { step: "testMedic" })], 60).text, "Test Medic is fixing the tests for f");
+  assert.match(at([step, pause, ev("night_end", undefined, { reason: "end_time" })], 60).text, /^The night is over/);
+});
+
+test("a flag still running when the run or night ends is queued as not finished", () => {
+  for (const end of [ev("run_summary"), ev("night_end", undefined, { reason: "end_time" }), ev("supervisor_end")]) {
+    const s = reduce([ev("step_start", "f", { step: "surgeon" }), ev("court_verdict", "g", { outcome: "ready" }), end]);
+    assert.deepEqual(s.flags.map((f) => [f.status, f.reason]), [["queued", "not finished when the run ended"], ["ready", undefined]]);
+  }
+  const resumed = reduce([ev("night_end", undefined, { reason: "error" }), ev("step_start", "f", { step: "surgeon" })]);
+  assert.equal(resumed.flags[0]!.status, "running");
+});
+
 test("publish is set only by supervisor_publish and keeps a failure's reason", () => {
   assert.equal(reduce([ev("run_start")]).publish, undefined);
   const s = reduce([ev("supervisor_publish", undefined, { ok: true }), ev("supervisor_publish", undefined, { ok: false, reason: "push refused" })]);

@@ -73,6 +73,8 @@ interface Ctx {
   state: WatchState;
   flags: Map<string, WatchFlag>;
   open: Map<string, Current>;
+  /** The latest limit_pause, until Tirion or a step is active again. */
+  limitPause?: { ts: string; waitSec?: number };
   crash: CrashTracker;
   /** Scan counts of repos the night has moved away from, by repo. */
   scans: Map<string, NonNullable<WatchState["scout"]>>;
@@ -382,6 +384,7 @@ function onRunSummary(c: Ctx, e: LogEvent): void {
 
 function onLimitPause(c: Ctx, e: LogEvent, d: Data): void {
   c.state.counts.limitPauses++;
+  c.limitPause = { ts: e.ts, waitSec: num(d.waitSec) };
   addError(c, e, `Usage limit pause${num(d.waitSec) !== undefined ? ` (${num(d.waitSec)}s)` : ""}`);
 }
 
@@ -535,7 +538,14 @@ function storyStep(s: WatchState, cur: Current): string {
   return `${sentences[cur.step] ?? `${cur.role} is working on ${flag}`}${where}${pass}`;
 }
 
-function storyOf(s: WatchState): WatchState["story"] {
+function limitText(p: NonNullable<Ctx["limitPause"]>, now: Date): string {
+  const ms = Date.parse(p.ts) + (p.waitSec ?? NaN) * 1000 - now.getTime();
+  const left = Number.isFinite(ms) ? ` (about ${Math.max(0, Math.ceil(ms / 60_000))} min left)` : "";
+  return `Waiting for the Claude usage limit${left}`;
+}
+
+function storyOf(c: Ctx, now: Date): WatchState["story"] {
+  const s = c.state;
   if (s.ended) {
     const { ready, held } = s.counts;
     const { reason } = s.ended;
@@ -545,6 +555,7 @@ function storyOf(s: WatchState): WatchState["story"] {
     const lead = reason === "run_summary" || reason === "supervisor_end" ? "The run is over" : `The night is over (${reason.replaceAll("_", " ")})`;
     return { text: `${lead}: ${totals}` };
   }
+  if (c.limitPause) return { text: limitText(c.limitPause, now), ts: c.limitPause.ts };
   if (s.current) return { text: storyStep(s, s.current), ts: s.current.since };
   const f = s.flags.find((x) => x.flag === s.graphFlag);
   if (f?.sonar?.status === "waiting") return { text: `Waiting for SonarQube on ${f.prNumber !== undefined ? `PR #${f.prNumber}` : `the PR for ${f.flag}`}` };
@@ -711,6 +722,16 @@ function finalize(c: Ctx, o: { now: Date; timelineMax: number }): WatchState {
   const open = [...c.open.values()];
   const cur = open[open.length - 1];
   if (cur) s.current = cur;
+  if (s.ended) {
+    // a step opened after the end (a resumed run) is still live
+    const live = new Set(open.map((x) => x.flag));
+    for (const f of s.flags) {
+      if (f.status !== "running" || live.has(f.flag)) continue;
+      f.status = "queued";
+      f.reason = "not finished when the run ended";
+      f.sentBackNow = false;
+    }
+  }
   s.counts.ready = s.flags.filter((f) => f.status === "ready").length;
   s.counts.held = s.flags.filter((f) => f.status === "held").length;
   s.counts.failed = s.flags.filter((f) => f.status === "failed").length;
@@ -729,7 +750,7 @@ function finalize(c: Ctx, o: { now: Date; timelineMax: number }): WatchState {
     crashesSurvived: s.crashes.filter((x) => x.backAt !== null).length,
   };
   // before the timeline is cut, so timelineMax never changes the story
-  s.story = storyOf(s);
+  s.story = storyOf(c, o.now);
   s.timeline = s.timeline.slice(-Math.max(0, o.timelineMax));
   return s;
 }
@@ -753,6 +774,7 @@ function applyLifecycle(c: Ctx, e: LogEvent, d: Data): boolean {
 function applyEvent(c: Ctx, e: LogEvent, line: number): void {
   const d = dataOf(e);
   c.state.startedAt ??= str(e.ts);
+  if (e.event === "tirion_prompt" || e.event === "tirion_reply" || e.event === "step_start") c.limitPause = undefined;
   const keep = applyLifecycle(c, e, d);
   trackCrash(c, e, d);
   if (e.flag && e.event !== "step_done" && e.event !== "court_verdict" && !isScanStep(stepOf(e, d))) keepPrUrl(flagFor(c, e.flag), d);
