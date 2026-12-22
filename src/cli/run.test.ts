@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { GIT_BIN } from "../tools/bins.ts";
 import { buildFacts } from "../editor/facts.ts";
 import type { LogEvent } from "../types.ts";
-import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, resetToSurgeonCommit, resumeNight, resumeRun, startNight, startRun } from "./run.ts";
+import { goAdapter } from "../targets/go.ts";
+import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, realDeps, resetToSurgeonCommit, resumeNight, resumeRun, startNight, startRun } from "./run.ts";
 import type { RunEnv } from "./run.ts";
 import type { QueueEntry } from "../types.ts";
 import { existsSync, copyFileSync, mkdirSync } from "node:fs";
@@ -37,6 +38,26 @@ test("resetToSurgeonCommit drops later commits and refuses on wrong branch or no
   resetToSurgeonCommit(repo, "f1", surgeon);
   assert.equal(git(repo, "rev-parse", "HEAD").trim(), surgeon);
   assert.equal(readFileSync(join(repo, "keep.txt"), "utf8"), "untracked\n");
+});
+
+test("realDeps discardLeftovers drops uncommitted work but keeps tool caches", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "sundown-discard-"));
+  execFileSync(GIT_BIN, ["init", "-q", "-b", "main", repo], { windowsHide: true });
+  writeFileSync(join(repo, "a.txt"), "1\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "init");
+  writeFileSync(join(repo, "a.txt"), "2\n");
+  writeFileSync(join(repo, "new.txt"), "n\n");
+  for (const dir of [".gocache-tmp", ".tirion-home"]) {
+    mkdirSync(join(repo, dir));
+    writeFileSync(join(repo, dir, "keep"), "k\n");
+  }
+  const d = realDeps({ repo: "o/r", targetName: "t", repoDir: repo, baseBranch: "main", generatedPaths: [], sonarProjectKey: "k", adapter: goAdapter, log: { write: () => undefined } });
+  await d.discardLeftovers!();
+  assert.equal(readFileSync(join(repo, "a.txt"), "utf8").trim(), "1");
+  assert.equal(existsSync(join(repo, "new.txt")), false);
+  assert.ok(existsSync(join(repo, ".gocache-tmp", "keep")));
+  assert.ok(existsSync(join(repo, ".tirion-home", "keep")));
 });
 
 test("deriveSurgeonCommit skips Test Medic commits and the state store round-trips", () => {

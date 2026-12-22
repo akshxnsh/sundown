@@ -5,6 +5,7 @@ import { decideVerdict } from "./court.ts";
 import type { Check } from "./court.ts";
 import { infraHold, sendBack, skipDetail, waitSonarWithInfraRetry, withSkips } from "./courtLoop.ts";
 import type { CourtLoopOpts, CourtPr } from "./courtLoop.ts";
+import { throwIfStopped } from "../crew/stepAbort.ts";
 
 export interface CourtStepDeps {
   checks123: CourtLoopOpts["checks123"];
@@ -35,6 +36,7 @@ function ev(d: CourtStepDeps, event: string, data: Record<string, unknown>): voi
 
 /** Opens or reuses the PR and writes the push, pr_opened and sonar_wait events runCourtLoop writes. */
 async function pushPr(d: CourtStepDeps, attempt: number): Promise<CourtPr> {
+  throwIfStopped();
   const pr = await d.openPr();
   d.onPr?.(pr);
   ev(d, "push", { attempt });
@@ -85,6 +87,7 @@ export async function courtVerdictStep(d: CourtStepDeps, check: CourtCheckOut, m
     infraWaitMs: d.infraWaitMs ?? 60_000,
     maxInfraRetries: MAX_INFRA_RETRIES,
   });
+  throwIfStopped();
   const sonar = checks.find((c) => c.name === "sonar");
   ev(d, "sonar_result", { status: sonar?.sonarStatus ?? (sonar?.passed ? "OK" : "ERROR"), issueKeys: sonar?.sonarIssueKeys ?? [], timedOut: sonar?.timedOut ?? false });
   if (checks.some((c) => !c.passed && c.infra)) {

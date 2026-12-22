@@ -11,10 +11,12 @@ import type { OmegaSwitches } from "./omegaConfig.ts";
 import { courtCheckStep, courtVerdictStep, testMedicStepV2 } from "../agents/courtSteps.ts";
 import type { CourtCheckOut, CourtStepDeps, CourtVerdictOut, TestMedicOut } from "../agents/courtSteps.ts";
 import { verdictLogData } from "../agents/courtLoop.ts";
+import { DEFAULT_SONAR_WAIT_SEC } from "../agents/court.ts";
 import { defaultGitRun } from "../tools/git.ts";
 import type { GitRun } from "../tools/git.ts";
 import { LimitNotCleared, withLimitPause } from "./pacing.ts";
 import type { Pacer, PausableTimer, Sleep } from "./pacing.ts";
+import { stepStorage, throwIfStopped } from "./stepAbort.ts";
 
 export interface StepLog {
   write(event: NewLogEvent): unknown;
@@ -26,16 +28,20 @@ export interface StepTarget {
   baseBranch: string;
 }
 
-/** Fixed per-step limits in seconds. */
-export const STEP_LIMITS_SEC: Record<string, number> = { surgeon: 900, testMedic: 600, court: 2700, courtCheck: 1500, courtVerdict: 2400 };
+/**
+ * Fixed per-step limits in seconds, roomy enough that a normal slow case does not hit them. Surgeon: three 600 s Tirion
+ * tries plus the 600 s regenerate command. Test Medic: three 600 s Tirion tries. The court entries are floors.
+ */
+export const STEP_LIMITS_SEC: Record<string, number> = { surgeon: 2500, testMedic: 1900, court: 2700, courtCheck: 1500, courtVerdict: 3000 };
 export const DEFAULT_STEP_LIMIT_SEC = 300;
 
 /** Court limits raised to fit a target's build timeout and SonarQube wait. */
 export function stepLimitsFor(cfg: { buildTimeoutSec?: number; sonarWaitSec?: number }): Record<string, number> {
   const build = cfg.buildTimeoutSec ?? 300;
-  const sonar = cfg.sonarWaitSec ?? 600;
+  const sonar = cfg.sonarWaitSec ?? DEFAULT_SONAR_WAIT_SEC;
   const courtCheck = Math.max(STEP_LIMITS_SEC.courtCheck!, build + 1500);
-  const courtVerdict = Math.max(STEP_LIMITS_SEC.courtVerdict!, sonar + build + 900);
+  // 1800: a full recheck after Test Medic (build and 600 s of tests), two 300 s leftover scans; then the Sonar wait.
+  const courtVerdict = Math.max(STEP_LIMITS_SEC.courtVerdict!, sonar + build + 1800);
   return { courtCheck, courtVerdict, court: Math.max(STEP_LIMITS_SEC.court!, courtCheck + courtVerdict) };
 }
 
@@ -62,7 +68,25 @@ export class NeedsInputError extends Error {
   }
 }
 
-/** Runs fn; throws StepTimeout when it runs over `seconds`. The timer can be paused (e.g. during a limit wait). */
+const MAX_SETTLE_SEC = 60;
+
+/** Waits for a stopped step to finish, however it ends, but no longer than `ms`. */
+async function settleWithin(running: Promise<unknown>, ms: number): Promise<void> {
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  const gaveUp = new Promise<void>((resolve) => {
+    handle = setTimeout(resolve, ms);
+  });
+  try {
+    await Promise.race([running.then(() => undefined, () => undefined), gaveUp]);
+  } finally {
+    clearTimeout(handle);
+  }
+}
+
+/**
+ * Runs fn; throws StepTimeout when it runs over `seconds`. The timer can be paused (e.g. during a limit wait).
+ * On expiry the step's abort signal fires and fn is given time to stop before the throw.
+ */
 export async function withTimeLimit<T>(stepName: string, seconds: number, fn: (timer: PausableTimer) => Promise<T>): Promise<T> {
   let remainingMs = seconds * 1000;
   let startedAt = Date.now();
@@ -72,9 +96,11 @@ export async function withTimeLimit<T>(stepName: string, seconds: number, fn: (t
     rejectTimeout = rej;
   });
   expired.catch(() => undefined);
+  const timeout = new StepTimeout(stepName, seconds);
+  const controller = new AbortController();
   const arm = () => {
     startedAt = Date.now();
-    handle = setTimeout(() => rejectTimeout(new StepTimeout(stepName, seconds)), Math.max(0, remainingMs));
+    handle = setTimeout(() => rejectTimeout(timeout), Math.max(0, remainingMs));
   };
   const timer: PausableTimer = {
     pause() {
@@ -88,8 +114,16 @@ export async function withTimeLimit<T>(stepName: string, seconds: number, fn: (t
     },
   };
   arm();
+  let running: Promise<T> | undefined;
   try {
-    return await Promise.race([fn(timer), expired]);
+    running = stepStorage.run(controller.signal, () => fn(timer));
+    return await Promise.race([running, expired]);
+  } catch (e) {
+    if (e === timeout && running) {
+      controller.abort();
+      await settleWithin(running, Math.min(MAX_SETTLE_SEC, seconds) * 1000);
+    }
+    throw e;
   } finally {
     if (handle !== undefined) clearTimeout(handle);
   }
@@ -157,6 +191,8 @@ export interface StepDeps {
   report(ctx: CourtContext & { verdict: CourtVerdict }): Promise<Json>;
   /** Step limits from the target's config; explicit `StepArgs.limitsSec` wins. */
   limitsSec?: Record<string, number>;
+  /** Drops the uncommitted work of a step held for a timeout, limit or input, so the next flag starts clean. */
+  discardLeftovers?(): Promise<void>;
 }
 
 export interface StepArgs {
@@ -194,6 +230,7 @@ function tirionCall<T>(a: StepArgs, timer: PausableTimer, fn: () => Promise<T>):
   return withLimitPause(
     async () => {
       await a.pacer?.beforeTirionCall();
+      throwIfStopped(); // the pacer wait may have outlasted the step
       return fn();
     },
     {
@@ -355,6 +392,11 @@ function makeGuarded(a: StepArgs, state: FlagState): Guard {
         if (reason === undefined || state.heldReason) throw e;
         state.heldReason = reason;
         a.log.write({ agent: "system", event: "flag_held", flag: a.entry.flag, data: { step: name, reason, ...(state.earlierReason ? { earlierReason: state.earlierReason } : {}), ...(state.prUrl ? { prUrl: state.prUrl } : {}) } });
+        try {
+          await a.deps.discardLeftovers?.();
+        } catch (err) {
+          a.log.write({ agent: "system", event: "discard_leftovers_failed", flag: a.entry.flag, data: { step: name, error: err instanceof Error ? err.message : String(err) } });
+        }
         return { held: true, reason, ...(state.prUrl ? { prUrl: state.prUrl } : {}), ...added() };
       }
     },
