@@ -27,6 +27,8 @@ export interface NightFlag {
   linesRemoved: number | null;
   filesChanged: number | null;
   tests: "passed" | "failed" | null;
+  /** Touched units that were only compiled because they have no tests; absent when there are none. */
+  untested?: string[];
   sendBacks: number;
   verdictLine: number | null;
   sonar: { gate: "passed" | "failed" | null; newIssues: number | null };
@@ -242,6 +244,7 @@ function buildFlag(f: FlagFacts, ls: LogLine[], flagSlug: string): Omit<NightFla
   const prUrl = f.prUrl ?? null;
   const pr = lastOf(ls, "pr_opened");
   const verdict = lastOf(ls, "court_verdict");
+  const untested = verdict ? strings(dataOf(verdict).untested) : [];
   return {
     repo: f.repo ?? null,
     flag: f.flag,
@@ -252,6 +255,7 @@ function buildFlag(f: FlagFacts, ls: LogLine[], flagSlug: string): Omit<NightFla
     prLine: pr ? pr.line : null,
     ...statsOf(ls),
     tests: testsOf(ls),
+    ...(untested.length ? { untested } : {}),
     sendBacks: f.sendBacks.length,
     verdictLine: verdict ? verdict.line : null,
     sonar: sonarOf(ls),

@@ -112,7 +112,7 @@ export async function runOpenPr(argv: string[], deps: OpenPrDeps, print: (line: 
         gate: "pending",
         retries: 0,
         tirionSessionId: "none (Court only)",
-        review: { adapter, changedPaths: filesChanged },
+        review: { adapter, changedPaths: filesChanged, repoDir: a.repoDir },
         tail: "\nOpened by Sundown. Not merged: a person merges.\n",
         ...(a.pr.bodyFooter ? { bodyFooter: a.pr.bodyFooter } : {}),
         runId,

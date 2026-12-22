@@ -106,7 +106,7 @@ export async function reportToPullRequest(
     retries: Math.max(0, verdict.attempt - 1),
     tirionSessionId: surgery.tirionSessionId,
     outcome: verdict.outcome === "ready" ? "ready" : "held",
-    review: { adapter: d.adapter, changedPaths: rows.map((r) => r.path), ...(d.generatedPaths ? { generatedPaths: d.generatedPaths } : {}) },
+    review: { adapter: d.adapter, repoDir: d.repoDir, changedPaths: rows.map((r) => r.path), ...(d.generatedPaths ? { generatedPaths: d.generatedPaths } : {}) },
     tail,
     ...(d.bodyFooter ? { bodyFooter: d.bodyFooter } : {}),
     ...(d.runId !== undefined ? { runId: d.runId } : {}),

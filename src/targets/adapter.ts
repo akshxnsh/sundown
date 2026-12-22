@@ -1,6 +1,16 @@
 // Per-target adapter: everything language specific lives behind this interface.
 import type { ContainerOpts } from "../tools/godocker.ts";
 
+/** Units that run together in one directory of the repo. */
+export interface ModuleRun {
+  /** Repo-relative module directory; "" is the repo root. */
+  dir: string;
+  /** Units relative to `dir`. */
+  units: string[];
+  /** Makes a command built for `units` run in `dir`. */
+  wrap(cmd: string[]): string[];
+}
+
 export interface TargetAdapter {
   name: string;
   /** Test files and fixtures. Court's boundaries check and Test Medic use this. */
@@ -32,6 +42,10 @@ export interface TargetAdapter {
   testDeclPattern?: RegExp;
   /** Changed files to the units whose tests must run. */
   unitsFor(changedFiles: string[]): string[];
+  /** Splits units by the module they must be run from; absent: all run from the repo root. */
+  moduleRuns?(repoDir: string, units: string[]): ModuleRun[];
+  /** Repo-relative names of the `units` the output says have no tests (they were only compiled). */
+  untestedUnits?(repoDir: string, units: string[], output: string): string[];
   /** One-line hint on how tests force a feature flag. */
   forceFlagOnTests(flagName: string): string;
   deadCodeCommand(units: string[]): string[] | null;

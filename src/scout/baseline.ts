@@ -1,7 +1,7 @@
 // Scout part 2: record which tests pass with the flag in its default state.
 import { execFileSync } from "node:child_process";
 import type { TargetAdapter } from "../targets/adapter.ts";
-import { adapterRun, defaultRunner } from "../agents/court.ts";
+import { adapterRun, defaultRunner, moduleRunsOf } from "../agents/court.ts";
 import type { Runner } from "../agents/court.ts";
 import { isGeneratedPath } from "../targets/glob.ts";
 import { GIT_BIN } from "../tools/bins.ts";
@@ -75,7 +75,8 @@ export async function recordBaseline(o: {
   let timedOut = false;
   let withTests = 0;
   for (const u of ran) {
-    const r = await run(o.adapter.testCommand({ units: [u], verbose: true }), adapterRun(o.adapter, o.repoDir, o.timeoutSec ?? 600));
+    const m = moduleRunsOf(o.adapter, o.repoDir, [u])[0]!; // one unit, one module
+    const r = await run(m.wrap(o.adapter.testCommand({ units: m.units, verbose: true })), adapterRun(o.adapter, o.repoDir, o.timeoutSec ?? 600));
     if (r.infra) return none("Docker was not available");
     if (r.timedOut) timedOut = true;
     if (!r.timedOut && o.adapter.noTestsRan(r.output)) continue;

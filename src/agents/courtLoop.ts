@@ -84,7 +84,8 @@ export function verdictLogData(v: CourtVerdict): Record<string, unknown> {
   const failed = v.checks.filter((c) => !c.passed && !c.skipped);
   const summary = failed.map((c) => `${c.name}: ${c.detail.slice(0, 200)}`).join("; ");
   const reason = v.reasonForSurgeon?.trim() || summary;
-  return { outcome: v.outcome, attempt: v.attempt, failedChecks: failed.map((c) => c.name), ...(reason ? { reason } : {}) };
+  const untested = v.checks.flatMap((c) => c.untested ?? []);
+  return { outcome: v.outcome, attempt: v.attempt, failedChecks: failed.map((c) => c.name), ...(reason ? { reason } : {}), ...(untested.length ? { untested } : {}) };
 }
 
 type CourtLog = CourtLoopOpts["log"];

@@ -143,7 +143,10 @@ function changeRow(f: NightFlag): Row {
 }
 
 function testsRow(f: NightFlag): Row {
-  if (f.tests === "passed") return row("Tests", [part("Passed", "ok")]);
+  if (f.tests === "passed") {
+    const bare = f.untested?.length ? [part(`; no tests in ${f.untested.join(", ")} (compiled only)`)] : [];
+    return row("Tests", [part("Passed", "ok"), ...bare]);
+  }
   return row("Tests", [f.tests === "failed" ? part("Failed", "bad") : part(NOT_RECORDED)]);
 }
 
