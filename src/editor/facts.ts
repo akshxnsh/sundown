@@ -1,6 +1,7 @@
 // Night Editor part 1: facts computed only from the run log, never inferred.
 import { existsSync, readFileSync } from "node:fs";
 import { flagKey, indexRepos } from "../logRepo.ts";
+import { isScanFailedEnd } from "../report/endWords.ts";
 import type { LogEvent } from "../types.ts";
 import { resolveInside } from "../validate.ts";
 
@@ -60,7 +61,7 @@ export interface NightFacts {
   queueLeft: { flags: string[]; count: number; evidence: Evidence[] };
   sonar: { sendBacksWithKeys: number; keysFound: string[]; keysFixed: string[] };
   /** From the night_end event of an organic-fill night. */
-  nightEnd?: { reason: string; endAtIso: string; reposDone: string[]; reposNotDone: string[]; line: number };
+  nightEnd?: { reason: string; endAtIso: string; reposDone: string[]; reposNotDone: string[]; line: number; message?: string };
 }
 
 /** Read a jsonl log keeping 1-based line numbers; blank and unparsable lines are skipped but still counted. */
@@ -118,7 +119,7 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
     }
     const d = dataOf(e);
     if (e.event === "night_end" && typeof d.reason === "string" && typeof d.endAtIso === "string") {
-      nightEnd = { reason: d.reason, endAtIso: d.endAtIso, reposDone: strings(d.reposDone), reposNotDone: strings(d.reposNotDone), line: l.line };
+      nightEnd = { reason: d.reason, endAtIso: d.endAtIso, reposDone: strings(d.reposDone), reposNotDone: strings(d.reposNotDone), line: l.line, ...(isScanFailedEnd(d.reason, d.message) ? { message: d.message } : {}) };
     }
     if (e.event === "queue_entry" && e.flag && d.decision === "queued") queued.set(key, { flag: e.flag, line: l.line });
     if (e.event === "resume" && Array.isArray(d.skipped) && typeof d.resumedAt === "string") {

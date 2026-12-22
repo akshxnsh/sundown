@@ -3,6 +3,7 @@ import { buildFacts } from "../editor/facts.ts";
 import type { FlagFacts, LogLine } from "../editor/facts.ts";
 import { flagKey, indexRepos } from "../logRepo.ts";
 import type { RepoIndex } from "../logRepo.ts";
+import { isScanFailedEnd } from "./endWords.ts";
 
 export type NightStatus = "completed" | "completed_with_issues" | "stopped";
 export type Outcome = "ready" | "held" | "failed";
@@ -74,6 +75,8 @@ export interface NightJson {
     limitWaitSec: number;
     costUsd: number | null;
     endReason: string | null;
+    /** Set only when some repo could not be scanned; replaces the fixed words for endReason. */
+    endMessage?: string;
   };
   links: { rawLog: string | null; config: string | null; version: string | null; commit: string | null; repoUrl: string | null };
 }
@@ -381,6 +384,7 @@ function runOf(lines: LogLine[], index: RepoIndex, facts: ReturnType<typeof buil
     limitWaitSec: facts.limitPauses.totalWaitSec,
     costUsd: lines.some((l) => typeof l.event.costUsd === "number") ? facts.totals.costUsd : null,
     endReason: facts.nightEnd ? facts.nightEnd.reason : null,
+    ...(facts.nightEnd?.message !== undefined ? { endMessage: facts.nightEnd.message } : {}),
   };
 }
 
@@ -410,7 +414,7 @@ export function buildNightJson(lines: LogLine[], meta: NightMeta = {}): NightJso
 
   return {
     date: meta.date ?? (first ? first.slice(0, 10) : null),
-    status: statusOf(lines, heldCount > 0 || count > 0),
+    status: statusOf(lines, heldCount > 0 || count > 0 || isScanFailedEnd(facts.nightEnd?.reason, facts.nightEnd?.message)),
     repos,
     tiles: {
       durationSec: lines.length ? facts.totals.durationSec : null,

@@ -1,5 +1,5 @@
 import { flagKey, indexRepos } from "../logRepo.ts";
-import { endWords } from "../report/endWords.ts";
+import { isScanFailedEnd, nightEndWords } from "../report/endWords.ts";
 import type { LogEvent } from "../types.ts";
 
 export interface WatchSonar {
@@ -61,6 +61,8 @@ export interface WatchState {
   ended?: { reason: string; at: string };
   /** The night_end reason, kept when a later supervisor_end replaces `ended`. */
   nightEndReason?: string;
+  /** Set only when the night ended with repos it could not scan. */
+  status?: "completed_with_issues";
   totals: { hoursRunning: number; prsReady: number; flagsHeld: number; sendBacks: number; crashesSurvived: number };
   crashes: WatchCrash[];
   /** One plain sentence on what is happening now. */
@@ -83,6 +85,8 @@ interface Ctx {
   open: Map<string, Current>;
   /** The latest limit_pause, until Tirion or a step is active again. */
   limitPause?: { ts: string; waitSec?: number };
+  /** The night_end message, kept beside nightEndReason. */
+  nightEndMessage?: string;
   crash: CrashTracker;
   /** Scan counts of repos the night has moved away from, by repo. */
   scans: Map<string, NonNullable<WatchState["scout"]>>;
@@ -390,7 +394,14 @@ function onNightEnd(c: Ctx, e: LogEvent, d: Data): void {
   const reason = str(d.reason) ?? "ended";
   onEnd(c, e, reason);
   c.state.nightEndReason = reason;
+  c.nightEndMessage = str(d.message);
+  if (isScanFailedEnd(reason, d.message)) c.state.status = "completed_with_issues";
+  else delete c.state.status;
   if (reason === "error") addError(c, e, `Night ended with error: ${str(d.message) ?? "unknown"}`);
+}
+
+function onNightRepoFailed(c: Ctx, e: LogEvent, d: Data): void {
+  addError(c, e, `Could not scan ${str(d.repo) ?? "a repo"}: ${str(d.error) ?? "unknown error"}`);
 }
 
 function onRunSummary(c: Ctx, e: LogEvent): void {
@@ -461,6 +472,7 @@ const HANDLERS: Record<string, (c: Ctx, e: LogEvent, d: Data) => void> = {
   tirion_call: (c) => void c.state.counts.tirionCalls++,
   heartbeat: onHeartbeat,
   night_repo_start: onNightRepoStart,
+  night_repo_failed: onNightRepoFailed,
   supervisor_publish: onPublish,
 };
 
@@ -567,7 +579,7 @@ function storyOf(c: Ctx, now: Date): WatchState["story"] {
     const { ready, held } = s.counts;
     const { reason } = s.ended;
     const totals = `${ready} PR${ready === 1 ? "" : "s"} ready, ${held} held.`;
-    const words = endWords(s.nightEndReason ?? reason);
+    const words = nightEndWords(s.nightEndReason ?? reason, c.nightEndMessage);
     if (words) return { text: `The night is over. ${words}. ${totals}` };
     const lead = reason === "run_summary" || reason === "supervisor_end" ? "The run is over" : `The night is over (${reason.replaceAll("_", " ")})`;
     return { text: `${lead}: ${totals}` };
@@ -724,7 +736,7 @@ function timelineText(e: LogEvent, d: Data, c: Ctx): string | undefined {
       return `Run finished: ${num(d.ready) ?? c.state.counts.ready} ready, ${num(d.held) ?? 0} held, ${num(d.send_backs) ?? c.state.counts.sendBacks} send-back${num(d.send_backs) === 1 ? "" : "s"}`;
     case "night_end":
     {
-      const words = endWords(str(d.reason) ?? "");
+      const words = nightEndWords(str(d.reason) ?? "", d.message);
       return words ? `Night ended: ${words}` : `Night ended (${str(d.reason) ?? "ended"})`;
     }
     case "limit_pause":

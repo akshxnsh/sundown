@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GIT_BIN } from "../tools/bins.ts";
 import { buildFacts } from "../editor/facts.ts";
+import { buildNightJson } from "../report/nightJson.ts";
+import { renderSlack } from "../report/render.ts";
+import { reduceEvents } from "../watch/state.ts";
 import type { LogEvent } from "../types.ts";
 import { goAdapter } from "../targets/go.ts";
 import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, realDeps, resetToSurgeonCommit, resumeNight, resumeRun, startNight, startRun, summarize } from "./run.ts";
@@ -595,6 +598,36 @@ test("night: a repo whose scout throws twice is logged, left not done, and the n
   assert.equal(ends.length, 1);
   assert.deepEqual(ends[0]!.data.reposDone, ["b"]);
   assert.deepEqual(ends[0]!.data.reposNotDone, ["a"]);
+});
+
+test("night: a repo that could not be scanned is named in night_end, Slack and the live view", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 10, failScoutOf: "a" });
+  await startNight(h.envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-scan-report", now: h.now });
+  const events = h.events("night-scan-report") as unknown as LogEvent[];
+  const message = "Finished, but these repos could not be scanned: a";
+  const end = nightEnds(events)[0]!;
+  assert.equal(end.data.reason, "repos_exhausted");
+  assert.equal(end.data.message, message);
+
+  const night = buildNightJson(events.map((event, i) => ({ event, line: i + 1 })));
+  assert.equal(night.status, "completed_with_issues");
+  const slack = renderSlack(night, "https://example.test/report");
+  assert.ok(slack.includes(message));
+  assert.ok(!slack.includes("All flags are finished"));
+
+  const view = reduceEvents(events, { runId: "night-scan-report", now: h.now() });
+  assert.equal(view.status, "completed_with_issues");
+  assert.ok(view.story.text.includes(message));
+  assert.ok(view.timeline.some((t) => t.text === `Night ended: ${message}`));
+  assert.deepEqual(view.errors.filter((e) => e.event === "night_repo_failed").map((e) => e.text), ["Could not scan a: scout broke"]);
+});
+
+test("night: a resumed night still names the repo it could not scan", async () => {
+  const first = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 10, failScoutOf: "a" });
+  await assert.rejects(startNight(killedAt("b", first.envFor), { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-scan-resume", now: first.now }), /killed/);
+  const second = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 10, failScoutOf: "a" });
+  await resumeNight((repo) => ({ ...second.envFor(repo), runsRoot: first.runsRoot }), { runId: "night-scan-resume", runsRoot: first.runsRoot, now: second.now });
+  assert.equal(nightEnds(first.events("night-scan-resume")).at(-1)!.data.message, "Finished, but these repos could not be scanned: a");
 });
 
 test("night: a scout that throws once is retried and the repo is worked", async () => {

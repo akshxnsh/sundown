@@ -1,5 +1,5 @@
 // Turns night.json into the plain data the fixed report template is filled from. All class names, widths and wording come from here.
-import { endWords } from "./endWords.ts";
+import { nightEndWords } from "./endWords.ts";
 import type { NightFlag, NightJson, Outcome } from "./nightJson.ts";
 import { normalizeRepoUrl } from "./repoUrl.ts";
 
@@ -295,7 +295,7 @@ function detailsView(night: NightJson): { label: string; value: string }[] {
     { label: "Interruptions", value: String(night.tiles.interruptions) },
     { label: "Rate-limit pauses", value: `${r.limitPauses} (${hms(r.limitWaitSec)})` },
     { label: "Cost", value: r.costUsd === null ? "Not tracked" : `$${r.costUsd.toFixed(2)}` },
-    { label: "Why the run ended", value: r.endReason === null ? NOT_RECORDED : (endWords(r.endReason) ?? r.endReason) },
+    { label: "Why the run ended", value: r.endReason === null ? NOT_RECORDED : (nightEndWords(r.endReason, r.endMessage) ?? r.endReason) },
   ];
 }
 
