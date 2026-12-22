@@ -115,7 +115,7 @@ export async function prepareScout(o: ScoutOptions): Promise<{ ctx: ExamineConte
   o.log.write({
     agent: "scout",
     event: "scout_rank",
-    data: { target: o.targetName, flags: ranked.slice(0, 10).map((x) => ({ flag: x.c.name, files: x.n })) },
+    data: { target: o.targetName, total: ranked.length, flags: ranked.slice(0, 10).map((x) => ({ flag: x.c.name, files: x.n })) },
   });
   await loadOpenBranches(ctx);
   return { ctx, candidates: ranked.map((x) => x.c) };

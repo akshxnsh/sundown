@@ -74,6 +74,10 @@ interface Ctx {
   flags: Map<string, WatchFlag>;
   open: Map<string, Current>;
   crash: CrashTracker;
+  /** Scan counts of repos the night has moved away from, by repo. */
+  scans: Map<string, NonNullable<WatchState["scout"]>>;
+  /** Per scan count, each examined flag and whether it was queued, so a redone candidate counts once. */
+  examined: Map<NonNullable<WatchState["scout"]>, Map<string, boolean>>;
 }
 
 interface CrashTracker {
@@ -184,10 +188,16 @@ function onRunStart(c: Ctx, e: LogEvent, d: Data): void {
   setRepo(c, str(d.target));
 }
 
+/** All ranked candidates. Older logs only list the top 10, so a full list there means the total is unknown. */
+function rankTotal(d: Data): number | undefined {
+  return num(d.total) ?? (Array.isArray(d.flags) && d.flags.length < 10 ? d.flags.length : undefined);
+}
+
 function onScoutRank(c: Ctx, _e: LogEvent, d: Data): void {
   setRepo(c, str(d.target));
   const s = scoutFor(c);
-  if (Array.isArray(d.flags)) s.total = d.flags.length;
+  const total = rankTotal(d);
+  if (total !== undefined) s.total = total;
 }
 
 // Step events: the Omega worker writes one step_start/step_done per step; older logs also had the agent's own
@@ -286,10 +296,22 @@ function onQueueEntry(c: Ctx, e: LogEvent, d: Data): void {
     s.repo = repo;
     c.state.repo = repo;
   }
-  s.examined++;
   const total = num(d.total);
   if (total !== undefined) s.total = total;
   const queued = d.decision === "queued";
+  if (e.flag) {
+    const seen = c.examined.get(s) ?? new Map<string, boolean>();
+    c.examined.set(s, seen);
+    const before = seen.get(e.flag);
+    seen.set(e.flag, queued);
+    // a redone candidate replaces its earlier result
+    if (before !== undefined) {
+      s.examined--;
+      if (before) s.queued--;
+      else s.held--;
+    }
+  }
+  s.examined++;
   if (queued) s.queued++;
   else s.held++;
   if (!e.flag) return;
@@ -354,7 +376,10 @@ function onNightRepoStart(c: Ctx, _e: LogEvent, d: Data): void {
   const repo = str(d.repo);
   if (repo) {
     c.state.repo = repo;
-    c.state.scout = { repo, examined: 0, queued: 0, held: 0 };
+    // a resumed or revisited repo keeps its counts: its saved candidate list is not ranked again
+    const prev = c.state.scout;
+    if (prev?.repo) c.scans.set(prev.repo, prev);
+    c.state.scout = c.scans.get(repo) ?? { repo, examined: 0, queued: 0, held: 0 };
   }
 }
 
@@ -466,7 +491,8 @@ function trackCrash(c: Ctx, e: LogEvent, d: Data): void {
 function storyStep(s: WatchState, cur: Current): string {
   if (!cur.flag) {
     const total = s.scout?.total;
-    const progress = total !== undefined ? ` (${s.scout?.examined ?? 0} of ${total} done)` : "";
+    const done = s.scout?.examined ?? 0;
+    const progress = total !== undefined && done <= total ? ` (${done} of ${total} done)` : "";
     return `Scout is examining candidates in ${cur.repo ?? "the repo"}${progress}`;
   }
   const flag = cur.flag;
@@ -555,7 +581,7 @@ function timelineText(e: LogEvent, d: Data, c: Ctx): string | undefined {
     case "run_start":
       return `Run started${str(d.target) ? ` on ${str(d.target)}` : ""}`;
     case "scout_rank":
-      return `Scout ranked ${Array.isArray(d.flags) ? d.flags.length : "the"} candidate flags in ${str(d.target) ?? c.state.repo ?? "the repo"}`;
+      return `Scout ranked ${rankTotal(d) ?? "the"} candidate flags in ${str(d.target) ?? c.state.repo ?? "the repo"}`;
     case "step_start": {
       if (isScanStep(stepOf(e, d))) return `Scout started examining candidates in ${str(d.repo) ?? e.flag ?? c.state.repo ?? "the repo"}`;
       const pass = (c.flags.get(flag)?.attempt ?? 1) > 1 ? ` (pass ${c.flags.get(flag)?.attempt})` : "";
@@ -723,7 +749,7 @@ export function reduceEvents(events: LogEvent[], o: { runId: string; now: Date; 
     crashes: [],
     story: { text: "Waiting for the run to start" },
   };
-  const c: Ctx = { state, flags: new Map(), open: new Map(), crash: { finished: new Set(), inflight: new Set(), started: new Map() } };
+  const c: Ctx = { state, flags: new Map(), open: new Map(), crash: { finished: new Set(), inflight: new Set(), started: new Map() }, scans: new Map(), examined: new Map() };
   events.forEach((e, i) => {
     try {
       applyEvent(c, e, i + 1);
