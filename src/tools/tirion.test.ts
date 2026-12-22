@@ -163,6 +163,56 @@ test("stderr that is not a limit does not mark the run limited", async () => {
   assert.equal(res.limited, false);
 });
 
+/** Runs a fake Tirion that succeeds (exit 0, run_outcome completed) with the given reply and stderr. */
+function completedRun(reply: string, stderr = "") {
+  const { dir } = setup(false);
+  const script = join(dir, "reply.mjs");
+  const events = [
+    { type: "stream_header", data: { session_id: "sess_reply" } },
+    { type: "text_delta", data: reply },
+    { type: "run_outcome", data: { outcome: { status: "completed" } } },
+  ];
+  const out = events.map((e) => JSON.stringify(e) + "\n").join("");
+  writeFileSync(script, `process.stderr.write(${JSON.stringify(stderr)});\nprocess.stdout.write(${JSON.stringify(out)});\n`);
+  return runTirion({ ...base, binArgs: [script], prompt: "do it" });
+}
+
+test("a successful reply that only talks about limits is not limited", async () => {
+  for (const reply of [
+    "removed the ResourceQuota branch",
+    "the client returns 429 when the rate limit is hit",
+    "removed the retry counter reset 1 helper",
+    `You've hit your limit is the message this code matched. ${"x".repeat(300)}`,
+  ]) {
+    const res = await completedRun(reply);
+    assert.equal(res.limited, false, reply);
+    assert.equal(res.ok, true, reply);
+  }
+});
+
+test("stderr is ignored when the run succeeded", async () => {
+  const res = await completedRun("all done", "You've hit your limit \u00b7 resets 3pm\n");
+  assert.equal(res.limited, false);
+  assert.equal(res.ok, true);
+});
+
+test("a successful reply that is a Claude limit message is limited", async () => {
+  for (const reply of [
+    "You've hit your limit \u00b7 resets 3pm",
+    "You\u2019ve hit your session limit \u00b7 resets 3pm",
+    "You've hit your weekly limit",
+    "You've hit your usage limit",
+    "Claude usage limit reached. Your limit will reset at 3pm.",
+    "5-hour limit reached \u00b7 resets 3pm",
+    "Weekly limit reached\nresets 3pm",
+  ]) {
+    const res = await completedRun(reply);
+    assert.equal(res.limited, true, reply);
+    assert.equal(res.ok, false, reply);
+    assert.equal(res.limitLine, reply.replace("\n", " "), reply);
+  }
+});
+
 test("parseResetAt reads time-only and dated text, and returns undefined when unsure", () => {
   const now = new Date(2026, 11, 19, 10, 0, 0);
   assert.deepEqual(parseResetAt("You've hit your limit \u00b7 resets 3pm", now), new Date(2026, 11, 19, 15, 0, 0));

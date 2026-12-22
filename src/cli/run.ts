@@ -19,7 +19,7 @@ import type { CourtStepDeps } from "../agents/courtSteps.ts";
 import type { Check } from "../agents/court.ts";
 import { createCheckMemo } from "../agents/checkMemo.ts";
 import { defaultGitRun } from "../tools/git.ts";
-import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, checkTestIntegrity, runChecks123 } from "../agents/court.ts";
+import { TEST_MEDIC_COMMIT_PREFIX, buildPrBody, checkBranchBoundaries, checkFlagGone, checkLeftovers, checkSonar, checkTestIntegrity, killLiveCommands, runChecks123 } from "../agents/court.ts";
 import { writeReason } from "../agents/reason.ts";
 import { defineSundownCrew, handoffLog } from "../crew/crew.ts";
 import type { SundownCrew } from "../crew/crew.ts";
@@ -51,7 +51,9 @@ import { createGithub } from "../tools/github.ts";
 import { reportOnce } from "./prReport.ts";
 import { createSonar } from "../tools/sonar.ts";
 import { GIT_BIN } from "../tools/bins.ts";
+import { killLabelledContainers } from "../tools/godocker.ts";
 import type { CourtVerdict, QueueEntry } from "../types.ts";
+import { indexRepos } from "../logRepo.ts";
 import { branchFor, resolveInside, safeFlagName, safeRef, safeSessionId, workspaceRoot } from "../validate.ts";
 
 const TARGET_KEY_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/;
@@ -198,14 +200,21 @@ function countingDeps(deps: StepDeps, log: StepLog): StepDeps {
   };
 }
 
-function summarize(log: RunLogger, runId: string, entries: QueueEntry[], outcomes: FlagOutcome[]): RunCounts {
+export function summarize(log: RunLogger, runId: string, entries: QueueEntry[], outcomes: FlagOutcome[], repo?: string): RunCounts {
   const events = log.read();
   const count = (name: string) => events.filter((e) => e.event === name).length;
   const heldFlags = new Set<string>();
-  for (const e of events) {
-    if (!e.flag) continue;
-    if (e.event === "flag_held") heldFlags.add(e.flag);
-    if (e.event === "court_verdict" && (e.data as { outcome?: string } | undefined)?.outcome === "held") heldFlags.add(e.flag);
+  // With `repo`, entries and outcomes are that repo's, and so must the holds be: another repo may use the same names.
+  const repos = repo === undefined ? undefined : indexRepos(events).repos;
+  for (const [i, e] of events.entries()) {
+    if (!e.flag || (repos && repos[i] !== repo)) continue;
+    // The last of these decides, so a retry clears an earlier hold. A resume logs a saved hold as flag_held_restored.
+    if (e.event === "flag_held" || e.event === "flag_held_restored") heldFlags.add(e.flag);
+    if (e.event === "retry_flag") heldFlags.delete(e.flag);
+    if (e.event === "court_verdict") {
+      if ((e.data as { outcome?: string } | undefined)?.outcome === "held") heldFlags.add(e.flag);
+      else heldFlags.delete(e.flag);
+    }
   }
   const queuedFlags = new Set(entries.filter((e) => e.decision === "queued").map((e) => e.flag));
   const heldQueued = [...heldFlags].filter((f) => queuedFlags.has(f)).length;
@@ -421,8 +430,8 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
   const tooLate = (): boolean => now().getTime() + estimateMs > night.endAtMs;
   const budget = new Budget(meta.budgetUsd ?? Infinity);
   const budgetStops = (): number => log.read().filter((e) => e.event === "budget_stop").length;
-  const allEntries: QueueEntry[] = [];
-  const allOutcomes: FlagOutcome[] = [];
+  // Flag counts are taken repo by repo and added up: two repos can each have a flag with the same name.
+  const parts: RunCounts[] = [];
   let reason: NightEndReason = "repos_exhausted";
   const limitWalls = (): number => log.read().filter((e) => e.event === "limit_wall_exhausted").length;
   const limitWallsBefore = limitWalls();
@@ -450,8 +459,7 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
     const queuePath = join(dir, `queue-${repo}.json`);
     const finished = state.done[repo];
     if (finished) {
-      allEntries.push(...(JSON.parse(readFileSync(queuePath, "utf8")) as QueueEntry[]));
-      allOutcomes.push(...finished);
+      parts.push(summarize(log, meta.runId, JSON.parse(readFileSync(queuePath, "utf8")) as QueueEntry[], finished, repo));
       continue;
     }
     if (signal?.aborted) { reason = "stopped"; break; }
@@ -464,16 +472,26 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
     if (existsSync(queuePath)) {
       entries = JSON.parse(readFileSync(queuePath, "utf8")) as QueueEntry[];
     } else {
-      entries = await env.scout({
-        targetName: repo,
-        log,
-        ...scoutGraphOpts(omega, dir, repo),
-        shouldStop: () => {
-          if (!tooLate() && !signal?.aborted) return false;
-          scoutStopped = true;
-          return true;
-        },
-      });
+      const scan = () => {
+        scoutStopped = false;
+        return env.scout({
+          targetName: repo,
+          log,
+          ...scoutGraphOpts(omega, dir, repo),
+          shouldStop: () => {
+            if (!tooLate() && !signal?.aborted) return false;
+            scoutStopped = true;
+            return true;
+          },
+        });
+      };
+      try {
+        entries = await scan().catch(scan);
+      } catch (e) {
+        // One repo's broken scan must not end the night: it stays not done and the next repo runs.
+        log.write({ agent: "system", event: "night_repo_failed", data: { repo, error: (e instanceof Error ? e.message : String(e)).slice(0, 200) } });
+        continue;
+      }
       writeJson(queuePath, entries);
     }
     const crew = defineSundownCrew();
@@ -506,9 +524,8 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
       },
       ...(env.maxTotalWaitSec !== undefined ? { maxTotalWaitSec: env.maxTotalWaitSec } : {}),
     });
-    allEntries.push(...entries);
-    allOutcomes.push(...outcomes);
-    const part = summarize(log, meta.runId, entries, outcomes);
+    const part = summarize(log, meta.runId, entries, outcomes, repo);
+    parts.push(part);
     const limitHit = limitWalls() > limitWallsBefore;
     const complete = !refused && !scoutStopped && budgetStops() === stopsBefore && !limitHit;
     log.write({ agent: "system", event: "night_repo_done", data: { repo, queued: part.queued, ready: part.ready, held: part.held, complete } });
@@ -525,7 +542,9 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
   }
 
   writeEnd(reason);
-  const counts = summarize(log, meta.runId, allEntries, allOutcomes);
+  const sum = (key: "queued" | "ready" | "held" | "failed"): number => parts.reduce((n, p) => n + p[key], 0);
+  // Send-backs, limit pauses and Tirion calls are plain event counts over the whole log.
+  const counts: RunCounts = { ...summarize(log, meta.runId, [], []), queued: sum("queued"), ready: sum("ready"), held: sum("held"), failed: sum("failed") };
   const { queued, ready, held, send_backs, limit_pauses, tirion_calls } = counts;
   log.write({ agent: "system", event: "run_summary", data: { queued, ready, held, send_backs, limit_pauses, tirion_calls } });
   return counts;
@@ -605,7 +624,7 @@ export function resetToSurgeonCommit(repoDir: string, flag: string, surgeonCommi
   run(["reset", "--hard", surgeonCommit]);
 }
 
-export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; courtParallel?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; pr?: PrConfig; log: StepLog; crewDir?: string; runId?: string; memoryDir?: string }): StepDeps {
+export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; courtParallel?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; pr?: PrConfig; log: StepLog; crewDir?: string; runId?: string; memoryDir?: string; sleep?: Sleep }): StepDeps {
   const { repoDir, baseBranch, adapter } = o;
   const pr: PrConfig = o.pr ?? { ...DEFAULT_PR, labels: [] };
   const branchPrefix = pr.branchPrefix;
@@ -689,7 +708,52 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
       reason: (checks) => writeReason({ flag, checks, log: ctx.log }),
     };
   };
+  // stderr is captured so a failure is logged with git's own message.
+  const gitHere = (args: string[]) => execFileSync(GIT_BIN, args, { cwd: repoDir, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  const dropChanges = () => {
+    gitHere(["reset", "--hard", "-q"]);
+    gitHere(["clean", "-fdq", "-e", ".gocache-tmp", "-e", ".tirion*"]);
+  };
+  /** A stopped step's command may still be writing to the tree; nothing touches it until all of them have exited. */
+  const endCommands = () =>
+    killLiveCommands({
+      warn: (alive) => o.log.write({ agent: "system", event: "prepare_warning", data: { error: `${alive} stopped command(s) still running after 60 s; waiting` } }),
+    });
+  /** Waits for the remote to answer (network down, VPN, laptop waking up), for at most 30 minutes. */
+  const waitForOrigin = async (): Promise<void> => {
+    const sleep = o.sleep ?? realSleep;
+    const git = defaultGitRun(repoDir);
+    let waitedMs = 0;
+    for (;;) {
+      const startedMs = Date.now();
+      if ((await git(["ls-remote", "origin", "HEAD"])).code === 0) return;
+      waitedMs += Date.now() - startedMs;
+      if (waitedMs >= 30 * 60_000) break;
+      await sleep(60_000);
+      waitedMs += 60_000;
+    }
+    o.log.write({ agent: "system", event: "prepare_warning", data: { error: "origin did not answer within 30 minutes; continuing" } });
+  };
+  /** Names the flag the working tree's uncommitted edits belong to. */
+  const ownerFile = join(repoDir, ".git", "sundown", "tree-owner");
   return {
+    prepareRepo: async ({ flag, fresh }) => {
+      await endCommands();
+      // A kill during a git command leaves the lock behind, and every later git command would fail on it.
+      rmSync(join(repoDir, ".git", "index.lock"), { force: true });
+      const owner = existsSync(ownerFile) ? readFileSync(ownerFile, "utf8").trim() : undefined;
+      if (!fresh && owner === flag) return; // resume in the middle of a flag: its uncommitted edits stay
+      if (fresh) await waitForOrigin();
+      // No owner while the tree changes, so a kill in between never leaves a wrong one.
+      rmSync(ownerFile, { force: true });
+      dropChanges();
+      // A flag with finished steps goes on from its own branch, if it has one.
+      const branch = branchFor(safeFlagName(flag), branchPrefix);
+      const hasBranch = !fresh && (await defaultGitRun(repoDir)(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0;
+      gitHere(["switch", "-q", hasBranch ? branch : safeRef(baseBranch)]);
+      mkdirSync(join(ownerFile, ".."), { recursive: true });
+      writeFileSync(ownerFile, flag);
+    },
     limitsSec: stepLimitsFor({ buildTimeoutSec: o.adapter.buildTimeoutSec, sonarWaitSec: o.sonarWaitSec }),
     runSurgeon: surgeonRun,
     retrySurgeon: async (ctx) => {
@@ -708,10 +772,8 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
     },
     court: { make: (ctx) => ({ ...courtClosures(ctx), log: ctx.log, flag: safeFlagName(ctx.entry.flag) }) },
     discardLeftovers: async () => {
-      // stderr is captured so a failure is logged with git's own message.
-      const git = (args: string[]) => execFileSync(GIT_BIN, args, { cwd: repoDir, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-      git(["reset", "--hard", "-q"]);
-      git(["clean", "-fdq", "-e", ".gocache-tmp", "-e", ".tirion*"]);
+      await endCommands();
+      dropChanges();
     },
     runCourtLoop: async (ctx: CourtContext): Promise<CourtVerdict> => {
       const flag = safeFlagName(ctx.entry.flag);
@@ -894,8 +956,10 @@ function nightSignal(): AbortSignal {
   return ac.signal;
 }
 
-export async function main(argv: string[] = process.argv.slice(2), inject: { preflight?: (target: string, targetsFile: string) => Promise<CheckResult[]>; nightPreflight?: (repos: string[], targetsFile: string) => Promise<CheckResult[]>; ensureLabels?: (repo: string) => Promise<{ created: string[]; failed: { name: string; error: string }[] }> } = {}): Promise<number> {
+export async function main(argv: string[] = process.argv.slice(2), inject: { preflight?: (target: string, targetsFile: string) => Promise<CheckResult[]>; nightPreflight?: (repos: string[], targetsFile: string) => Promise<CheckResult[]>; ensureLabels?: (repo: string) => Promise<{ created: string[]; failed: { name: string; error: string }[] }>; killContainers?: () => Promise<void> } = {}): Promise<number> {
   const fake = process.env.SUNDOWN_FAKE === "1";
+  // Containers of an earlier, killed run of this checkout may still be writing to the repos: stop them before any step.
+  const killContainers = inject.killContainers ?? (fake ? async () => {} : () => killLabelledContainers());
   const { values, positionals } = parseArgs({
     args: argv,
     options: {
@@ -942,6 +1006,7 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
       }
     }
     const nightOmega = loadOmegaSwitches();
+    await killContainers();
     counts = await startNight((repo) => ({ ...(fake ? fakeFromEnv() : cliEnv(repo, targetsFile)), omega: nightOmega }), {
       repos: plan.repos,
       endTime: values.until ?? plan.endTime,
@@ -977,6 +1042,7 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
         console.error(`labels_warning: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
+    await killContainers();
     counts = await startRun({ ...(fake ? fakeFromEnv() : cliEnv(values.target, targetsFile)), omega: loadOmegaSwitches() }, {
       targetName: values.target,
       ...(values.flags !== undefined ? { flags: Number(values.flags) } : {}),
@@ -990,6 +1056,7 @@ export async function main(argv: string[] = process.argv.slice(2), inject: { pre
     const metaPath = join(resolve("runs"), "crew", runId, "meta.json");
     if (!existsSync(metaPath)) throw new Error(`no run ${runId} to resume`);
     const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { targetName: string; night?: NightPlan };
+    await killContainers();
     counts = meta.night
       ? await resumeNight((repo) => (fake ? fakeFromEnv() : cliEnv(repo, targetsFile)), { runId, runsRoot: resolve("runs"), signal: nightSignal() })
       : await resumeRun(fake ? fakeFromEnv() : cliEnv(meta.targetName, targetsFile), { runId });

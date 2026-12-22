@@ -1,5 +1,6 @@
 // Night Editor part 1: facts computed only from the run log, never inferred.
 import { existsSync, readFileSync } from "node:fs";
+import { flagKey, indexRepos } from "../logRepo.ts";
 import type { LogEvent } from "../types.ts";
 import { resolveInside } from "../validate.ts";
 
@@ -20,6 +21,8 @@ export interface SendBackFact {
 
 export interface FlagFacts {
   flag: string;
+  /** The repo the flag is in; absent when the log never names one. */
+  repo?: string;
   outcome: "ready" | "held" | "failed";
   prUrl?: string;
   linesRemoved: number;
@@ -60,7 +63,7 @@ export interface NightFacts {
   nightEnd?: { reason: string; endAtIso: string; reposDone: string[]; reposNotDone: string[]; line: number };
 }
 
-/** Read a jsonl log keeping 1-based line numbers; blank lines are skipped but still counted. */
+/** Read a jsonl log keeping 1-based line numbers; blank and unparsable lines are skipped but still counted. */
 export function readLogLines(path: string, base: string): LogLine[] {
   const safe = resolveInside(base, path);
   if (!existsSync(safe)) return [];
@@ -69,7 +72,9 @@ export function readLogLines(path: string, base: string): LogLine[] {
     .split("\n")
     .forEach((text, i) => {
       if (text.trim() === "") return;
-      out.push({ event: JSON.parse(text) as LogEvent, line: i + 1 });
+      try {
+        out.push({ event: JSON.parse(text) as LogEvent, line: i + 1 });
+      } catch { /* half line left by a kill mid-write */ }
     });
   return out;
 }
@@ -87,25 +92,35 @@ function normalize(events: (LogEvent | LogLine)[]): LogLine[] {
   return events.map((e, i) => ("event" in e && typeof e.event === "object" ? (e as LogLine) : { event: e as LogEvent, line: i + 1 }));
 }
 
+/** The flag name, with its repo in front when another flag in the list has the same name. */
+export function flagLabel(f: FlagFacts, all: FlagFacts[]): string {
+  return f.repo && all.some((o) => o.flag === f.flag && o.repo !== f.repo) ? `${f.repo} / ${f.flag}` : f.flag;
+}
+
 export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
   const lines = normalize(input);
-  const byFlag = new Map<string, LogLine[]>();
-  const queued = new Map<string, number>(); // flag -> queue_entry line
+  const index = indexRepos(lines.map((l) => l.event));
+  const byFlag = new Map<string, { flag: string; repo: string | null; ls: LogLine[] }>(); // keyed by (repo, flag)
+  const queued = new Map<string, { flag: string; line: number }>(); // (repo, flag) -> queue_entry
   const restarts: RestartFact[] = [];
   const pauses = { count: 0, totalWaitSec: 0, evidence: [] as Evidence[] };
   let nightEnd: NightFacts["nightEnd"];
 
-  for (const l of lines) {
+  for (const [i, l] of lines.entries()) {
     const e = l.event;
+    const repo = index.repos[i] ?? null;
+    const key = e.flag ? flagKey(index.many, repo, e.flag) : "";
     if (e.flag) {
-      if (!byFlag.has(e.flag)) byFlag.set(e.flag, []);
-      byFlag.get(e.flag)!.push(l);
+      let group = byFlag.get(key);
+      if (!group) byFlag.set(key, (group = { flag: e.flag, repo, ls: [] }));
+      group.repo ??= repo;
+      group.ls.push(l);
     }
     const d = dataOf(e);
     if (e.event === "night_end" && typeof d.reason === "string" && typeof d.endAtIso === "string") {
       nightEnd = { reason: d.reason, endAtIso: d.endAtIso, reposDone: strings(d.reposDone), reposNotDone: strings(d.reposNotDone), line: l.line };
     }
-    if (e.event === "queue_entry" && e.flag && d.decision === "queued") queued.set(e.flag, l.line);
+    if (e.event === "queue_entry" && e.flag && d.decision === "queued") queued.set(key, { flag: e.flag, line: l.line });
     if (e.event === "resume" && Array.isArray(d.skipped) && typeof d.resumedAt === "string") {
       restarts.push({
         at: e.ts,
@@ -124,7 +139,8 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
   }
 
   const flags: FlagFacts[] = [];
-  for (const [flag, ls] of byFlag) {
+  const settled = new Set<string>();
+  for (const [key, { flag, repo, ls }] of byFlag) {
     let outcome: FlagFacts["outcome"] | undefined;
     let holdReason: string | undefined;
     let prUrl: string | undefined;
@@ -219,8 +235,10 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
     // Queueing is the scout's decision, not time spent working on the flag.
     const worked = ls.filter((l) => l.event.event !== "queue_entry");
     if (worked.length === 0) worked.push(ls[0]!);
+    settled.add(key);
     flags.push({
       flag,
+      ...(repo ? { repo } : {}),
       outcome,
       ...(prUrl ? { prUrl } : {}),
       linesRemoved,
@@ -242,8 +260,7 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
     });
   }
 
-  const settled = new Set(flags.map((f) => f.flag));
-  const left = [...queued].filter(([f]) => !settled.has(f));
+  const left = [...queued].filter(([key]) => !settled.has(key)).map(([, q]) => q);
   const count = (o: FlagFacts["outcome"]) => flags.filter((f) => f.outcome === o).length;
   const keysFound = [...new Set(flags.flatMap((f) => f.sendBacks.flatMap((s) => s.sonarKeys)))];
   const keysFixed = [...new Set(flags.filter((f) => f.outcome === "ready").flatMap((f) => f.sendBacks.flatMap((s) => s.sonarKeys)))];
@@ -262,7 +279,7 @@ export function buildFacts(input: (LogEvent | LogLine)[]): NightFacts {
     },
     restarts,
     limitPauses: pauses,
-    queueLeft: { flags: left.map(([f]) => f), count: left.length, evidence: left.map(([, line]) => ({ line })) },
+    queueLeft: { flags: left.map((q) => q.flag), count: left.length, evidence: left.map(({ line }) => ({ line })) },
     sonar: { sendBacksWithKeys, keysFound, keysFixed },
     ...(nightEnd ? { nightEnd } : {}),
   };

@@ -144,6 +144,17 @@ test("readLogLines keeps 1-based line numbers and skips blank lines", () => {
   }
 });
 
+test("readLogLines skips a half line and keeps later line numbers", () => {
+  const dir = mkdtempSync(join(tmpdir(), "facts-"));
+  try {
+    const p = join(dir, "log.jsonl");
+    writeFileSync(p, [JSON.stringify(events[0]), '{"ts":"2026', JSON.stringify(events[1]), '{"ts":'].join("\n"));
+    assert.deepEqual(readLogLines(p, dir).map((g) => g.line), [1, 3]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("night_end becomes nightEnd with its log line; no event means no field", () => {
   const mk = (event: string, data?: unknown): LogEvent => ({ ts: "2026-01-01T00:00:00.000Z", runId: "r", agent: "system", event, data });
   const got = buildFacts([mk("run_start"), mk("night_end", { reason: "end_time", endAtIso: "2026-01-01T07:00:00.000Z", reposDone: ["a"], reposNotDone: ["b"] })]);

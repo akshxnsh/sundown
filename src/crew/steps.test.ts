@@ -65,6 +65,29 @@ test("withTimeLimit throws StepTimeout with the step name and limit", async () =
   assert.equal(await withTimeLimit("x", 1, async () => 5), 5);
 });
 
+test("prepareRepo runs before each flag, is fresh only with no finished step, and a failure only warns", async () => {
+  const s = setup();
+  const calls: string[] = [];
+  let surgeonRuns = 0;
+  const d = deps({
+    prepareRepo: async ({ flag, fresh }) => {
+      assert.equal(flag, "a");
+      calls.push(`prepare ${fresh}`);
+      throw new Error("no repo");
+    },
+    runSurgeon: async (o) => {
+      calls.push(`surgeon ${o.flag}`);
+      if (++surgeonRuns === 1) throw new Error("killed");
+      return surgery(o.flag);
+    },
+  });
+  const run = () => runFlags({ target: s.target, entries: [entry("a")], log: s.log, deps: d, runsDir: s.runsDir });
+  assert.deepEqual((await run()).map((o) => o.status), ["failed"]);
+  assert.deepEqual((await run()).map((o) => o.status), ["done"]);
+  assert.deepEqual(calls, ["prepare true", "surgeon a", "prepare false", "surgeon a"]);
+  assert.equal(s.events.filter((e) => e.event === "prepare_warning").length, 2);
+});
+
 test("a step timeout holds the flag and the next flag still runs", async () => {
   const s = setup();
   const d = deps({

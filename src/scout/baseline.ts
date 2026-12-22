@@ -76,6 +76,7 @@ export async function recordBaseline(o: {
   let withTests = 0;
   for (const u of ran) {
     const r = await run(o.adapter.testCommand({ units: [u], verbose: true }), adapterRun(o.adapter, o.repoDir, o.timeoutSec ?? 600));
+    if (r.infra) return none("Docker was not available");
     if (r.timedOut) timedOut = true;
     if (!r.timedOut && o.adapter.noTestsRan(r.output)) continue;
     withTests++;

@@ -306,7 +306,9 @@ function graphState(s) {
   var g = s.graph;
   var f = null;
   var name = (g && g.flag) || (s.current && s.current.flag) || s.graphFlag;
-  (s.flags || []).forEach(function (x) { if (x.flag === name) f = x; });
+  // Two repos can have a flag of the same name; the repo is given only then.
+  var repo = g && g.flag ? g.repo : s.current && s.current.flag ? s.current.repo : s.graphRepo;
+  (s.flags || []).forEach(function (x) { if (x.flag === name && (!repo || x.repo === repo)) f = x; });
   var sendBacks = Math.max(g ? g.sendBacks || 0 : 0, f ? f.sendBacks || 0 : 0);
   var live = (g && g.sentBackNow) || (f && f.sentBackNow) || false;
   if (g && (g.completedNodeIds || []).length) {
@@ -360,9 +362,9 @@ function sonarWord(sn) {
   return sn.status === "OK" ? "passed" : sn.status === "ERROR" ? "failed" : sn.status;
 }
 
-function nameCell(flag) {
-  var n = el("span", flag, "name");
-  n.title = flag;
+function nameCell(label) {
+  var n = el("span", label, "name");
+  n.title = label;
   return n;
 }
 
@@ -371,7 +373,10 @@ function renderFlags(s) {
   var rank = function (f) { var i = ORDER.indexOf(f.status); return i < 0 ? ORDER.length : i; };
   var rows = all.filter(function (f) { return f.status !== "held"; }).sort(function (a, b) { return rank(a) - rank(b); });
   var held = all.filter(function (f) { return f.status === "held"; });
-  var maxLen = all.reduce(function (n, f) { return Math.max(n, String(f.flag).length); }, 0);
+  var seen = Object.create(null);
+  all.forEach(function (f) { seen[f.flag] = (seen[f.flag] || 0) + 1; });
+  var label = function (f) { return seen[f.flag] > 1 && f.repo ? f.flag + " · " + f.repo : String(f.flag); };
+  var maxLen = all.reduce(function (n, f) { return Math.max(n, label(f).length); }, 0);
   if (maxLen) $("main").style.setProperty("--namew", (maxLen + 1) + "ch");
   else $("main").style.removeProperty("--namew");
 
@@ -382,7 +387,7 @@ function renderFlags(s) {
   clear(body);
   rows.forEach(function (f) {
     var row = el("div", null, "row " + f.status);
-    row.appendChild(nameCell(f.flag));
+    row.appendChild(nameCell(label(f)));
     var st = el("span", STATUS[f.status] || f.status, "s cut " + f.status);
     if (f.reason) st.title = f.reason;
     if (f.sonar) {
@@ -403,7 +408,7 @@ function renderFlags(s) {
   clear(panel);
   held.forEach(function (f) {
     var row = el("div", null, "heldRow");
-    row.appendChild(nameCell(f.flag));
+    row.appendChild(nameCell(label(f)));
     var lines = String(f.reason || "").split(/\r\n?|\n/);
     var why = el("div", null, "why mut");
     why.appendChild(el("span", lines[0]));

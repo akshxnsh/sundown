@@ -337,6 +337,22 @@ for (const [event, data] of [["night_end", { reason: "error" }], ["run_summary",
   } finally { s.done(); }
 });
 
+test("publish and archive: a night_end error followed by a later night_end repos_exhausted does both", async () => {
+  const s = setup([{ meta: true, summary: true }]);
+  try {
+    writeFileSync(join(s.dir, "fake-run.mjs"), `import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+mkdirSync("runs/crew/${RUN_ID}", { recursive: true });
+mkdirSync("runs/2026-01-01", { recursive: true });
+writeFileSync("runs/crew/${RUN_ID}/meta.json", JSON.stringify({ runId: "${RUN_ID}", targetName: "t", logPath: "2026-01-01/${RUN_ID}.jsonl" }));
+for (const [event, data] of [["night_end", { reason: "error" }], ["night_end", { reason: "repos_exhausted" }], ["run_summary", {}]]) appendFileSync("runs/2026-01-01/${RUN_ID}.jsonl", JSON.stringify({ ts: "x", runId: "${RUN_ID}", agent: "system", event, data }) + "\\n");`);
+    const done = [];
+    const publish = async () => { done.push("publish"); return { ok: true, exitCode: 0 }; };
+    const archive = async () => { done.push("archive"); return { ok: true, branch: "b" }; };
+    assert.equal(await supervise({ ...s.opts, publish, archive }), 0);
+    assert.deepEqual(done, ["publish", "archive"]);
+  } finally { s.done(); }
+});
+
 test("archive: a finished run archives once, after publish, with date and runId", async () => {
   const s = setup([{ meta: true, summary: true }]);
   try {

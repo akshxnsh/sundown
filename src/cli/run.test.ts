@@ -8,8 +8,11 @@ import { GIT_BIN } from "../tools/bins.ts";
 import { buildFacts } from "../editor/facts.ts";
 import type { LogEvent } from "../types.ts";
 import { goAdapter } from "../targets/go.ts";
-import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, realDeps, resetToSurgeonCommit, resumeNight, resumeRun, startNight, startRun } from "./run.ts";
+import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, realDeps, resetToSurgeonCommit, resumeNight, resumeRun, startNight, startRun, summarize } from "./run.ts";
 import type { RunEnv } from "./run.ts";
+import { runFlags } from "../crew/steps.ts";
+import { stepStorage } from "../crew/stepAbort.ts";
+import { defaultRunner } from "../agents/court.ts";
 import type { QueueEntry } from "../types.ts";
 import { existsSync, copyFileSync, mkdirSync } from "node:fs";
 
@@ -58,6 +61,244 @@ test("realDeps discardLeftovers drops uncommitted work but keeps tool caches", a
   assert.equal(existsSync(join(repo, "new.txt")), false);
   assert.ok(existsSync(join(repo, ".gocache-tmp", "keep")));
   assert.ok(existsSync(join(repo, ".tirion-home", "keep")));
+});
+
+/** A clone-like repo on main with a reachable local origin, plus realDeps over it. */
+function prepareFixture(events: { event: string }[] = [], sleep?: (ms: number) => Promise<void>) {
+  const root = mkdtempSync(join(tmpdir(), "sundown-prepare-"));
+  const repo = join(root, "repo");
+  const origin = join(root, "origin.git");
+  execFileSync(GIT_BIN, ["init", "-q", "-b", "main", repo], { windowsHide: true });
+  writeFileSync(join(repo, "a.txt"), "1\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "init");
+  execFileSync(GIT_BIN, ["clone", "-q", "--bare", repo, origin], { windowsHide: true });
+  git(repo, "remote", "add", "origin", origin);
+  const log = { write: (e: { event: string }) => events.push(e) };
+  const real = realDeps({ repo: "o/r", targetName: "t", repoDir: repo, baseBranch: "main", generatedPaths: [], sonarProjectKey: "k", adapter: goAdapter, log, ...(sleep ? { sleep } : {}) });
+  return { root, repo, origin, log, real };
+}
+
+const flagEntry = (flag: string): QueueEntry => ({ repo: "t", flag, decision: "queued", evidence: ["a.txt:1"], baselineTests: [] });
+const surgeryFor = (flag: string) => ({ branch: `sundown/${flag}`, tirionSessionId: "sess-12345678", filesChanged: [], linesRemoved: 0, linesAdded: 1, tirionOk: true });
+const stubSteps = {
+  runCourtLoop: async () => ({ outcome: "ready" as const, attempt: 1, checks: [] }),
+  report: async () => ({ ok: true }),
+};
+
+test("a flag that fails leaves nothing behind for the next flag", async () => {
+  const f = prepareFixture();
+  const flags = [flagEntry("flag_a"), flagEntry("flag_b")];
+  const out = await runFlags({
+    target: { name: "t", repoDir: f.repo, baseBranch: "main" },
+    entries: flags,
+    log: f.log,
+    runsDir: join(f.root, "runs"),
+    deps: {
+      ...stubSteps,
+      prepareRepo: f.real.prepareRepo!,
+      runSurgeon: async (o) => {
+        if (o.flag === "flag_a") {
+          git(f.repo, "switch", "-q", "-c", "sundown/flag_a");
+          writeFileSync(join(f.repo, "a.txt"), "half done\n");
+          writeFileSync(join(f.repo, "a_new.txt"), "n\n");
+          throw new Error("boom");
+        }
+        assert.equal(git(f.repo, "status", "--porcelain"), "");
+        assert.equal(git(f.repo, "branch", "--show-current").trim(), "main");
+        git(f.repo, "switch", "-q", "-c", "sundown/flag_b");
+        writeFileSync(join(f.repo, "b.txt"), "b\n");
+        git(f.repo, "add", "-A");
+        git(f.repo, "commit", "-q", "-m", "remove flag_b");
+        return surgeryFor(o.flag);
+      },
+    },
+  });
+  assert.deepEqual(out.map((o) => [o.flag, o.status]), [["flag_a", "failed"], ["flag_b", "done"]]);
+  assert.equal(git(f.repo, "diff", "--name-only", "main", "sundown/flag_b").trim(), "b.txt");
+});
+
+test("a resumed flag with surgeon not finished keeps its uncommitted edits and loses a stale index.lock", async () => {
+  const f = prepareFixture();
+  let calls = 0;
+  const opts = {
+    target: { name: "t", repoDir: f.repo, baseBranch: "main" },
+    entries: [flagEntry("flag_a")],
+    log: f.log,
+    runsDir: join(f.root, "runs"),
+    deps: {
+      ...stubSteps,
+      prepareRepo: f.real.prepareRepo!,
+      runSurgeon: async (o: { flag: string }) => {
+        if (++calls === 1) {
+          git(f.repo, "switch", "-q", "-c", "sundown/flag_a");
+          writeFileSync(join(f.repo, "a.txt"), "half done\n");
+          writeFileSync(join(f.repo, ".git", "index.lock"), "");
+          throw new Error("killed");
+        }
+        assert.equal(existsSync(join(f.repo, ".git", "index.lock")), false);
+        assert.equal(readFileSync(join(f.repo, "a.txt"), "utf8"), "half done\n");
+        assert.equal(git(f.repo, "branch", "--show-current").trim(), "sundown/flag_a");
+        return surgeryFor(o.flag);
+      },
+    },
+  };
+  assert.equal((await runFlags(opts))[0]!.status, "failed");
+  assert.equal((await runFlags(opts))[0]!.status, "done");
+  assert.equal(calls, 2);
+});
+
+test("a resume discards another flag's uncommitted edits, and the owner keeps its own", async () => {
+  const f = prepareFixture();
+  const calls: string[] = [];
+  const opts = {
+    target: { name: "t", repoDir: f.repo, baseBranch: "main" },
+    entries: [flagEntry("flag_a"), flagEntry("flag_b")],
+    log: f.log,
+    runsDir: join(f.root, "runs"),
+    deps: {
+      ...stubSteps,
+      prepareRepo: f.real.prepareRepo!,
+      runSurgeon: async (o: { flag: string }) => {
+        calls.push(o.flag);
+        // flag_a fails, then flag_b is interrupted with edits; on resume flag_a runs first.
+        if (calls.length <= 2) {
+          git(f.repo, "switch", "-q", "-c", `sundown/${o.flag}`);
+          writeFileSync(join(f.repo, "a.txt"), `${o.flag} half done\n`);
+          writeFileSync(join(f.repo, `${o.flag}.new`), "n\n");
+          throw new Error("boom");
+        }
+        assert.equal(git(f.repo, "status", "--porcelain"), "");
+        return surgeryFor(o.flag);
+      },
+    },
+  };
+  assert.deepEqual((await runFlags(opts)).map((o) => o.status), ["failed", "failed"]);
+  assert.deepEqual((await runFlags(opts)).map((o) => o.status), ["done", "done"]);
+  assert.deepEqual(calls, ["flag_a", "flag_b", "flag_a", "flag_b"]);
+});
+
+test("a resume keeps the interrupted flag's edits when an earlier flag is already finished", async () => {
+  const f = prepareFixture();
+  let bCalls = 0;
+  const opts = {
+    target: { name: "t", repoDir: f.repo, baseBranch: "main" },
+    entries: [flagEntry("flag_a"), flagEntry("flag_b")],
+    log: f.log,
+    runsDir: join(f.root, "runs"),
+    deps: {
+      ...stubSteps,
+      prepareRepo: f.real.prepareRepo!,
+      runSurgeon: async (o: { flag: string }) => {
+        if (o.flag === "flag_b") {
+          if (++bCalls === 1) {
+            writeFileSync(join(f.repo, "a.txt"), "half done\n");
+            throw new Error("killed");
+          }
+          assert.equal(readFileSync(join(f.repo, "a.txt"), "utf8"), "half done\n");
+        }
+        return surgeryFor(o.flag);
+      },
+    },
+  };
+  assert.deepEqual((await runFlags(opts)).map((o) => o.status), ["done", "failed"]);
+  assert.deepEqual((await runFlags(opts)).map((o) => o.status), ["done", "done"]);
+  assert.equal(bCalls, 2);
+});
+
+test("realDeps prepareRepo moves a flag with finished steps to its own branch when another flag owns the tree", async () => {
+  const f = prepareFixture();
+  git(f.repo, "branch", "sundown/flag_a");
+  await f.real.prepareRepo!({ flag: "flag_b", fresh: true });
+  writeFileSync(join(f.repo, "a.txt"), "b's edit\n");
+  await f.real.prepareRepo!({ flag: "flag_a", fresh: false });
+  assert.equal(git(f.repo, "branch", "--show-current").trim(), "sundown/flag_a");
+  assert.equal(git(f.repo, "status", "--porcelain"), "");
+  writeFileSync(join(f.repo, "a.txt"), "a's edit\n");
+  await f.real.prepareRepo!({ flag: "flag_a", fresh: false });
+  assert.equal(readFileSync(join(f.repo, "a.txt"), "utf8"), "a's edit\n");
+});
+
+test("realDeps prepareRepo removes a stale index.lock and cleans a fresh flag's tree, keeping tool caches", async () => {
+  const f = prepareFixture();
+  writeFileSync(join(f.repo, "a.txt"), "2\n");
+  writeFileSync(join(f.repo, "new.txt"), "n\n");
+  for (const dir of [".gocache-tmp", ".tirion-home"]) {
+    mkdirSync(join(f.repo, dir));
+    writeFileSync(join(f.repo, dir, "keep"), "k\n");
+  }
+  writeFileSync(join(f.repo, ".git", "index.lock"), "");
+  await f.real.prepareRepo!({ flag: "flag_a", fresh: true });
+  assert.equal(existsSync(join(f.repo, ".git", "index.lock")), false);
+  assert.equal(readFileSync(join(f.repo, "a.txt"), "utf8").trim(), "1");
+  assert.equal(existsSync(join(f.repo, "new.txt")), false);
+  assert.ok(existsSync(join(f.repo, ".gocache-tmp", "keep")));
+  assert.ok(existsSync(join(f.repo, ".tirion-home", "keep")));
+});
+
+test("a stopped step's command without a container is dead before prepareRepo or discardLeftovers return", async () => {
+  const f = prepareFixture();
+  const late = join(f.repo, "late.txt");
+  const script = "setTimeout(() => require('node:fs').writeFileSync('late.txt', 'x'), 3000)";
+  for (const touchTree of [() => f.real.prepareRepo!({ flag: "flag_a", fresh: true }), () => f.real.discardLeftovers!()]) {
+    const controller = new AbortController();
+    let ended = false;
+    const pending = stepStorage.run(controller.signal, () => defaultRunner([process.execPath, "-e", script], { cwd: f.repo, timeoutSec: 60 }))
+      .then((r) => { ended = true; return r; });
+    await new Promise((resolve) => setTimeout(resolve, 500)); // the command is running
+    controller.abort();
+    await touchTree();
+    await pending;
+    assert.equal(ended, true);
+    await new Promise((resolve) => setTimeout(resolve, 3500));
+    assert.equal(existsSync(late), false);
+  }
+});
+
+test("realDeps prepareRepo waits for origin and continues after 30 minutes", async () => {
+  const events: { event: string }[] = [];
+  const waits: number[] = [];
+  let restore = () => {};
+  const f = prepareFixture(events, async (ms) => { waits.push(ms); restore(); });
+
+  // The remote comes back during the first wait.
+  git(f.repo, "remote", "set-url", "origin", join(f.root, "gone.git"));
+  restore = () => void git(f.repo, "remote", "set-url", "origin", f.origin);
+  await f.real.prepareRepo!({ flag: "flag_a", fresh: true });
+  assert.deepEqual(waits, [60_000]);
+  assert.deepEqual(events, []);
+
+  // The remote never comes back.
+  git(f.repo, "remote", "set-url", "origin", join(f.root, "gone.git"));
+  restore = () => {};
+  waits.length = 0;
+  writeFileSync(join(f.repo, "a.txt"), "2\n");
+  await f.real.prepareRepo!({ flag: "flag_a", fresh: true });
+  assert.ok(waits.length > 0 && waits.length <= 30);
+  assert.deepEqual(events.map((e) => e.event), ["prepare_warning"]);
+  assert.equal(git(f.repo, "status", "--porcelain"), "");
+});
+
+test("summarize counts a flag as held or ready by its last hold, verdict or retry event", () => {
+  const held = (flag: string) => ({ event: "flag_held", flag });
+  const retry = (flag: string) => ({ event: "retry_flag", flag });
+  const verdict = (flag: string, outcome: string) => ({ event: "court_verdict", flag, data: { outcome } });
+  const events = [
+    held("ready"), retry("ready"), verdict("ready", "ready"),
+    held("again"), retry("again"), held("again"),
+    verdict("court", "held"), retry("court"), verdict("court", "ready"),
+    held("restored"), retry("restored"), { event: "flag_held_restored", flag: "restored" },
+    verdict("late", "ready"), held("late"),
+  ];
+  const flags = ["ready", "again", "court", "restored", "late"];
+  const stillHeld = ["again", "restored", "late"];
+  const counts = summarize(
+    { read: () => events } as unknown as Parameters<typeof summarize>[0],
+    "r",
+    flags.map((flag) => ({ flag, decision: "queued" }) as QueueEntry),
+    flags.map((flag) => ({ flag, status: stillHeld.includes(flag) ? "held" : "done" }) as const),
+  );
+  assert.deepEqual([counts.ready, counts.held], [2, 3]);
 });
 
 test("deriveSurgeonCommit skips Test Medic commits and the state store round-trips", () => {
@@ -170,6 +411,7 @@ test("start survives an ensureLabels failure (warning only)", async () => {
   const errs: string[] = [];
   const origErr = console.error;
   let called = 0;
+  let cleaned = 0;
   process.env.SUNDOWN_WORKSPACE_ROOT = root;
   process.chdir(root);
   console.error = (...a: unknown[]) => { errs.push(a.join(" ")); };
@@ -179,6 +421,7 @@ test("start survives an ensureLabels failure (warning only)", async () => {
       main(["start", "--target", "grafana-go", "--run-id", "../bad"], {
         preflight: async () => [{ name: "docker", ok: true, detail: "" }],
         ensureLabels: async () => { called++; throw new Error("labels boom"); },
+        killContainers: async () => { cleaned++; },
       }),
       (e: Error) => !/labels boom/.test(e.message),
     );
@@ -188,6 +431,7 @@ test("start survives an ensureLabels failure (warning only)", async () => {
     if (envRoot === undefined) delete process.env.SUNDOWN_WORKSPACE_ROOT; else process.env.SUNDOWN_WORKSPACE_ROOT = envRoot;
   }
   assert.equal(called, 1);
+  assert.equal(cleaned, 1, "leftover containers are killed before the run starts");
   assert.ok(errs.some((l) => /labels_warning: labels boom/.test(l)));
 });
 
@@ -206,7 +450,10 @@ function nightHarness(o: { flagsByRepo: Record<string, string[]>; flagMin: numbe
     now,
     sleep: async (ms: number) => { sleeps.push(ms); },
     scout: async (s) => {
-      if (o.failScoutOf === repo) throw new Error("killed");
+      if (o.failScoutOf === repo) {
+        calls.push(`scanfail:${repo}`);
+        throw new Error("scout broke");
+      }
       calls.push(`scan:${repo}`);
       const out: QueueEntry[] = [];
       for (const flag of o.flagsByRepo[repo] ?? []) {
@@ -234,6 +481,12 @@ function nightHarness(o: { flagsByRepo: Record<string, string[]>; flagMin: numbe
   return { runsRoot, clock, now, calls, sleeps, envFor, events };
 }
 
+/** A crash outside Scout: setting up this repo throws, which ends the whole night. */
+const killedAt = (bad: string, envFor: (repo: string) => RunEnv) => (repo: string): RunEnv => {
+  if (repo === bad) throw new Error("killed");
+  return envFor(repo);
+};
+
 test("night: repo 1's flags first, then repo 2 is scanned and worked, one run_summary", async () => {
   const h = nightHarness({ flagsByRepo: { a: ["a1", "a2"], b: ["b1"] }, flagMin: 30 });
   const counts = await startNight(h.envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-run-1", now: h.now });
@@ -251,6 +504,20 @@ test("night: repo 1's flags first, then repo 2 is scanned and worked, one run_su
   assert.equal(counts.queued, 3);
   assert.equal(counts.ready, 3);
   assert.deepEqual(h.sleeps, []);
+});
+
+test("night: two repos with the same flag name are counted separately in run_summary", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["shared"], b: ["shared"] }, flagMin: 30 });
+  // Court holds repo a's flag and passes repo b's.
+  const envFor = (repo: string): RunEnv => {
+    const env = h.envFor(repo);
+    if (repo !== "a") return env;
+    return { ...env, makeDeps: (...args) => ({ ...env.makeDeps(...args), runCourtLoop: async () => ({ outcome: "held", attempt: 1, checks: [] }) }) };
+  };
+  const counts = await startNight(envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-run-same", now: h.now });
+  assert.deepEqual([counts.queued, counts.ready, counts.held], [2, 1, 1]);
+  const summary = h.events("night-run-same").find((e) => e.event === "run_summary")!.data;
+  assert.deepEqual([summary.queued, summary.ready, summary.held], [2, 1, 1]);
 });
 
 test("night: the clock passing the end time between flags starts nothing more", async () => {
@@ -294,8 +561,8 @@ test("night: a list that runs out before the end time ends with repos_exhausted 
 });
 
 test("night: kill and resume keeps the end time and list and does not rescan a finished repo", async () => {
-  const first = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 30, failScoutOf: "b" });
-  await assert.rejects(startNight(first.envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-run-5", now: first.now }), /killed/);
+  const first = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 30 });
+  await assert.rejects(startNight(killedAt("b", first.envFor), { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-run-5", now: first.now }), /killed/);
   assert.deepEqual(first.calls, ["scan:a", "surgeon:a1"]);
   const metaPath = join(first.runsRoot, "crew", "night-run-5", "meta.json");
   const before = JSON.parse(readFileSync(metaPath, "utf8")).night;
@@ -317,6 +584,40 @@ test("night: kill and resume keeps the end time and list and does not rescan a f
 
 const nightEnds = (ev: { event: string; data?: any }[]) => ev.filter((e) => e.event === "night_end");
 
+test("night: a repo whose scout throws twice is logged, left not done, and the next repo still runs", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 10, failScoutOf: "a" });
+  const counts = await startNight(h.envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-scout-fail", now: h.now });
+  assert.deepEqual(h.calls, ["scanfail:a", "scanfail:a", "scan:b", "surgeon:b1"]);
+  assert.equal(counts.ready, 1);
+  const ev = h.events("night-scout-fail");
+  assert.deepEqual(ev.filter((e) => e.event === "night_repo_failed").map((e) => e.data), [{ repo: "a", error: "scout broke" }]);
+  const ends = nightEnds(ev);
+  assert.equal(ends.length, 1);
+  assert.deepEqual(ends[0]!.data.reposDone, ["b"]);
+  assert.deepEqual(ends[0]!.data.reposNotDone, ["a"]);
+});
+
+test("night: a scout that throws once is retried and the repo is worked", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["a1"] }, flagMin: 10 });
+  let failed = false;
+  const envFor = (repo: string): RunEnv => {
+    const env = h.envFor(repo);
+    return {
+      ...env,
+      scout: async (s) => {
+        if (failed) return env.scout(s);
+        failed = true;
+        throw new Error("flaky");
+      },
+    };
+  };
+  await startNight(envFor, { repos: ["a"], endTime: "07:00", flagEstimateMin: 40, runId: "night-scout-retry", now: h.now });
+  assert.deepEqual(h.calls, ["scan:a", "surgeon:a1"]);
+  const ev = h.events("night-scout-retry");
+  assert.equal(ev.filter((e) => e.event === "night_repo_failed").length, 0);
+  assert.deepEqual(nightEnds(ev)[0]!.data.reposDone, ["a"]);
+});
+
 test("night: a usage limit that did not clear ends with limit_exhausted and scans no further repo", async () => {
   const h = nightHarness({
     flagsByRepo: { a: ["a1"], b: ["b1"] },
@@ -333,8 +634,9 @@ test("night: a usage limit that did not clear ends with limit_exhausted and scan
 });
 
 test("night: a thrown error writes one night_end with the message, rethrows, and writes no run_summary", async () => {
-  const h = nightHarness({ flagsByRepo: { a: ["a1"] }, flagMin: 10, failScoutOf: "a" });
-  await assert.rejects(startNight(h.envFor, { repos: ["a"], endTime: "07:00", flagEstimateMin: 40, runId: "night-err", now: h.now }), /killed/);
+  const h = nightHarness({ flagsByRepo: { a: ["a1"] }, flagMin: 10 });
+  const envFor = (repo: string): RunEnv => ({ ...h.envFor(repo), makeDeps: () => { throw new Error("killed"); } });
+  await assert.rejects(startNight(envFor, { repos: ["a"], endTime: "07:00", flagEstimateMin: 40, runId: "night-err", now: h.now }), /killed/);
   const ev = h.events("night-err");
   const ends = nightEnds(ev);
   assert.equal(ends.length, 1);
@@ -367,8 +669,8 @@ test("night: resuming a night that already ended cleanly adds no second night_en
 });
 
 test("night: resuming after an error night adds one more night_end and the report fact shows the later reason", async () => {
-  const first = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 10, failScoutOf: "b" });
-  await assert.rejects(startNight(first.envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-res-err", now: first.now }), /killed/);
+  const first = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 10 });
+  await assert.rejects(startNight(killedAt("b", first.envFor), { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-res-err", now: first.now }), /killed/);
   const second = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 10 });
   await resumeNight((repo) => ({ ...second.envFor(repo), runsRoot: first.runsRoot }), { runId: "night-res-err", runsRoot: first.runsRoot, now: second.now });
   const ev = first.events("night-res-err");

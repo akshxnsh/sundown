@@ -11,6 +11,9 @@ import { stepSignal, throwIfStopped } from "../crew/stepAbort.ts";
 
 const LIMIT_EXTRA_RE = /hit your limit|resets? (at )?\d|usage limit|5-hour limit|weekly limit/i;
 const STDERR_KEEP = 2048;
+// A successful run is limited only when its whole reply is a short Claude limit message.
+const LIMIT_REPLY_RE = /^(you['’]ve hit your ((session|weekly|usage) )?limit|claude usage limit reached|(5-hour|weekly) limit reached)\b/i;
+const LIMIT_REPLY_MAX = 300;
 // Events showing the model did something else; only these end a run of text_delta chunks.
 const TEXT_RUN_END = new Set(["tool_call_started", "tool_call_completed", "started"]);
 
@@ -20,6 +23,13 @@ function findLimitLine(text: string): string | undefined {
     if (isLimitError(line) || LIMIT_EXTRA_RE.test(line)) return line.trim().slice(0, 300);
   }
   return undefined;
+}
+
+/** The reply of a successful run, on one line, if all of it is a Claude limit message. */
+function findLimitReply(finalText: string): string | undefined {
+  const text = finalText.trim();
+  if (text.length > LIMIT_REPLY_MAX || !LIMIT_REPLY_RE.test(text)) return undefined;
+  return text.replace(/\s*[\r\n]+\s*/g, " "); // keeps a reset time stated on a later line
 }
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -72,7 +82,7 @@ export interface TirionResult {
   finalText: string;
   attempts: number;
   outcomeStatus: string | undefined; // run_outcome status, undefined if none seen
-  limited: boolean; // usage limit hit (final text or stderr); callers must pause, not retry
+  limited: boolean; // usage limit hit (failed run: final text or stderr; successful run: the reply itself); callers must pause, not retry
   limitLine?: string; // the matched line
   stderrTail: string; // last 2 KB of stderr
   ok: boolean; // exit 0 and run_outcome completed; callers must still verify by diff/tests
@@ -249,7 +259,8 @@ export async function runTirion(opts: TirionOpts): Promise<TirionResult> {
     throwIfStopped(); // no retry, and the caller never reaches its git commands
     sessionId = last.sessionId ?? sessionId;
     const failed = last.exitCode !== 0 || last.outcomeStatus !== "completed";
-    const limitLine = findLimitLine(last.finalText) ?? findLimitLine(last.stderrTail);
+    // On success the reply may merely talk about limits, and stderr is noise.
+    const limitLine = failed ? (findLimitLine(last.finalText) ?? findLimitLine(last.stderrTail)) : findLimitReply(last.finalText);
     if (limitLine) {
       limited = limitLine;
       opts.log?.write({ ...base, event: "tirion_limited", data: { line: limitLine, attempt: attempts } });
