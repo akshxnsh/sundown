@@ -3,6 +3,8 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { stepSignal, throwIfStopped } from "../crew/stepAbort.ts";
 import { safeBranch, safeBranchPrefix } from "../validate.ts";
 
 export interface CommandResult { code: number | null; stdout: string; stderr: string }
@@ -49,14 +51,34 @@ const SUNDOWN_LABELS = [
 ];
 
 export function createGithub(runOnce: CommandRunner = defaultCommandRunner, opts?: { allowedRepos: string[]; baseBranch?: string; warn?: (message: string) => void; sleep?: (ms: number) => Promise<void> }) {
-  const sleep = opts?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep: (ms: number, signal?: AbortSignal) => Promise<void> = opts?.sleep ?? ((ms, signal) => delay(ms, undefined, signal ? { signal } : {}));
 
-  /** Runs a command, retrying transient network/GitHub errors; `retried` says whether it ran more than once. */
+  /** Waits before a retry; throws at once when the running step is stopped. */
+  async function retryWait(ms: number): Promise<void> {
+    throwIfStopped();
+    const signal = stepSignal();
+    if (!signal) return sleep(ms);
+    let onAbort = () => {};
+    const aborted = new Promise<void>((resolve) => {
+      onAbort = () => resolve();
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      // The default sleep rejects on abort (and drops its timer); throwIfStopped below reports the stop.
+      await Promise.race([aborted, sleep(ms, signal).catch((e) => { if (!signal.aborted) throw e; })]);
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+    throwIfStopped();
+  }
+
+  /** Runs a command, retrying transient network/GitHub errors; `retried` says whether it ran more than once. Starts nothing once the step is stopped. */
   async function run(cmd: string[]): Promise<CommandResult & { retried: boolean }> {
+    throwIfStopped();
     let r = await runOnce(cmd);
     let retries = 0;
     while (r.code !== 0 && TRANSIENT.test(r.stderr) && retries < RETRY_WAITS_SEC.length) {
-      await sleep(RETRY_WAITS_SEC[retries++]! * 1000);
+      await retryWait(RETRY_WAITS_SEC[retries++]! * 1000);
       r = await runOnce(cmd);
     }
     return { ...r, retried: retries > 0 };

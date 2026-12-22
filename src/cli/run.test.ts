@@ -146,6 +146,77 @@ test("a resumed flag with surgeon not finished keeps its uncommitted edits and l
   assert.equal(calls, 2);
 });
 
+test("a resume discards another flag's uncommitted edits, and the owner keeps its own", async () => {
+  const f = prepareFixture();
+  const calls: string[] = [];
+  const opts = {
+    target: { name: "t", repoDir: f.repo, baseBranch: "main" },
+    entries: [flagEntry("flag_a"), flagEntry("flag_b")],
+    log: f.log,
+    runsDir: join(f.root, "runs"),
+    deps: {
+      ...stubSteps,
+      prepareRepo: f.real.prepareRepo!,
+      runSurgeon: async (o: { flag: string }) => {
+        calls.push(o.flag);
+        // flag_a fails, then flag_b is interrupted with edits; on resume flag_a runs first.
+        if (calls.length <= 2) {
+          git(f.repo, "switch", "-q", "-c", `sundown/${o.flag}`);
+          writeFileSync(join(f.repo, "a.txt"), `${o.flag} half done\n`);
+          writeFileSync(join(f.repo, `${o.flag}.new`), "n\n");
+          throw new Error("boom");
+        }
+        assert.equal(git(f.repo, "status", "--porcelain"), "");
+        return surgeryFor(o.flag);
+      },
+    },
+  };
+  assert.deepEqual((await runFlags(opts)).map((o) => o.status), ["failed", "failed"]);
+  assert.deepEqual((await runFlags(opts)).map((o) => o.status), ["done", "done"]);
+  assert.deepEqual(calls, ["flag_a", "flag_b", "flag_a", "flag_b"]);
+});
+
+test("a resume keeps the interrupted flag's edits when an earlier flag is already finished", async () => {
+  const f = prepareFixture();
+  let bCalls = 0;
+  const opts = {
+    target: { name: "t", repoDir: f.repo, baseBranch: "main" },
+    entries: [flagEntry("flag_a"), flagEntry("flag_b")],
+    log: f.log,
+    runsDir: join(f.root, "runs"),
+    deps: {
+      ...stubSteps,
+      prepareRepo: f.real.prepareRepo!,
+      runSurgeon: async (o: { flag: string }) => {
+        if (o.flag === "flag_b") {
+          if (++bCalls === 1) {
+            writeFileSync(join(f.repo, "a.txt"), "half done\n");
+            throw new Error("killed");
+          }
+          assert.equal(readFileSync(join(f.repo, "a.txt"), "utf8"), "half done\n");
+        }
+        return surgeryFor(o.flag);
+      },
+    },
+  };
+  assert.deepEqual((await runFlags(opts)).map((o) => o.status), ["done", "failed"]);
+  assert.deepEqual((await runFlags(opts)).map((o) => o.status), ["done", "done"]);
+  assert.equal(bCalls, 2);
+});
+
+test("realDeps prepareRepo moves a flag with finished steps to its own branch when another flag owns the tree", async () => {
+  const f = prepareFixture();
+  git(f.repo, "branch", "sundown/flag_a");
+  await f.real.prepareRepo!({ flag: "flag_b", fresh: true });
+  writeFileSync(join(f.repo, "a.txt"), "b's edit\n");
+  await f.real.prepareRepo!({ flag: "flag_a", fresh: false });
+  assert.equal(git(f.repo, "branch", "--show-current").trim(), "sundown/flag_a");
+  assert.equal(git(f.repo, "status", "--porcelain"), "");
+  writeFileSync(join(f.repo, "a.txt"), "a's edit\n");
+  await f.real.prepareRepo!({ flag: "flag_a", fresh: false });
+  assert.equal(readFileSync(join(f.repo, "a.txt"), "utf8"), "a's edit\n");
+});
+
 test("realDeps prepareRepo removes a stale index.lock and cleans a fresh flag's tree, keeping tool caches", async () => {
   const f = prepareFixture();
   writeFileSync(join(f.repo, "a.txt"), "2\n");
@@ -155,7 +226,7 @@ test("realDeps prepareRepo removes a stale index.lock and cleans a fresh flag's 
     writeFileSync(join(f.repo, dir, "keep"), "k\n");
   }
   writeFileSync(join(f.repo, ".git", "index.lock"), "");
-  await f.real.prepareRepo!({ fresh: true });
+  await f.real.prepareRepo!({ flag: "flag_a", fresh: true });
   assert.equal(existsSync(join(f.repo, ".git", "index.lock")), false);
   assert.equal(readFileSync(join(f.repo, "a.txt"), "utf8").trim(), "1");
   assert.equal(existsSync(join(f.repo, "new.txt")), false);
@@ -172,7 +243,7 @@ test("realDeps prepareRepo waits for origin and continues after 30 minutes", asy
   // The remote comes back during the first wait.
   git(f.repo, "remote", "set-url", "origin", join(f.root, "gone.git"));
   restore = () => void git(f.repo, "remote", "set-url", "origin", f.origin);
-  await f.real.prepareRepo!({ fresh: true });
+  await f.real.prepareRepo!({ flag: "flag_a", fresh: true });
   assert.deepEqual(waits, [60_000]);
   assert.deepEqual(events, []);
 
@@ -181,7 +252,7 @@ test("realDeps prepareRepo waits for origin and continues after 30 minutes", asy
   restore = () => {};
   waits.length = 0;
   writeFileSync(join(f.repo, "a.txt"), "2\n");
-  await f.real.prepareRepo!({ fresh: true });
+  await f.real.prepareRepo!({ flag: "flag_a", fresh: true });
   assert.ok(waits.length > 0 && waits.length <= 30);
   assert.deepEqual(events.map((e) => e.event), ["prepare_warning"]);
   assert.equal(git(f.repo, "status", "--porcelain"), "");
