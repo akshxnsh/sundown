@@ -1,8 +1,8 @@
 // Court checks 1 to 3: boundaries, build, behaviour (see docs/PLAN.md).
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { CourtVerdict } from "../types.ts";
 import type { Sonar } from "../tools/sonar.ts";
 import { safeFlagName, safeRef, safeSessionId } from "../validate.ts";
@@ -12,7 +12,7 @@ import { resolveExecutable, TASKKILL_BIN } from "../tools/bins.ts";
 import { dockerCommand, dockerExec } from "../tools/godocker.ts";
 import type { ContainerOpts, DockerExec } from "../tools/godocker.ts";
 import { stepSignal } from "../crew/stepAbort.ts";
-import type { TargetAdapter } from "../targets/adapter.ts";
+import type { ModuleRun, TargetAdapter } from "../targets/adapter.ts";
 import { goAdapter } from "../targets/go.ts";
 import { isGeneratedPath } from "../targets/glob.ts";
 import type { CheckMemo } from "./checkMemo.ts";
@@ -240,6 +240,12 @@ export function createRunner(deps: RunnerDeps = {}): Runner {
 /** Default runner: real processes and the real docker CLI. */
 export const defaultRunner: Runner = createRunner();
 
+/** The adapter's module groups for `units`; one root group when it has none. */
+export function moduleRunsOf(adapter: TargetAdapter, repoDir: string, units: string[]): ModuleRun[] {
+  const runs = adapter.moduleRuns?.(repoDir, units) ?? [];
+  return runs.length ? runs : [{ dir: "", units, wrap: (cmd) => cmd }];
+}
+
 function lastLines(text: string, n = 40): string {
   const lines = text.replace(/\r\n/g, "\n").trimEnd().split("\n");
   return lines.slice(-n).join("\n");
@@ -446,22 +452,32 @@ export async function checkBehaviour(o: {
 
   const runs: { label: string; cmd: string[]; expect?: string[] }[] = [];
   for (const [pkg, tests] of byPkg) {
-    runs.push({
-      label: `baseline ${pkg}`,
-      cmd: adapter.testCommand({ units: [pkg], names: [...tests] }),
-      expect: [...tests],
-    });
+    for (const m of moduleRunsOf(adapter, o.repoDir, [pkg])) {
+      runs.push({
+        label: `baseline ${pkg}`,
+        cmd: m.wrap(adapter.testCommand({ units: m.units, names: [...tests] })),
+        expect: [...tests],
+      });
+    }
   }
   const touched = [...new Set(touchedUnits)];
-  if (touched.length) runs.push({ label: "touched units", cmd: adapter.testCommand({ units: touched }) });
+  if (touched.length) {
+    for (const m of moduleRunsOf(adapter, o.repoDir, touched)) {
+      runs.push({ label: "touched units", cmd: m.wrap(adapter.testCommand({ units: m.units })) });
+    }
+  }
   if (!runs.length) return { name, passed: true, detail: "no tests to run" };
 
   const failures: string[] = [];
   const extra: string[] = [];
   let timedOut = false;
   const messages: string[] = [];
+  const untested = new Set<string>();
   for (const run of runs) {
     const r = await runner(run.cmd, adapterRun(adapter, o.repoDir, timeoutSec));
+    if (!run.expect) {
+      for (const u of adapter.untestedUnits?.(o.repoDir, touched, r.output) ?? []) untested.add(u);
+    }
     if (r.exitCode === 0) {
       if (run.expect) {
         if (adapter.noTestsRan(r.output)) extra.push(`${run.label}: no tests to run`);
@@ -481,14 +497,17 @@ export async function checkBehaviour(o: {
     }
     else extra.push(`${run.label}: failed\n${headTailLines(r.output, 25)}`);
   }
-  if (!failures.length && !extra.length) return { name, passed: true, detail: `${runs.length} test run(s) passed` };
+  const bare = untested.size ? `compiled, no tests there: ${[...untested].join(", ")}` : "";
+  const listed = untested.size ? { untested: [...untested] } : {};
+  if (!failures.length && !extra.length) return { name, passed: true, detail: `${runs.length} test run(s) passed${bare ? `; ${bare}` : ""}`, ...listed };
   const parts: string[] = [];
   if (failures.length) parts.push(`failing tests: ${[...new Set(failures)].join(", ")}`);
   if (failures.length) parts.push(...messages.filter((m) => m.trim().length > 0));
   parts.push(...extra);
+  if (bare) parts.push(bare);
   // A timeout under contention says nothing about the code: infra, never a pass and never the Surgeon's fault.
   const contention = o.contended === true && timedOut && !failures.length;
-  return { name, passed: false, ...(contention ? { infra: true } : {}), detail: parts.join("\n") };
+  return { name, passed: false, ...(contention ? { infra: true } : {}), detail: parts.join("\n"), ...listed };
 }
 
 export interface Checks123Opts {
@@ -556,7 +575,8 @@ export async function runChecks123(o: Checks123Opts): Promise<Check[]> {
 
 interface Finding { file: string; line: string; message: string }
 
-function parseFindings(output: string, repoDir: string): Finding[] {
+/** `dir` is where the tool ran: its relative paths are made repo-relative. */
+function parseFindings(output: string, repoDir: string, dir: string): Finding[] {
   const root = trimEndChars(toPosix(repoDir), "/") + "/";
   const out: Finding[] = [];
   for (const raw of output.split(/\r?\n/)) {
@@ -564,6 +584,7 @@ function parseFindings(output: string, repoDir: string): Finding[] {
     if (!m) continue;
     let file = toPosix(m.file).replace(/^\.\//, "");
     if (file.startsWith(root)) file = file.slice(root.length);
+    else if (dir && !posix.isAbsolute(file) && !/^[A-Za-z]:/.test(file)) file = posix.join(dir, file);
     out.push({ file, line: m.line, message: m.message.trim() });
   }
   return out;
@@ -586,14 +607,20 @@ export async function checkLeftovers(o: {
   const timeoutSec = o.timeoutSec ?? 300;
   const d = await changedFiles(o.repoDir, o.baseRef, o.branch);
   if (!d.ok) return { name, passed: false, detail: `git diff failed: ${d.error}` };
-  const cmd = adapter.deadCodeCommand(adapter.unitsFor(d.files));
-  if (cmd === null) return { name, passed: true, detail: "no dead-code tool for this adapter" };
+  const units = adapter.unitsFor(d.files);
+  if (adapter.deadCodeCommand(units) === null) return { name, passed: true, detail: "no dead-code tool for this adapter" };
   const infra = (why: string): Check => ({ name, passed: false, infra: true, detail: `dead-code tool did not run: ${why}` });
   const failedToRun = (r: RunResult, f: Finding[]) => r.infra === true || r.timedOut === true || (r.exitCode !== 0 && r.exitCode !== 1 && f.length === 0);
 
-  const r = await runner(cmd, adapterRun(adapter, o.repoDir, timeoutSec));
-  const found = parseFindings(r.output, o.repoDir);
-  if (failedToRun(r, found)) return infra(r.timedOut ? "timed out" : lastLines(r.output, 10));
+  const modules = moduleRunsOf(adapter, o.repoDir, units);
+  const deadCode = (m: ModuleRun) => m.wrap(adapter.deadCodeCommand(m.units)!);
+  const found: Finding[] = [];
+  for (const m of modules) {
+    const r = await runner(deadCode(m), adapterRun(adapter, o.repoDir, timeoutSec));
+    const f = parseFindings(r.output, o.repoDir, m.dir);
+    if (failedToRun(r, f)) return infra(r.timedOut ? "timed out" : lastLines(r.output, 10));
+    found.push(...f);
+  }
   const changed = new Set(d.files.map(toPosix));
   const mine = found.filter((f) => changed.has(f.file));
   if (!mine.length) return { name, passed: true, detail: "no leftovers" };
@@ -603,7 +630,8 @@ export async function checkLeftovers(o: {
   if (o.baseCache) {
     const rp = await gitLines(o.repoDir, ["rev-parse", safeRef(o.baseRef)]);
     const sha = rp.lines[0] ?? "";
-    if (rp.ok && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) cacheKey = `${sha}\u0000${[...new Set(adapter.unitsFor(d.files))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join("\u0001")}`;
+    const nested = modules.map((m) => m.dir).filter(Boolean).join("\u0001");
+    if (rp.ok && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) cacheKey = `${sha}\u0000${[...new Set(units)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join("\u0001")}\u0000${nested}`;
   }
   const cached = cacheKey ? o.baseCache!.get(cacheKey) : undefined;
   if (cached) {
@@ -616,10 +644,13 @@ export async function checkLeftovers(o: {
       const add = await gitLines(o.repoDir, ["worktree", "add", "--detach", wt, safeRef(o.baseRef)]);
       if (!add.ok) return infra(`git worktree add failed: ${lastLines(add.output, 5)}`);
       added = true;
-      const br = await runner(cmd, adapterRun(adapter, wt, timeoutSec));
-      const bf = parseFindings(br.output, wt);
-      if (failedToRun(br, bf)) return infra(`on base: ${br.timedOut ? "timed out" : lastLines(br.output, 10)}`);
-      for (const f of bf) base.add(`${f.file}\u0000${f.message}`);
+      for (const m of modules) {
+        if (m.dir && !existsSync(join(wt, m.dir))) continue; // new module: the base has no findings for it
+        const br = await runner(deadCode(m), adapterRun(adapter, wt, timeoutSec));
+        const bf = parseFindings(br.output, wt, m.dir);
+        if (failedToRun(br, bf)) return infra(`on base: ${br.timedOut ? "timed out" : lastLines(br.output, 10)}`);
+        for (const f of bf) base.add(`${f.file}\u0000${f.message}`);
+      }
       if (cacheKey) o.baseCache!.set(cacheKey, base);
     } catch (e) {
       return infra((e as Error).message);
@@ -783,7 +814,7 @@ export function buildPrBody(o: {
   retries: number;
   tirionSessionId: string;
   /** Raw changed paths plus the adapter; enables the "How to review" facts. */
-  review?: { adapter: TargetAdapter; changedPaths: string[]; generatedPaths?: string[] };
+  review?: ReviewFacts;
   /** Text added after the standard sections (and the review section), before the footer and marker. */
   tail?: string;
   /** `pr.bodyFooter` from the target config. */
@@ -805,8 +836,20 @@ export function buildPrBody(o: {
   return text;
 }
 
+/** `repoDir` lets the test command be given per module. */
+interface ReviewFacts { adapter: TargetAdapter; changedPaths: string[]; generatedPaths?: string[]; repoDir?: string }
+
+/** One "Run the tests" line per module, with the cd for a nested one. */
+function runTestsLines(r: ReviewFacts, units: string[]): string[] {
+  const modules = r.repoDir === undefined ? [{ dir: "", units }] : moduleRunsOf(r.adapter, r.repoDir, units);
+  return modules.map((m) => {
+    const cmd = r.adapter.testCommand({ units: m.units }).join(" ");
+    return `- Run the tests: \`${m.dir ? `cd ${m.dir} && GOWORK=off ${cmd}` : cmd}\``;
+  });
+}
+
 /** Deterministic "## How to review" lines from facts only; empty when there are none. */
-function howToReviewLines(o: { flag: string; evidence: string[]; review?: { adapter: TargetAdapter; changedPaths: string[]; generatedPaths?: string[] } }): string[] {
+function howToReviewLines(o: { flag: string; evidence: string[]; review?: ReviewFacts }): string[] {
   const r = o.review;
   if (!r) return [];
   const flagFile = /^(.*):\d+$/.exec(o.evidence[0] ?? "")?.[1];
@@ -818,7 +861,7 @@ function howToReviewLines(o: { flag: string; evidence: string[]; review?: { adap
   if (sites.length) lines.push(`- Read sites removed: ${sites.length} (${sites.map((s) => `\`${s}\``).join(", ")})`);
   if (generated.length) lines.push(`- Generated files regenerated: ${generated.map((s) => `\`${s}\``).join(", ")}`);
   if (tests.length) lines.push(`- Test files changed: ${tests.map((s) => `\`${s}\``).join(", ")}`);
-  if (units.length) lines.push(`- Run the tests: \`${r.adapter.testCommand({ units }).join(" ")}\``);
+  if (units.length) lines.push(...runTestsLines(r, units));
   if (o.evidence.some((e) => /\bon by default\b/i.test(e))) {
     lines.push("- This flag was on by default, so behaviour on the default path is unchanged by construction; the off path is deleted.");
   }

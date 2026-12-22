@@ -35,6 +35,7 @@ export interface CourtVerdict {
     infra?: boolean; // failure is an infrastructure problem, not the surgeon's fault
     sonarStatus?: string; // sonar check only: gate status seen
     timedOut?: boolean; // sonar check only: the wait ran out
+    untested?: string[]; // behaviour check only: touched units compiled but with no tests
   }[];
   prUrl?: string;
   reasonForSurgeon?: string;

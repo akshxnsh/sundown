@@ -76,15 +76,15 @@ export async function reportOnce(
     return e.event === "report" && e.flag === flag && out.prUrl !== null && data?.prUrl === out.prUrl && data.outcome === out.outcome;
   });
   if (reported) return out;
-  await reportToPullRequest(d, c);
-  log.write({ agent: "nightEditor", event: "report", flag, data: { outcome: out.outcome, prUrl: out.prUrl } });
+  const { closed } = await reportToPullRequest(d, c);
+  log.write({ agent: "nightEditor", event: "report", flag, data: { outcome: out.outcome, prUrl: out.prUrl, ...(closed !== undefined ? { closed } : {}) } });
   return out;
 }
 
 export async function reportToPullRequest(
   d: PrReportDeps,
   c: { entry: QueueEntry; surgery: SurgeryResult; verdict: CourtVerdict },
-): Promise<{ updated: boolean }> {
+): Promise<{ updated: boolean; closed?: boolean }> {
   const { verdict, entry, surgery } = c;
   const prNumber = verdict.prUrl ? Number(/\/pull\/(\d+)/.exec(verdict.prUrl)?.[1]) : Number.NaN;
   if (!Number.isInteger(prNumber) || prNumber < 1) return { updated: false };
@@ -106,7 +106,7 @@ export async function reportToPullRequest(
     retries: Math.max(0, verdict.attempt - 1),
     tirionSessionId: surgery.tirionSessionId,
     outcome: verdict.outcome === "ready" ? "ready" : "held",
-    review: { adapter: d.adapter, changedPaths: rows.map((r) => r.path), ...(d.generatedPaths ? { generatedPaths: d.generatedPaths } : {}) },
+    review: { adapter: d.adapter, repoDir: d.repoDir, changedPaths: rows.map((r) => r.path), ...(d.generatedPaths ? { generatedPaths: d.generatedPaths } : {}) },
     tail,
     ...(d.bodyFooter ? { bodyFooter: d.bodyFooter } : {}),
     ...(d.runId !== undefined ? { runId: d.runId } : {}),
@@ -125,6 +125,8 @@ export async function reportToPullRequest(
   await d.github.commentOnPullRequest({ ...base, body: table.join("\n") });
   await d.github.addLabels({ ...base, labels: ["sundown", "needs-human-review"] });
 
+  // Set only for a held verdict: whether the close went through.
+  let closed: boolean | undefined;
   if (verdict.outcome === "held") {
     await d.github.commentOnPullRequest({ ...base, body: `Held: ${verdict.reasonForSurgeon ?? "Court held this flag."}` });
     await d.github.addLabels({ ...base, labels: ["sundown-held"] });
@@ -132,7 +134,9 @@ export async function reportToPullRequest(
     const why = verdict.reasonForSurgeon?.trim() || failed || "Court held this flag.";
     try {
       await d.github.closePullRequest({ ...base, comment: `Sundown closed this PR automatically because Court held it: ${why}\nThe branch is kept.` });
+      closed = true;
     } catch (e) {
+      closed = false;
       d.warn?.(`could not close PR ${prNumber}: ${e instanceof Error ? e.message : String(e)}`);
     }
   } else if (verdict.outcome === "ready") {
@@ -142,5 +146,5 @@ export async function reportToPullRequest(
       d.warn?.(`could not mark PR ${prNumber} ready: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  return { updated: true };
+  return { updated: true, ...(closed !== undefined ? { closed } : {}) };
 }

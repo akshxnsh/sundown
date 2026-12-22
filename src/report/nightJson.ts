@@ -24,9 +24,13 @@ export interface NightFlag {
   prUrl: string | null;
   prNumber: number | null;
   prLine: number | null;
+  /** Whether Sundown closed the held PR, from the last "report" event; null when not recorded. */
+  prClosed: boolean | null;
   linesRemoved: number | null;
   filesChanged: number | null;
   tests: "passed" | "failed" | null;
+  /** Touched units that were only compiled because they have no tests; absent when there are none. */
+  untested?: string[];
   sendBacks: number;
   verdictLine: number | null;
   sonar: { gate: "passed" | "failed" | null; newIssues: number | null };
@@ -227,6 +231,12 @@ function prNumberOf(ls: LogLine[], url: string | null): number | null {
   return m ? Number(m[1]) : null;
 }
 
+function prClosedOf(ls: LogLine[]): boolean | null {
+  const report = lastOf(ls, "report");
+  const closed = report ? dataOf(report).closed : undefined;
+  return typeof closed === "boolean" ? closed : null;
+}
+
 function holdFields(f: FlagFacts, ls: LogLine[]) {
   if (f.outcome === "ready") {
     return { holdReason: null, holdKey: null, holdRest: null, reasonLine: null, failingTests: [] as string[], failingTruncated: false };
@@ -242,6 +252,7 @@ function buildFlag(f: FlagFacts, ls: LogLine[], flagSlug: string): Omit<NightFla
   const prUrl = f.prUrl ?? null;
   const pr = lastOf(ls, "pr_opened");
   const verdict = lastOf(ls, "court_verdict");
+  const untested = verdict ? strings(dataOf(verdict).untested) : [];
   return {
     repo: f.repo ?? null,
     flag: f.flag,
@@ -250,8 +261,10 @@ function buildFlag(f: FlagFacts, ls: LogLine[], flagSlug: string): Omit<NightFla
     prUrl,
     prNumber: prUrl === null && !pr ? null : prNumberOf(ls, prUrl),
     prLine: pr ? pr.line : null,
+    prClosed: prClosedOf(ls),
     ...statsOf(ls),
     tests: testsOf(ls),
+    ...(untested.length ? { untested } : {}),
     sendBacks: f.sendBacks.length,
     verdictLine: verdict ? verdict.line : null,
     sonar: sonarOf(ls),

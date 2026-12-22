@@ -534,7 +534,7 @@ function assertHeldReportOnce(h: ReturnType<typeof prHarness>, events: NewLogEve
   assert.match(h.seen("close")[0].comment, /Court held it: /);
   assert.equal(h.seen("ready").length, 0);
   const reports = events.filter((e) => e.event === "report");
-  assert.deepEqual(reports.map((e) => e.data), [{ outcome: "held", prUrl: PULL_URL }]);
+  assert.deepEqual(reports.map((e) => e.data), [{ outcome: "held", prUrl: PULL_URL, closed: true }]);
 }
 
 for (const courtGraph of [true, false]) {
