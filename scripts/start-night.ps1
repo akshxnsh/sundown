@@ -54,6 +54,9 @@ Write-Host "tree clean, up to date with origin/main ($branch @ $head)"
 # 2. Environment.
 $env:TIRION_HOME = "C:\Coding Shuttle\.tirion-home-2"
 $env:SUNDOWN_WORKSPACE_ROOT = $root
+# Tirion's Windows process container can fail to start every command (HRESULT 0x80070003). This is Tirion's own
+# switch back to the restricted token: writes stay confined to the checkout, but reads and network are not.
+$env:TIRION_WINDOWS_SANDBOX_MXC = "off"
 foreach ($name in "SONAR_TOKEN", "SLACK_WEBHOOK_URL") {
   if (-not [Environment]::GetEnvironmentVariable($name, "Process")) {
     $v = [Environment]::GetEnvironmentVariable($name, "User")
@@ -87,6 +90,7 @@ if ($DryRun) {
   Write-Host "end time   : $Until ($([math]::Round($runHours,1)) h)"
   Write-Host "run id     : $RunId"
   Write-Host "TIRION_HOME: $env:TIRION_HOME"
+  Write-Host "Tirion MXC : $env:TIRION_WINDOWS_SANDBOX_MXC"
   Write-Host "workspace  : $env:SUNDOWN_WORKSPACE_ROOT"
   Write-Host "would run  : node src\cli\preflight.ts --night $($nightFileArgs -join ' ')"
   Write-Host "would open : recorder (-OutDir $clipDir), watch.ts, http://127.0.0.1:4400/"
