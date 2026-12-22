@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { CourtVerdict, QueueEntry, SurgeryResult } from "../types.ts";
 import type { NewLogEvent } from "../log.ts";
 import { safeFlagName, safeSessionId } from "../validate.ts";
-import { createRunStore, graphEdgeIds, runWorker, stepResults, submitFlagRun } from "./omega.ts";
+import { createRunStore, graphEdgeIds, runWorker, stepResults, stepsDone, submitFlagRun } from "./omega.ts";
 import type { EdgeSpec, FlagGraph, Json, OmegaRunExtras, Step } from "./omega.ts";
 import type { OmegaSwitches } from "./omegaConfig.ts";
 import { courtCheckStep, courtVerdictStep, testMedicStepV2 } from "../agents/courtSteps.ts";
@@ -188,6 +188,8 @@ export interface StepDeps {
   limitsSec?: Record<string, number>;
   /** Drops the uncommitted work of a step held for a timeout, limit or input, so the next flag starts clean. */
   discardLeftovers?(): Promise<void>;
+  /** Readies the shared clone before a flag runs. `fresh` (no finished step) may discard the working tree. */
+  prepareRepo?(o: { fresh: boolean }): Promise<void>;
 }
 
 export interface StepArgs {
@@ -561,6 +563,11 @@ async function runOne(o: RunFlagsOpts, log: StepLog, entry: QueueEntry, runId: s
     const args: StepArgs = { target: o.target, entry, log, deps: o.deps, pacer: o.pacer, limit: o.limit, limitsSec: o.limitsSec, ...(o.onPhase ? { onPhase: o.onPhase } : {}) };
     const store = createRunStore(join(o.runsDir, runId));
     await submitFlagRun({ runId, flag, target: o.target.baseBranch }, store);
+    try {
+      await o.deps.prepareRepo?.({ fresh: stepsDone(runId, store).length === 0 });
+    } catch (e) {
+      log.write({ agent: "system", event: "prepare_warning", flag, data: { error: e instanceof Error ? e.message : String(e) } });
+    }
     await runWorker(o.omega?.courtGraph ? graphWorkerOpts(o, args, state, store, log) : { steps: flagSteps(args, state), store, log, ...(o.omegaExtras ? { extras: o.omegaExtras } : {}) });
     if (!state.heldReason) {
       // The run may have been fully finished before a restart, so no step ran to restore the hold.

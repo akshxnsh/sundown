@@ -616,7 +616,7 @@ export function resetToSurgeonCommit(repoDir: string, flag: string, surgeonCommi
   run(["reset", "--hard", surgeonCommit]);
 }
 
-export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; courtParallel?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; pr?: PrConfig; log: StepLog; crewDir?: string; runId?: string; memoryDir?: string }): StepDeps {
+export function realDeps(o: { repo: string; targetName: string; repoDir: string; baseBranch: string; generatedPaths: string[]; sonarWaitSec?: number; courtParallel?: number; sonarProjectKey: string; adapter: ReturnType<typeof adapterFor>; pr?: PrConfig; log: StepLog; crewDir?: string; runId?: string; memoryDir?: string; sleep?: Sleep }): StepDeps {
   const { repoDir, baseBranch, adapter } = o;
   const pr: PrConfig = o.pr ?? { ...DEFAULT_PR, labels: [] };
   const branchPrefix = pr.branchPrefix;
@@ -700,7 +700,36 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
       reason: (checks) => writeReason({ flag, checks, log: ctx.log }),
     };
   };
+  // stderr is captured so a failure is logged with git's own message.
+  const gitHere = (args: string[]) => execFileSync(GIT_BIN, args, { cwd: repoDir, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  const dropChanges = () => {
+    gitHere(["reset", "--hard", "-q"]);
+    gitHere(["clean", "-fdq", "-e", ".gocache-tmp", "-e", ".tirion*"]);
+  };
+  /** Waits for the remote to answer (network down, VPN, laptop waking up), for at most 30 minutes. */
+  const waitForOrigin = async (): Promise<void> => {
+    const sleep = o.sleep ?? realSleep;
+    const git = defaultGitRun(repoDir);
+    let waitedMs = 0;
+    for (;;) {
+      const startedMs = Date.now();
+      if ((await git(["ls-remote", "origin", "HEAD"])).code === 0) return;
+      waitedMs += Date.now() - startedMs;
+      if (waitedMs >= 30 * 60_000) break;
+      await sleep(60_000);
+      waitedMs += 60_000;
+    }
+    o.log.write({ agent: "system", event: "prepare_warning", data: { error: "origin did not answer within 30 minutes; continuing" } });
+  };
   return {
+    prepareRepo: async ({ fresh }) => {
+      // A kill during a git command leaves the lock behind, and every later git command would fail on it.
+      rmSync(join(repoDir, ".git", "index.lock"), { force: true });
+      if (!fresh) return; // resume in the middle of a flag: its uncommitted edits stay
+      await waitForOrigin();
+      dropChanges();
+      gitHere(["switch", "-q", safeRef(baseBranch)]);
+    },
     limitsSec: stepLimitsFor({ buildTimeoutSec: o.adapter.buildTimeoutSec, sonarWaitSec: o.sonarWaitSec }),
     runSurgeon: surgeonRun,
     retrySurgeon: async (ctx) => {
@@ -718,12 +747,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
       return open.includes(branchFor(safeFlagName(entry.flag), branchPrefix)) ? "an open PR already exists for this flag" : undefined;
     },
     court: { make: (ctx) => ({ ...courtClosures(ctx), log: ctx.log, flag: safeFlagName(ctx.entry.flag) }) },
-    discardLeftovers: async () => {
-      // stderr is captured so a failure is logged with git's own message.
-      const git = (args: string[]) => execFileSync(GIT_BIN, args, { cwd: repoDir, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-      git(["reset", "--hard", "-q"]);
-      git(["clean", "-fdq", "-e", ".gocache-tmp", "-e", ".tirion*"]);
-    },
+    discardLeftovers: async () => dropChanges(),
     runCourtLoop: async (ctx: CourtContext): Promise<CourtVerdict> => {
       const flag = safeFlagName(ctx.entry.flag);
       const branch = ctx.surgery.branch;

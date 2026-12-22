@@ -10,6 +10,7 @@ import type { LogEvent } from "../types.ts";
 import { goAdapter } from "../targets/go.ts";
 import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, realDeps, resetToSurgeonCommit, resumeNight, resumeRun, startNight, startRun } from "./run.ts";
 import type { RunEnv } from "./run.ts";
+import { runFlags } from "../crew/steps.ts";
 import type { QueueEntry } from "../types.ts";
 import { existsSync, copyFileSync, mkdirSync } from "node:fs";
 
@@ -58,6 +59,132 @@ test("realDeps discardLeftovers drops uncommitted work but keeps tool caches", a
   assert.equal(existsSync(join(repo, "new.txt")), false);
   assert.ok(existsSync(join(repo, ".gocache-tmp", "keep")));
   assert.ok(existsSync(join(repo, ".tirion-home", "keep")));
+});
+
+/** A clone-like repo on main with a reachable local origin, plus realDeps over it. */
+function prepareFixture(events: { event: string }[] = [], sleep?: (ms: number) => Promise<void>) {
+  const root = mkdtempSync(join(tmpdir(), "sundown-prepare-"));
+  const repo = join(root, "repo");
+  const origin = join(root, "origin.git");
+  execFileSync(GIT_BIN, ["init", "-q", "-b", "main", repo], { windowsHide: true });
+  writeFileSync(join(repo, "a.txt"), "1\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "init");
+  execFileSync(GIT_BIN, ["clone", "-q", "--bare", repo, origin], { windowsHide: true });
+  git(repo, "remote", "add", "origin", origin);
+  const log = { write: (e: { event: string }) => events.push(e) };
+  const real = realDeps({ repo: "o/r", targetName: "t", repoDir: repo, baseBranch: "main", generatedPaths: [], sonarProjectKey: "k", adapter: goAdapter, log, ...(sleep ? { sleep } : {}) });
+  return { root, repo, origin, log, real };
+}
+
+const flagEntry = (flag: string): QueueEntry => ({ repo: "t", flag, decision: "queued", evidence: ["a.txt:1"], baselineTests: [] });
+const surgeryFor = (flag: string) => ({ branch: `sundown/${flag}`, tirionSessionId: "sess-12345678", filesChanged: [], linesRemoved: 0, linesAdded: 1, tirionOk: true });
+const stubSteps = {
+  runCourtLoop: async () => ({ outcome: "ready" as const, attempt: 1, checks: [] }),
+  report: async () => ({ ok: true }),
+};
+
+test("a flag that fails leaves nothing behind for the next flag", async () => {
+  const f = prepareFixture();
+  const flags = [flagEntry("flag_a"), flagEntry("flag_b")];
+  const out = await runFlags({
+    target: { name: "t", repoDir: f.repo, baseBranch: "main" },
+    entries: flags,
+    log: f.log,
+    runsDir: join(f.root, "runs"),
+    deps: {
+      ...stubSteps,
+      prepareRepo: f.real.prepareRepo!,
+      runSurgeon: async (o) => {
+        if (o.flag === "flag_a") {
+          git(f.repo, "switch", "-q", "-c", "sundown/flag_a");
+          writeFileSync(join(f.repo, "a.txt"), "half done\n");
+          writeFileSync(join(f.repo, "a_new.txt"), "n\n");
+          throw new Error("boom");
+        }
+        assert.equal(git(f.repo, "status", "--porcelain"), "");
+        assert.equal(git(f.repo, "branch", "--show-current").trim(), "main");
+        git(f.repo, "switch", "-q", "-c", "sundown/flag_b");
+        writeFileSync(join(f.repo, "b.txt"), "b\n");
+        git(f.repo, "add", "-A");
+        git(f.repo, "commit", "-q", "-m", "remove flag_b");
+        return surgeryFor(o.flag);
+      },
+    },
+  });
+  assert.deepEqual(out.map((o) => [o.flag, o.status]), [["flag_a", "failed"], ["flag_b", "done"]]);
+  assert.equal(git(f.repo, "diff", "--name-only", "main", "sundown/flag_b").trim(), "b.txt");
+});
+
+test("a resumed flag with surgeon not finished keeps its uncommitted edits and loses a stale index.lock", async () => {
+  const f = prepareFixture();
+  let calls = 0;
+  const opts = {
+    target: { name: "t", repoDir: f.repo, baseBranch: "main" },
+    entries: [flagEntry("flag_a")],
+    log: f.log,
+    runsDir: join(f.root, "runs"),
+    deps: {
+      ...stubSteps,
+      prepareRepo: f.real.prepareRepo!,
+      runSurgeon: async (o: { flag: string }) => {
+        if (++calls === 1) {
+          git(f.repo, "switch", "-q", "-c", "sundown/flag_a");
+          writeFileSync(join(f.repo, "a.txt"), "half done\n");
+          writeFileSync(join(f.repo, ".git", "index.lock"), "");
+          throw new Error("killed");
+        }
+        assert.equal(existsSync(join(f.repo, ".git", "index.lock")), false);
+        assert.equal(readFileSync(join(f.repo, "a.txt"), "utf8"), "half done\n");
+        assert.equal(git(f.repo, "branch", "--show-current").trim(), "sundown/flag_a");
+        return surgeryFor(o.flag);
+      },
+    },
+  };
+  assert.equal((await runFlags(opts))[0]!.status, "failed");
+  assert.equal((await runFlags(opts))[0]!.status, "done");
+  assert.equal(calls, 2);
+});
+
+test("realDeps prepareRepo removes a stale index.lock and cleans a fresh flag's tree, keeping tool caches", async () => {
+  const f = prepareFixture();
+  writeFileSync(join(f.repo, "a.txt"), "2\n");
+  writeFileSync(join(f.repo, "new.txt"), "n\n");
+  for (const dir of [".gocache-tmp", ".tirion-home"]) {
+    mkdirSync(join(f.repo, dir));
+    writeFileSync(join(f.repo, dir, "keep"), "k\n");
+  }
+  writeFileSync(join(f.repo, ".git", "index.lock"), "");
+  await f.real.prepareRepo!({ fresh: true });
+  assert.equal(existsSync(join(f.repo, ".git", "index.lock")), false);
+  assert.equal(readFileSync(join(f.repo, "a.txt"), "utf8").trim(), "1");
+  assert.equal(existsSync(join(f.repo, "new.txt")), false);
+  assert.ok(existsSync(join(f.repo, ".gocache-tmp", "keep")));
+  assert.ok(existsSync(join(f.repo, ".tirion-home", "keep")));
+});
+
+test("realDeps prepareRepo waits for origin and continues after 30 minutes", async () => {
+  const events: { event: string }[] = [];
+  const waits: number[] = [];
+  let restore = () => {};
+  const f = prepareFixture(events, async (ms) => { waits.push(ms); restore(); });
+
+  // The remote comes back during the first wait.
+  git(f.repo, "remote", "set-url", "origin", join(f.root, "gone.git"));
+  restore = () => void git(f.repo, "remote", "set-url", "origin", f.origin);
+  await f.real.prepareRepo!({ fresh: true });
+  assert.deepEqual(waits, [60_000]);
+  assert.deepEqual(events, []);
+
+  // The remote never comes back.
+  git(f.repo, "remote", "set-url", "origin", join(f.root, "gone.git"));
+  restore = () => {};
+  waits.length = 0;
+  writeFileSync(join(f.repo, "a.txt"), "2\n");
+  await f.real.prepareRepo!({ fresh: true });
+  assert.ok(waits.length > 0 && waits.length <= 30);
+  assert.deepEqual(events.map((e) => e.event), ["prepare_warning"]);
+  assert.equal(git(f.repo, "status", "--porcelain"), "");
 });
 
 test("deriveSurgeonCommit skips Test Medic commits and the state store round-trips", () => {
