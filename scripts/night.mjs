@@ -2,7 +2,7 @@
 // Usage: node scripts/night.mjs --target <name> [--run-id id] [--max-restarts-per-hour 5] [--no-publish] [--no-archive] [-- extra run.ts start args]
 // After publishing it archives the run log to the branch official/<runId> (scripts/archiveNight.mjs, temp worktree of origin/main);
 // `--no-archive` (or `--no-publish`) turns that off. A failed archive never changes the exit code.
-// When the night finishes normally (not stopped, gave up, or ended by a night_end error/stopped) it publishes the Morning Report
+// When the night finishes normally (not stopped, gave up, or whose last night_end is error/stopped) it publishes the Morning Report
 // by running `src/cli/publish.ts --log <run log>` once; `--no-publish` turns that off. A failed publish never changes the exit code.
 // With `--night` in the extra args, preflight runs `preflight.ts --night [--night-file path]` (all repos) instead of `--target <name>`.
 // Foreground process; changes no system settings. Exit: 0 finished/stopped, 1 gave up, 2 preflight failed or start exit 2, 3 another copy is live.
@@ -139,10 +139,11 @@ export async function supervise(o) {
   const finished = () => !!readRunLog()?.events.some((e) => e.event === "run_summary" || e.event === "run_end");
   const tee = (d) => { out(d); try { appendFileSync(supLog, d); } catch { /* log dir gone */ } };
 
-  // The run log when the night ended normally (no night_end reason error/stopped), else null.
+  // The run log when the night ended normally (last night_end reason is not error/stopped), else null.
   const normalLog = () => {
     const log = readRunLog();
-    return !log || log.events.some((e) => e.event === "night_end" && (e.data?.reason === "error" || e.data?.reason === "stopped")) ? null : log;
+    const reason = log?.events.findLast((e) => e.event === "night_end")?.data?.reason;
+    return !log || reason === "error" || reason === "stopped" ? null : log;
   };
   // Publish the Morning Report once after a normal finish; never throws, never changes the exit code.
   const publishStep = async () => {

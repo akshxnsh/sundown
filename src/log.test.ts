@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRunLog as createRunLogIn } from "./log.ts";
@@ -55,6 +55,18 @@ test("keeps sonarIssueKeys and session ids visible, redacts exact secret names",
 
 test("rejects a log path outside the runs directory", () => {
   assert.throws(() => createRunLog(join(root, "..", "evil.jsonl"), "r"));
+});
+
+test("a half last line is skipped on read and the next write is intact", () => {
+  const f = tmpFile();
+  const log = createRunLog(f, "r1");
+  const a = log.write({ agent: "system", event: "one" });
+  appendFileSync(f, '{"ts":"2026-01-01T00:0');
+  assert.deepEqual(log.read(), [a]);
+  const b = log.write({ agent: "system", event: "two" });
+  const c = log.write({ agent: "system", event: "three" });
+  assert.deepEqual(log.read(), [a, b, c]);
+  assert.equal(readFileSync(f, "utf8").split("\n").length, 5); // one, half, two, three, trailing
 });
 
 test("a second createRunLog appends rather than overwrites", () => {
