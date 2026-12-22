@@ -58,7 +58,7 @@ export interface TargetConfig {
   maxReadSiteFiles?: number;
   /** Heavy Court checks (behaviour tests, leftovers) that may run at once, 1 to 4; default 2, 1 = fully serial. */
   courtParallel?: number;
-  /** Seconds Court waits for the SonarQube gate; default 600. */
+  /** Seconds Court waits for the SonarQube gate; default 1200. */
   sonarWaitSec?: number;
   /** SonarQube project key; default `<owner>_<repo>` from `repo`. */
   sonarProjectKey?: string;

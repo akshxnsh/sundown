@@ -14,12 +14,12 @@ test("checkSonar passes only on OK", async () => {
   assert.equal(c.passed, true);
 });
 
-test("checkSonar waits 600s by default and honours an explicit timeout", async () => {
+test("checkSonar waits 1200s by default and honours an explicit timeout", async () => {
   const seen: (number | undefined)[] = [];
   const sonar = { waitForGate: async (_n: number, w: { timeoutSec?: number }) => { seen.push(w.timeoutSec); return { status: "UNAVAILABLE", conditions: [], timedOut: true }; }, getPullRequestIssues: async () => [] } as unknown as Sonar;
   const c = await checkSonar({ sonar, prNumber: 1, headSha: "s" });
   await checkSonar({ sonar, prNumber: 1, headSha: "s", timeoutSec: 30 });
-  assert.deepEqual(seen, [600, 30]);
+  assert.deepEqual(seen, [1200, 30]);
   assert.equal(c.infra, true);
   assert.equal(c.sonarStatus, "UNAVAILABLE");
   assert.equal(c.timedOut, true);

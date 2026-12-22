@@ -46,15 +46,15 @@ function deps(over: Partial<StepDeps> = {}): StepDeps & { reported: string[] } {
 }
 
 test("limits per step", () => {
-  assert.equal(limitFor("surgeon"), 1300);
-  assert.equal(limitFor("testMedic"), 1300);
+  assert.equal(limitFor("surgeon"), 2500);
+  assert.equal(limitFor("testMedic"), 1900);
   assert.equal(limitFor("court"), 2700);
   assert.equal(limitFor("report"), 300);
 });
 
 test("step limits grow with the target's build timeout and SonarQube wait", () => {
-  assert.deepEqual(stepLimitsFor({}), { courtCheck: 1800, courtVerdict: 2400, court: 4200 });
-  assert.deepEqual(stepLimitsFor({ buildTimeoutSec: 1800, sonarWaitSec: 3600 }), { courtCheck: 3300, courtVerdict: 6300, court: 9600 });
+  assert.deepEqual(stepLimitsFor({}), { courtCheck: 1800, courtVerdict: 3300, court: 5100 });
+  assert.deepEqual(stepLimitsFor({ buildTimeoutSec: 1800, sonarWaitSec: 3600 }), { courtCheck: 3300, courtVerdict: 7200, court: 10500 });
 });
 
 test("withTimeLimit throws StepTimeout with the step name and limit", async () => {

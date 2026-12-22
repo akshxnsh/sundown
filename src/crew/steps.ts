@@ -11,6 +11,7 @@ import type { OmegaSwitches } from "./omegaConfig.ts";
 import { courtCheckStep, courtVerdictStep, testMedicStepV2 } from "../agents/courtSteps.ts";
 import type { CourtCheckOut, CourtStepDeps, CourtVerdictOut, TestMedicOut } from "../agents/courtSteps.ts";
 import { verdictLogData } from "../agents/courtLoop.ts";
+import { DEFAULT_SONAR_WAIT_SEC } from "../agents/court.ts";
 import { defaultGitRun } from "../tools/git.ts";
 import type { GitRun } from "../tools/git.ts";
 import { LimitNotCleared, withLimitPause } from "./pacing.ts";
@@ -27,16 +28,20 @@ export interface StepTarget {
   baseBranch: string;
 }
 
-/** Fixed per-step limits in seconds. */
-export const STEP_LIMITS_SEC: Record<string, number> = { surgeon: 1300, testMedic: 1300, court: 2700, courtCheck: 1500, courtVerdict: 2400 };
+/**
+ * Fixed per-step limits in seconds, roomy enough that a normal slow case does not hit them. Surgeon: three 600 s Tirion
+ * tries plus the 600 s regenerate command. Test Medic: three 600 s Tirion tries. The court entries are floors.
+ */
+export const STEP_LIMITS_SEC: Record<string, number> = { surgeon: 2500, testMedic: 1900, court: 2700, courtCheck: 1500, courtVerdict: 3000 };
 export const DEFAULT_STEP_LIMIT_SEC = 300;
 
 /** Court limits raised to fit a target's build timeout and SonarQube wait. */
 export function stepLimitsFor(cfg: { buildTimeoutSec?: number; sonarWaitSec?: number }): Record<string, number> {
   const build = cfg.buildTimeoutSec ?? 300;
-  const sonar = cfg.sonarWaitSec ?? 600;
+  const sonar = cfg.sonarWaitSec ?? DEFAULT_SONAR_WAIT_SEC;
   const courtCheck = Math.max(STEP_LIMITS_SEC.courtCheck!, build + 1500);
-  const courtVerdict = Math.max(STEP_LIMITS_SEC.courtVerdict!, sonar + build + 900);
+  // 1800: a full recheck after Test Medic (build and 600 s of tests), two 300 s leftover scans; then the Sonar wait.
+  const courtVerdict = Math.max(STEP_LIMITS_SEC.courtVerdict!, sonar + build + 1800);
   return { courtCheck, courtVerdict, court: Math.max(STEP_LIMITS_SEC.court!, courtCheck + courtVerdict) };
 }
 

@@ -677,7 +677,7 @@ export async function checkTestIntegrity(o: {
 }
 
 /** Default SonarQube wait when no timeout is given (per-target sonarWaitSec overrides). */
-export const DEFAULT_SONAR_WAIT_SEC = 600;
+export const DEFAULT_SONAR_WAIT_SEC = 1200;
 
 /** Check 5: SonarQube gate on the PR. Only an OK gate passes; PENDING after timeout holds the flag. */
 export async function checkSonar(o: { sonar: Sonar; prNumber: number; headSha: string; timeoutSec?: number }): Promise<Check> {
