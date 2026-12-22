@@ -34,7 +34,7 @@ import { omegaContext } from "../crew/omegaContext.ts";
 import { Pacer, realSleep } from "../crew/pacing.ts";
 import type { Sleep } from "../crew/pacing.ts";
 import { endWords } from "../report/endWords.ts";
-import { Budget, runFlags, sessionFilePath } from "../crew/steps.ts";
+import { Budget, runFlags, sessionFilePath, stepLimitsFor } from "../crew/steps.ts";
 import type { CourtContext, FlagOutcome, StepDeps, StepLog, StepTarget } from "../crew/steps.ts";
 import { createRunLog } from "../log.ts";
 import { runScout } from "../scout/scout.ts";
@@ -688,6 +688,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
     };
   };
   return {
+    limitsSec: stepLimitsFor({ buildTimeoutSec: o.adapter.buildTimeoutSec, sonarWaitSec: o.sonarWaitSec }),
     runSurgeon: surgeonRun,
     retrySurgeon: async (ctx) => {
       const flag = safeFlagName(ctx.entry.flag);
