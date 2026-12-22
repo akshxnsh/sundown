@@ -42,15 +42,49 @@ export function adapterRun(adapter: TargetAdapter, cwd: string, timeoutSec: numb
   return { cwd, timeoutSec, ...(image ? { container: { image, ...adapter.containerOpts } } : {}) };
 }
 
-function killTree(pid: number | undefined) {
-  if (!pid) return;
+/** Kills the process tree; resolves once the kill itself (taskkill on Windows) has finished. */
+function killTree(pid: number | undefined): Promise<void> {
+  if (!pid) return Promise.resolve();
   try {
     if (process.platform === "win32") {
-      spawn(TASKKILL_BIN, ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-    } else {
-      process.kill(-pid, "SIGKILL");
+      const killer = spawn(TASKKILL_BIN, ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+      return new Promise((resolve) => {
+        killer.on("error", () => resolve());
+        killer.on("close", () => resolve());
+      });
     }
+    process.kill(-pid, "SIGKILL");
   } catch { /* already gone */ }
+  return Promise.resolve();
+}
+
+/** A command that has not really ended: its process has not closed, or a kill is still under way. */
+interface LiveCommand {
+  kill(): void;
+  ended: Promise<void>;
+}
+
+/** Every runner's commands, so a stopped step's leftovers can be awaited before the tree is touched. */
+const liveCommands = new Set<LiveCommand>();
+
+/**
+ * Kills every command still alive and resolves only when each has exited and its `docker kill` has finished.
+ * A command that will not die is killed again every `retryMs`; `warn` is called once after `warnAfterMs`.
+ */
+export async function killLiveCommands(o: { warn?: (alive: number) => void; warnAfterMs?: number; retryMs?: number } = {}): Promise<void> {
+  const started = Date.now();
+  let warned = false;
+  while (liveCommands.size > 0) {
+    const pending = [...liveCommands];
+    for (const command of pending) command.kill();
+    const gone = new AbortController();
+    await Promise.race([Promise.all(pending.map((c) => c.ended)), abortableSleep(o.retryMs ?? 1000, gone.signal)]);
+    gone.abort();
+    if (!warned && liveCommands.size > 0 && Date.now() - started >= (o.warnAfterMs ?? 60_000)) {
+      warned = true;
+      o.warn?.(liveCommands.size);
+    }
+  }
 }
 
 export const NO_DOCKER = "Docker was not available";
@@ -79,8 +113,9 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /**
- * Runner over real processes: timeout, kills the whole process tree. A container is also killed by name (killing the
- * `docker run` client leaves it running), and a failure while the daemon is down is retried once it is back.
+ * Runner over real processes: a timeout or a stopped step kills the whole process tree, and a stopped step starts none.
+ * A container is also killed by name (killing the `docker run` client leaves it running), and a failure while the daemon
+ * is down is retried once it is back.
  */
 export function createRunner(deps: RunnerDeps = {}): Runner {
   const start = deps.spawn ?? spawn;
@@ -94,7 +129,11 @@ export function createRunner(deps: RunnerDeps = {}): Runner {
       let output = "";
       let timedOut = false;
       let done = false;
-      let killed: Promise<unknown> | undefined;
+      let stopped = false;
+      let closed = false;
+      let killing: Promise<void> | undefined; // the `docker kill` under way
+      let killFailed = false;
+      const treeKills: Promise<void>[] = [];
       const child = start(resolveExecutable(argv[0]!), argv.slice(1), {
         cwd,
         shell: false,
@@ -102,25 +141,56 @@ export function createRunner(deps: RunnerDeps = {}): Runner {
         detached: process.platform !== "win32",
         stdio: ["ignore", "pipe", "pipe"],
       });
+      const dockerKill = (container: string) =>
+        (killing ??= docker(["kill", container])
+          .then((r) => void (killFailed = r.exitCode !== 0), () => void (killFailed = true))
+          .finally(() => (killing = undefined)));
+      const kill = () => {
+        if (closed) return;
+        if (name) void dockerKill(name);
+        // Windows reuses the pid of an exited process, so taskkill must not be aimed at one.
+        const exited = child.exitCode != null || child.signalCode != null;
+        if (process.platform !== "win32" || !exited) treeKills.push(killTree(child.pid));
+      };
+      /** A failed `docker kill` usually means the container is already gone; make sure, and kill again if not. */
+      const containerGone = async (container: string) => {
+        while (killFailed) {
+          const ps = await docker(["ps", "-q", "--filter", `name=${container}`]);
+          if (ps.exitCode === 0 && ps.output.trim() === "") return;
+          await sleep(1000);
+          await dockerKill(container);
+        }
+      };
+      const command: LiveCommand = {
+        kill,
+        ended: new Promise<void>((ended) => child.on("close", () => ended())).then(async () => {
+          closed = true;
+          await Promise.all(treeKills);
+          await killing;
+          if (name) await containerGone(name);
+          liveCommands.delete(command);
+        }),
+      };
+      liveCommands.add(command);
       const finish = (code: number | null) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
         signal?.removeEventListener("abort", stop);
         // Do not return while `docker kill` is still under way: the container may still be writing to the repo.
-        void Promise.resolve(killed).finally(() => resolve({ exitCode: code, output, timedOut }));
+        void Promise.resolve(killing).finally(() => resolve({ exitCode: code, output, timedOut }));
       };
       const stop = () => {
-        if (done || killed) return;
-        killed = name ? docker(["kill", name]) : Promise.resolve();
-        killTree(child.pid);
+        if (done || stopped) return;
+        stopped = true;
+        kill();
         setTimeout(() => finish(null), 2000).unref();
       };
       const timer = setTimeout(() => {
         timedOut = true;
         stop();
       }, timeoutSec * 1000);
-      if (name) signal?.addEventListener("abort", stop);
+      signal?.addEventListener("abort", stop);
       child.stdout!.setEncoding("utf8");
       child.stderr!.setEncoding("utf8");
       child.stdout!.on("data", (c: string) => (output += c));
@@ -143,10 +213,11 @@ export function createRunner(deps: RunnerDeps = {}): Runner {
   };
 
   return async (cmd, { cwd, timeoutSec, container }) => {
-    if (!container) return once(cmd, cwd, timeoutSec);
     const signal = stepSignal();
+    const notStarted = (): RunResult => ({ exitCode: -1, output: "not started: the step was stopped\n" });
+    if (!container) return signal?.aborted ? notStarted() : once(cmd, cwd, timeoutSec, undefined, signal);
     const attempt = async (): Promise<RunResult> => {
-      if (signal?.aborted) return { exitCode: -1, output: "not started: the step was stopped\n" };
+      if (signal?.aborted) return notStarted();
       let argv: string[];
       try {
         argv = dockerCommand(container, cwd, cmd);

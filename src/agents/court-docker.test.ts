@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
-import { checkBehaviour, checkBuild, createRunner, type RunnerDeps } from "./court.ts";
+import { checkBehaviour, checkBuild, createRunner, killLiveCommands, type RunnerDeps } from "./court.ts";
 import { goAdapter } from "../targets/go.ts";
 import { stepStorage } from "../crew/stepAbort.ts";
 
@@ -102,6 +102,73 @@ test("daemon stays down: gives up after 15 minutes with infra=true, and the chec
     assert.equal(c.infra, true);
     assert.match(c.detail, /Docker was not available/);
   }
+});
+
+/** A child that ignores every kill until the test closes it. */
+function stubborn() {
+  return Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), pid: undefined });
+}
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+test("killLiveCommands keeps killing, warns once and waits for the command's close event", async () => {
+  const child = stubborn();
+  let kills = 0;
+  const runner = createRunner({
+    spawn: (() => child) as unknown as typeof spawn,
+    docker: async () => { kills++; return { exitCode: 0, output: "" }; },
+  });
+  const pending = runner(["go", "build"], run);
+  const warnings: number[] = [];
+  let done = false;
+  const waiting = killLiveCommands({ warn: (n) => warnings.push(n), warnAfterMs: 0, retryMs: 2 }).then(() => { done = true; });
+  await settle();
+  assert.equal(done, false);
+  assert.ok(kills > 1);
+  assert.deepEqual(warnings, [1]);
+  child.emit("close", 137);
+  await waiting;
+  await pending;
+});
+
+test("killLiveCommands waits for docker kill, and kills again a container that is still running", async () => {
+  const child = stubborn();
+  const calls: string[] = [];
+  let release = () => {};
+  let running = true;
+  const runner = createRunner({
+    spawn: (() => child) as unknown as typeof spawn,
+    sleep: async () => {},
+    docker: async (args) => {
+      calls.push(args[0]!);
+      if (args[0] === "ps") return { exitCode: 0, output: running ? "abc123\n" : "" };
+      if (args[0] === "info") return { exitCode: 0, output: "" };
+      if (calls.length === 1) {
+        child.emit("close", 137); // the client dies, but this kill has not finished, and then fails
+        await new Promise<void>((resolve) => { release = resolve; });
+        return { exitCode: 1, output: "" };
+      }
+      running = false;
+      return { exitCode: 0, output: "" };
+    },
+  });
+  const pending = runner(["go", "build"], run);
+  let done = false;
+  const waiting = killLiveCommands({ retryMs: 2 }).then(() => { done = true; });
+  await settle();
+  assert.equal(done, false);
+  release();
+  await waiting;
+  await pending;
+  assert.deepEqual(calls.filter((c) => c !== "info"), ["kill", "ps", "kill"]); // info: the runner's daemon check
+});
+
+test("a stopped step starts no command without a container either", async () => {
+  const f = fake([0]);
+  const controller = new AbortController();
+  controller.abort();
+  const r = await stepStorage.run(controller.signal, () => createRunner(f.deps)(["go", "build"], { cwd, timeoutSec: 60 }));
+  assert.equal(r.exitCode, -1);
+  assert.equal(f.runs.length, 0);
 });
 
 test("the wait for Docker stops when the step is aborted", async () => {
