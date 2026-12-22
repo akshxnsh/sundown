@@ -19,7 +19,7 @@ ${extra}`;
 
 test("loads the shipped sundown.targets.yml", () => {
   const t = loadTargets("sundown.targets.yml");
-  assert.deepEqual(Object.keys(t), ["grafana-go", "grafana-ts", "mattermost"]);
+  assert.deepEqual(Object.keys(t), ["grafana-go", "grafana-ts", "mattermost", "cert-manager"]);
   const g = t["grafana-go"]!;
   assert.equal(g.repo, "akshxnsh/sundown-grafana");
   assert.equal(g.container, "sundown-go-target:1.27");
@@ -249,7 +249,7 @@ test("loadNightConfig rejects bad input and names the field", () => {
 
 test("loads the shipped sundown.night.yml", () => {
   const t = loadTargets("sundown.targets.yml");
-  assert.deepEqual(loadNightConfig("sundown.night.yml", t, process.cwd()), { repos: ["grafana-go", "mattermost"], endTime: "07:00", flagEstimateMin: 40 });
+  assert.deepEqual(loadNightConfig("sundown.night.yml", t, process.cwd()), { repos: ["grafana-go", "mattermost", "cert-manager"], endTime: "07:00", flagEstimateMin: 40 });
 });
 
 test("loadNightConfig rejects minHours as an unknown key", () => {
