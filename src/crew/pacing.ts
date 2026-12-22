@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { NewLogEvent } from "../log.ts";
 import { resolveInside } from "../validate.ts";
 import { writeAtomic } from "./omega.ts";
+import { throwIfStopped } from "./stepAbort.ts";
 
 export type Sleep = (ms: number) => Promise<void>;
 
@@ -222,6 +223,7 @@ export async function withLimitPause<T>(fn: () => Promise<T>, opts: LimitPauseOp
   for (let attempt = 1; ; attempt++) {
     let errText: string | undefined;
     let resetAt: Date | undefined;
+    throwIfStopped();
     try {
       const r = await fn();
       errText = opts.resultError?.(r);

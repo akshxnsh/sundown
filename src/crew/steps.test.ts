@@ -6,6 +6,9 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { Budget, NeedsInputError, StepTimeout, flagSteps, isRetryableHold, runFlags, withTimeLimit, limitFor, stepLimitsFor, recheckScout } from "./steps.ts";
 import { fallbackReason } from "../agents/reason.ts";
+import { runTestMedic } from "../agents/testMedic.ts";
+import { runTirion } from "../tools/tirion.ts";
+import { throwIfStopped } from "./stepAbort.ts";
 import { reportOnce } from "../cli/prReport.ts";
 import { goAdapter } from "../targets/go.ts";
 import type { Check } from "../agents/court.ts";
@@ -43,8 +46,8 @@ function deps(over: Partial<StepDeps> = {}): StepDeps & { reported: string[] } {
 }
 
 test("limits per step", () => {
-  assert.equal(limitFor("surgeon"), 900);
-  assert.equal(limitFor("testMedic"), 600);
+  assert.equal(limitFor("surgeon"), 1300);
+  assert.equal(limitFor("testMedic"), 1300);
   assert.equal(limitFor("court"), 2700);
   assert.equal(limitFor("report"), 300);
 });
@@ -101,6 +104,42 @@ test("a request for human input holds the flag", async () => {
   assert.equal(out[0]!.status, "held");
   assert.equal(out[0]!.reason, "Tirion asked a question");
   assert.equal(out[1]!.status, "done");
+});
+
+test("a timed-out step does nothing more and the next flag starts only after it settled", async () => {
+  const s = setup();
+  const order: string[] = [];
+  const d = deps({
+    runSurgeon: async (o) => {
+      order.push(`${o.flag} start`);
+      if (o.flag !== "slow") return surgery(o.flag);
+      try {
+        await new Promise((r) => setTimeout(r, 600));
+        throwIfStopped();
+        order.push("slow went on");
+        return surgery(o.flag);
+      } finally {
+        order.push("slow settled");
+      }
+    },
+    discardLeftovers: async () => {
+      order.push("discard");
+      throw new Error("cannot discard");
+    },
+  });
+  const out = await runFlags({ target: s.target, entries: [entry("slow"), entry("fast")], log: s.log, deps: d, runsDir: s.runsDir, limitsSec: { surgeon: 0.4 } });
+  assert.deepEqual(order, ["slow start", "slow settled", "discard", "fast start"]);
+  assert.deepEqual(out.map((o) => o.status), ["held", "done"], "a failed discard does not fail the run");
+  assert.ok(s.events.some((e) => e.event === "discard_leftovers_failed" && e.flag === "slow"));
+});
+
+test("a Court verdict hold never discards leftovers", async () => {
+  const s = setup();
+  let discards = 0;
+  const d = deps({ runCourtLoop: async () => heldVerdict([failedCheck("build")]), discardLeftovers: async () => { discards++; } });
+  const out = await runFlags({ target: s.target, entries: [entry("f")], log: s.log, deps: d, runsDir: s.runsDir });
+  assert.equal(out[0]!.status, "held");
+  assert.equal(discards, 0);
 });
 
 // Fake runWorker: runs steps in order, skipping those already in `results` (the checkpoint).
@@ -601,6 +640,65 @@ test("graph: a ready flag is still marked ready, once", async () => {
   assert.equal(h.seen("ready").length, 1);
   assert.equal(h.seen("comment").length, 1);
   assert.equal(h.seen("close").length, 0);
+});
+
+test("graph: a Test Medic timeout commits nothing, opens no PR and leaves the next flag a clean repo", async () => {
+  const s = setup();
+  const repo = s.target.repoDir;
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: repo, encoding: "utf8", windowsHide: true }).trim();
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(repo, "slow_test.go"), "package p\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "init");
+  // A Tirion that edits a test file and then never finishes.
+  const script = join(s.dir, "medic.mjs");
+  writeFileSync(script, [
+    'import { writeFileSync } from "node:fs";',
+    'writeFileSync("slow_test.go", "package p // edited\\n");',
+    'writeFileSync("slow_new_test.go", "package p\\n");',
+    "setTimeout(() => {}, 30_000);",
+  ].join("\n"));
+  const opened: string[] = [];
+  let discards = 0;
+  const commit = (flag: string) => {
+    git("switch", "-q", "-c", `sundown/${flag}`, "main");
+    writeFileSync(join(repo, `${flag}.go`), "package p\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", `remove ${flag}`);
+  };
+  const d = deps({
+    runSurgeon: async (o) => { commit(o.flag); return surgery(o.flag); },
+    discardLeftovers: async () => {
+      discards++;
+      git("reset", "--hard", "-q");
+      git("clean", "-fdq");
+    },
+    court: {
+      make: (ctx) => ({
+        flag: ctx.entry.flag,
+        log: ctx.log,
+        sleep: async () => {},
+        checks123: async (role) => [okCheck("boundaries"), okCheck("build"), ctx.entry.flag === "slow" && role === "surgeon" ? failedCheck("behaviour") : okCheck("behaviour")],
+        leftovers: async () => okCheck("leftovers"),
+        flagGone: async () => okCheck("flagGone"),
+        openPr: async () => { opened.push(ctx.entry.flag); return gPr; },
+        sonar: async () => okCheck("sonar"),
+        reason: async (checks) => fallbackReason(checks),
+        testMedic: (failureOutput) => runTestMedic({
+          repoDir: repo, flag: ctx.entry.flag, failureOutput, log: ctx.log,
+          runTirion: (o) => runTirion({ ...o, bin: process.execPath, binArgs: [script] }),
+        }),
+      }),
+    },
+  });
+  const out = await runFlags({ target: s.target, entries: [entry("slow"), entry("fast")], log: s.log, deps: d, runsDir: s.runsDir, omega: GRAPH_ON, omegaExtras: {}, limitsSec: { testMedic: 5 } });
+  assert.deepEqual(out.map((o) => [o.flag, o.status]), [["slow", "held"], ["fast", "done"]]);
+  assert.equal(out[0]!.reason, "step testMedic over 5s");
+  assert.equal(git("log", "--format=%s", "main..sundown/slow"), "remove slow");
+  assert.deepEqual(opened, ["slow", "fast"], "only courtCheck's push; none after Test Medic");
+  assert.equal(discards, 1);
+  assert.equal(git("diff", "--name-only", "main", "sundown/fast"), "fast.go");
+  assert.equal(git("status", "--porcelain"), "");
 });
 
 test("recheckScout holds a flag removed on the base branch or with an open PR", async () => {

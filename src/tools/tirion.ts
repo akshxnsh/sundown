@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import type { LogEvent } from "../types.ts";
 import { safeSessionId } from "../validate.ts";
 import { LimitError, isLimitError } from "../crew/pacing.ts";
-import { omegaWorkersEnabled, runSupervisedCommand } from "../crew/omegaWorkers.ts";
+import { killTree, omegaWorkersEnabled, runSupervisedCommand } from "../crew/omegaWorkers.ts";
+import { stepSignal, throwIfStopped } from "../crew/stepAbort.ts";
 
 const LIMIT_EXTRA_RE = /hit your limit|resets? (at )?\d|usage limit|5-hour limit|weekly limit/i;
 const STDERR_KEEP = 2048;
@@ -175,6 +176,7 @@ async function runOnceWorker(o: TirionOpts, prompt: string, resumeId: string | u
       task: prompt,
       timeoutMs: timeoutSec * 1000 + 10_000,
       onStdoutChunk: (chunk) => parser.push(chunk),
+      signal: stepSignal(),
     });
     parser.end();
     out.exitCode = run.exitCode;
@@ -196,13 +198,20 @@ function runOnceDirect(o: TirionOpts, prompt: string, resumeId: string | undefin
     const out: Attempt = { exitCode: null, sessionId: resumeId, finalText: "", stderrTail: "" };
     const parser = createJsonlParser(out, o);
 
-    const child = spawn(bin, args, { cwd, shell: false, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    const killer = setTimeout(() => child.kill("SIGKILL"), timeoutSec * 1000 + 10_000);
+    // Its own process group off Windows, so the whole tree can be killed.
+    const child = spawn(bin, args, { cwd, shell: false, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
+    const kill = () => {
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) killTree(child.pid);
+    };
+    const signal = stepSignal();
+    signal?.addEventListener("abort", kill, { once: true });
+    const killer = setTimeout(kill, timeoutSec * 1000 + 10_000);
     let done = false;
     const finish = (code: number | null) => {
       if (done) return;
       done = true;
       clearTimeout(killer);
+      signal?.removeEventListener("abort", kill);
       parser.end();
       rmSync(dir, { recursive: true, force: true });
       out.exitCode = code;
@@ -234,8 +243,10 @@ export async function runTirion(opts: TirionOpts): Promise<TirionResult> {
   let last: Attempt;
   let limited: string | undefined;
   for (;;) {
+    throwIfStopped();
     attempts++;
     last = await runOnce(opts, prompt, sessionId, timeoutSec);
+    throwIfStopped(); // no retry, and the caller never reaches its git commands
     sessionId = last.sessionId ?? sessionId;
     const failed = last.exitCode !== 0 || last.outcomeStatus !== "completed";
     const limitLine = findLimitLine(last.finalText) ?? findLimitLine(last.stderrTail);

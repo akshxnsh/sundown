@@ -494,6 +494,34 @@ test("timeline follows a night with a crash, send-backs and a hold", () => {
   ]);
 });
 
+test("a held step keeps the flag held through the report; a retry runs it again", () => {
+  const step = (event: string, name: string) => ev(event, "f", { step: name });
+  const held = [
+    step("step_start", "courtCheck"),
+    ev("sonar_wait", "f", { prNumber: 7 }),
+    ev("flag_held", "f", { step: "courtCheck", reason: "step courtCheck over 5s" }),
+    step("step_done", "courtCheck"),
+    step("step_start", "report"),
+    step("step_done", "report"),
+  ];
+  const s = reduce(held);
+  assert.equal(s.flags[0]!.status, "held");
+  assert.equal(s.flags[0]!.reason, "step courtCheck over 5s");
+  assert.equal(s.flags[0]!.endedAt, held[2]!.ts);
+  assert.equal(s.flags[0]!.sonar, undefined);
+  assert.equal(s.counts.held, 1);
+  assert.equal(s.current, undefined);
+
+  const restored = reduce([ev("flag_held_restored", "f", { reason: "why" })]);
+  assert.equal(restored.flags[0]!.status, "held");
+
+  const again = reduce([...held, ev("retry_flag", "f", {}), step("step_start", "surgeon")]);
+  assert.equal(again.flags[0]!.status, "running");
+  assert.equal(again.flags[0]!.reason, undefined);
+  assert.equal(again.flags[0]!.endedAt, undefined);
+  assert.equal(again.counts.held, 0);
+});
+
 test("publish is set only by supervisor_publish and keeps a failure's reason", () => {
   assert.equal(reduce([ev("run_start")]).publish, undefined);
   const s = reduce([ev("supervisor_publish", undefined, { ok: true }), ev("supervisor_publish", undefined, { ok: false, reason: "push refused" })]);

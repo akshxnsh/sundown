@@ -33,6 +33,7 @@ import { configureOmegaWorkers } from "../crew/omegaWorkers.ts";
 import { omegaContext } from "../crew/omegaContext.ts";
 import { Pacer, realSleep } from "../crew/pacing.ts";
 import type { Sleep } from "../crew/pacing.ts";
+import { throwIfStopped } from "../crew/stepAbort.ts";
 import { endWords } from "../report/endWords.ts";
 import { Budget, runFlags, sessionFilePath, stepLimitsFor } from "../crew/steps.ts";
 import type { CourtContext, FlagOutcome, StepDeps, StepLog, StepTarget } from "../crew/steps.ts";
@@ -664,6 +665,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
       leftovers: () => memo.run("leftovers", { base: baseBranch, branch }, () => checkLeftovers({ repoDir, baseRef: baseBranch, branch, adapter, baseCache: leftoversBaseCache })),
       flagGone: (scope = "all") => memo.run("flagGone", { flag, scope, generatedPaths: o.generatedPaths ?? null }, () => checkFlagGone({ repoDir, baseRef: baseBranch, branch, flag, generatedPaths: o.generatedPaths, adapter, scope })),
       openPr: async () => {
+        throwIfStopped(); // runCourtLoop reaches this without going through courtSteps
         await github.pushBranch({ repoDir, repo: o.repo, branch: safeRef(branch), branchPrefix });
         const opened = await github.openPullRequest({
           repo: o.repo,
@@ -705,6 +707,12 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
       return open.includes(branchFor(safeFlagName(entry.flag), branchPrefix)) ? "an open PR already exists for this flag" : undefined;
     },
     court: { make: (ctx) => ({ ...courtClosures(ctx), log: ctx.log, flag: safeFlagName(ctx.entry.flag) }) },
+    discardLeftovers: async () => {
+      // stderr is captured so a failure is logged with git's own message.
+      const git = (args: string[]) => execFileSync(GIT_BIN, args, { cwd: repoDir, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      git(["reset", "--hard", "-q"]);
+      git(["clean", "-fdq", "-e", ".gocache-tmp", "-e", ".tirion*"]);
+    },
     runCourtLoop: async (ctx: CourtContext): Promise<CourtVerdict> => {
       const flag = safeFlagName(ctx.entry.flag);
       const branch = ctx.surgery.branch;
@@ -730,6 +738,7 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
         // Attempt 1 is the Surgeon step that already ran; later attempts carry the send-back reason.
         surgeon: async (retryReason) => {
           if (retryReason === undefined) return ctx.surgery;
+          throwIfStopped();
           countCall("surgeon");
           resetToSurgeonCommit(repoDir, flag, surgeonCommit, branchPrefix);
           const r = await runSurgeon({

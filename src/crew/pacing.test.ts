@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { LimitError, LimitNotCleared, Pacer, isLimitError, withLimitPause } from "./pacing.ts";
 import { runFlags, withTimeLimit } from "./steps.ts";
 import type { StepDeps } from "./steps.ts";
+import { stepStorage } from "./stepAbort.ts";
 import type { NewLogEvent } from "../log.ts";
 import type { QueueEntry, SurgeryResult } from "../types.ts";
 
@@ -14,6 +15,17 @@ function fakeClock() {
   const slept: number[] = [];
   return { slept, now: () => t, sleep: async (ms: number) => { slept.push(ms); t += ms; } };
 }
+
+test("withLimitPause does not call fn for a step that ran over its limit", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  let calls = 0;
+  await assert.rejects(
+    stepStorage.run(controller.signal, () => withLimitPause(async () => ++calls, { log: { write: () => undefined } })),
+    (e: Error) => e.message === "step stopped after its time limit" && !isLimitError(e.message),
+  );
+  assert.equal(calls, 0);
+});
 
 test("isLimitError recognises limit messages case-insensitively", () => {
   for (const m of ["Usage Limit hit", "RATE LIMIT", "limit reached", "Overloaded", "HTTP 429", "Try again later", "Quota exceeded"]) {
