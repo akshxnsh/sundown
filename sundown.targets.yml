@@ -103,3 +103,61 @@ cert-manager:
     stageOk:
       - 'GA'
     forceOnHint: 'In a Go test, call featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, feature.{flag}, true), where utilfeature is github.com/cert-manager/cert-manager/pkg/util/feature, featuregatetesting is k8s.io/component-base/featuregate/testing, and feature is the internal/<controller|webhook|cainjector>/feature package that registers {flag}.'
+
+kubernetes:
+  repo: akshxnsh/sundown-kubernetes
+  adapter: go
+  localDir: ../Sundown-targets/kubernetes
+  container: sundown-go-target:1.27
+  baseBranch: master
+  flagDiscovery:
+    globs:
+      - 'pkg/features/kube_features.go'
+      - 'staging/src/k8s.io/*/pkg/features/kube_features.go'
+      - 'staging/src/k8s.io/client-go/features/known_features.go'
+      - 'staging/src/k8s.io/component-base/*/features/kube_features.go'
+      - 'staging/src/k8s.io/component-base/logs/api/v1/kube_features.go'
+    onByDefault: 'flag card (entryPattern)'
+    ageSource: 'git log'
+    entryPattern: '^[ \t]*(?:\w+\.)?(?<name>\w+):\s*\{(?:\s*\{[^{}]*\},)*?\s*\{[^{}]*?\bDefault:\s*true\b[^{}]*?\bPreRelease:\s*(?:featuregate\.)?(?<stage>\w+)[^{}]*\},?\s*\}'
+    stageOk:
+      - 'GA'
+    forceOnHint: 'Call featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.{flag}, true) from k8s.io/component-base/featuregate/testing, using the package that declares {flag} (for client-go gates, use clientfeaturestesting.SetFeatureDuringTest(t, clientfeatures.{flag}, true)).'
+  regenerate:
+    - sh
+    - -c
+    - "go run test/compatibility_lifecycle/main.go feature-gates update && go run cmd/genfeaturegates/genfeaturegates.go -output=test/compatibility_lifecycle/reference/feature_list.md"
+  generatedPaths:
+    - "test/compatibility_lifecycle/reference/feature_list.md"
+    - "test/compatibility_lifecycle/reference/versioned_feature_list.yaml"
+  build:
+    - go
+    - build
+    - ./...
+  buildTimeoutSec: 1800
+  sonarWaitSec: 3600
+
+kubevirt:
+  repo: akshxnsh/sundown-kubevirt
+  adapter: go
+  localDir: ../Sundown-targets/kubevirt
+  container: sundown-kubevirt-target:1.27
+  baseBranch: main
+  flagDiscovery:
+    globs:
+      - 'pkg/virt-config/featuregate/active.go'
+      - 'pkg/virt-config/featuregate/inactive.go'
+    onByDefault: 'flag card (entryPattern)'
+    ageSource: 'git log'
+    entryPattern: '\bName:\s*(?<name>\w+)\s*,\s*State:\s*(?<stage>\w+)'
+    stageOk:
+      - 'GA'
+    forceOnHint: 'GA gates are always on; in unit tests set the KubeVirt config with testutils.UpdateFakeKubeVirtClusterConfig, adding featuregate.{flag} to DeveloperConfiguration.FeatureGates.'
+  # The two left-out commands hold a plain main.c that go build refuses (upstream builds them with Bazel).
+  build:
+    - sh
+    - -c
+    - "go build ./pkg/... $(find cmd -mindepth 1 -maxdepth 1 -type d ! -name container-disk-v2alpha ! -name virt-launcher-monitor -printf './%p/... ')"
+  buildTimeoutSec: 1800
+  pr:
+    titleTemplate: "{area}: Remove {flag} feature gate"

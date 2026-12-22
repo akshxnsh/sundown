@@ -3,6 +3,8 @@
 repos:
   - grafana-go
   - cert-manager
+  - kubernetes
+  - kubevirt
 # Local time. The night stops here at the latest (override with --until HH:MM).
 endTime: "07:00"
 # Minutes one flag is assumed to take; a flag is never started if now + this is past the end time.
