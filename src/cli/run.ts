@@ -34,7 +34,7 @@ import { omegaContext } from "../crew/omegaContext.ts";
 import { Pacer, realSleep } from "../crew/pacing.ts";
 import type { Sleep } from "../crew/pacing.ts";
 import { throwIfStopped } from "../crew/stepAbort.ts";
-import { endWords } from "../report/endWords.ts";
+import { endWords, scanFailedMessage } from "../report/endWords.ts";
 import { Budget, runFlags, sessionFilePath, stepLimitsFor } from "../crew/steps.ts";
 import type { CourtContext, FlagOutcome, StepDeps, StepLog, StepTarget } from "../crew/steps.ts";
 import { createRunLog } from "../log.ts";
@@ -440,6 +440,9 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
     // A night that already ended for good (e.g. a resume of a finished night) gets no second night_end.
     if (log.read().some((e) => e.event === "night_end" && TERMINAL.includes(String((e.data as { reason?: unknown } | undefined)?.reason)))) return;
     const reposDone = night.repos.filter((r) => state.done[r] !== undefined);
+    // From the log, not memory, so a resumed night still knows which scans failed.
+    const scanFailed = new Set(log.read().filter((e) => e.event === "night_repo_failed").map((e) => (e.data as { repo?: unknown } | undefined)?.repo));
+    const unscanned = night.repos.filter((r) => !reposDone.includes(r) && scanFailed.has(r));
     log.write({
       agent: "system",
       event: "night_end",
@@ -449,7 +452,7 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
         endedAtIso: now().toISOString(),
         reposDone,
         reposNotDone: night.repos.filter((r) => !reposDone.includes(r)),
-        message: why === "error" ? (message ?? "").slice(0, 200) : endWords(why),
+        message: why === "error" ? (message ?? "").slice(0, 200) : why === "repos_exhausted" && unscanned.length > 0 ? scanFailedMessage(unscanned) : endWords(why),
       },
     });
   };

@@ -1,5 +1,5 @@
 // Night Editor part 2: deterministic Markdown report plus a claim check against the facts.
-import { endWords } from "../report/endWords.ts";
+import { nightEndWords } from "../report/endWords.ts";
 import type { LogEvent } from "../types.ts";
 import type { NewLogEvent } from "../log.ts";
 import { flagLabel } from "./facts.ts";
@@ -57,10 +57,10 @@ function localHhmm(iso: string): string {
 function nightEndLine(facts: NightFacts): string[] {
   const n = facts.nightEnd;
   if (!n) return [];
-  const words = endWords(n.reason);
+  const words = nightEndWords(n.reason, n.message);
   if (!words) return [];
   let detail = ".";
-  if (n.reason === "repos_exhausted") detail = ` (${n.reposDone.join(", ")}).`;
+  if (n.reason === "repos_exhausted" && n.message === undefined) detail = ` (${n.reposDone.join(", ")}).`;
   else if (n.reason === "end_time") detail = ` (${localHhmm(n.endAtIso)}). Not reached: ${n.reposNotDone.length ? n.reposNotDone.join(", ") : "none"}.`;
   return [`Why the night ended: ${words}${detail} ${ref([n.line])}`, ""];
 }

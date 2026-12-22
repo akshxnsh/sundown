@@ -297,7 +297,7 @@ function renderView(v, empty, s) {
 // The status word says what the dot shows, so this runs after renderView has had its say on the dot.
 function renderStatus(s) {
   var cls = $("dot").className;
-  $("statusText").textContent = cls === "live" ? "Live" : cls === "amber" ? "Worker restarting" : s && s.ended ? "Night finished" : "Idle";
+  $("statusText").textContent = cls === "live" ? "Live" : cls === "amber" ? "Worker restarting" : s && s.ended ? (s.status === "completed_with_issues" ? "Completed with issues" : "Night finished") : "Idle";
 }
 
 function graphState(s) {
