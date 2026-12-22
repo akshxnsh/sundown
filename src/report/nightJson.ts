@@ -1,6 +1,8 @@
 // Morning Report data: one plain-JSON document derived only from the run log. A value the log does not hold is null.
 import { buildFacts } from "../editor/facts.ts";
 import type { FlagFacts, LogLine } from "../editor/facts.ts";
+import { flagKey, indexRepos } from "../logRepo.ts";
+import type { RepoIndex } from "../logRepo.ts";
 
 export type NightStatus = "completed" | "completed_with_issues" | "stopped";
 export type Outcome = "ready" | "held" | "failed";
@@ -233,14 +235,14 @@ function holdFields(f: FlagFacts, ls: LogLine[]) {
   return { holdReason: reason, holdKey: phrase.key, holdRest: phrase.rest, reasonLine: at ? at.line : null, failingTests: failing.tests, failingTruncated: failing.truncated };
 }
 
-function buildFlag(f: FlagFacts, ls: LogLine[], repo: string | null): Omit<NightFlag, "index"> {
+function buildFlag(f: FlagFacts, ls: LogLine[], flagSlug: string): Omit<NightFlag, "index"> {
   const prUrl = f.prUrl ?? null;
   const pr = lastOf(ls, "pr_opened");
   const verdict = lastOf(ls, "court_verdict");
   return {
-    repo,
+    repo: f.repo ?? null,
     flag: f.flag,
-    slug: slug(f.flag),
+    slug: flagSlug,
     outcome: f.outcome,
     prUrl,
     prNumber: prUrl === null && !pr ? null : prNumberOf(ls, prUrl),
@@ -260,13 +262,11 @@ function buildFlag(f: FlagFacts, ls: LogLine[], repo: string | null): Omit<Night
 
 interface RepoScan {
   repos: string[];
-  repoOfFlag: Map<string, string | null>;
   switches: { repo: string; atIso: string }[];
 }
 
 function scanRepos(lines: LogLine[]): RepoScan {
   const repos: string[] = [];
-  const repoOfFlag = new Map<string, string | null>();
   const switches: RepoScan["switches"] = [];
   let current: string | null = null;
   for (const l of lines) {
@@ -277,9 +277,23 @@ function scanRepos(lines: LogLine[]): RepoScan {
       current = t;
       if (!repos.includes(t)) repos.push(t);
     }
-    if (l.event.flag && !repoOfFlag.has(l.event.flag)) repoOfFlag.set(l.event.flag, str(d.repo) ?? current);
   }
-  return { repos, repoOfFlag, switches };
+  return { repos, switches };
+}
+
+/** One slug per flag. A name found in two repos gets the repo in its slug, so slugs and page anchors stay unique. */
+function slugsOf(flags: FlagFacts[]): Map<FlagFacts, string> {
+  const shared = (f: FlagFacts) => flags.some((o) => o !== f && o.flag === f.flag);
+  const out = new Map(flags.filter((f) => !shared(f)).map((f) => [f, slug(f.flag)]));
+  const used = new Set(out.values());
+  for (const f of flags.filter(shared)) {
+    const base = slug(`${f.repo ?? ""} ${f.flag}`);
+    let s = base;
+    for (let n = 2; used.has(s); n++) s = `${base}-${n}`;
+    used.add(s);
+    out.set(f, s);
+  }
+  return out;
 }
 
 // A flag held at scouting time never reached the crew: no surgeon/court activity, only the scout's queue entry.
@@ -352,8 +366,11 @@ function statusOf(lines: LogLine[], issues: boolean): NightStatus {
   return issues ? "completed_with_issues" : "completed";
 }
 
-function runOf(lines: LogLine[], facts: ReturnType<typeof buildFacts>, sendBacks: number): NightJson["run"] {
-  const queuedFlags = new Set(lines.filter((l) => l.event.event === "queue_entry" && l.event.flag && dataOf(l).decision === "queued").map((l) => l.event.flag!));
+function runOf(lines: LogLine[], index: RepoIndex, facts: ReturnType<typeof buildFacts>, sendBacks: number): NightJson["run"] {
+  const queuedFlags = new Set<string>();
+  lines.forEach((l, i) => {
+    if (l.event.event === "queue_entry" && l.event.flag && dataOf(l).decision === "queued") queuedFlags.add(flagKey(index.many, index.repos[i], l.event.flag));
+  });
   const hasQueue = lines.some((l) => l.event.event === "queue_entry");
   return {
     queued: hasQueue ? queuedFlags.size : null,
@@ -373,10 +390,15 @@ export function buildNightJson(lines: LogLine[], meta: NightMeta = {}): NightJso
   const repos = [...scan.repos];
   for (const r of [...(facts.nightEnd?.reposDone ?? []), ...(facts.nightEnd?.reposNotDone ?? [])]) if (!repos.includes(r)) repos.push(r);
 
-  const forFlag = (flag: string) => lines.filter((l) => l.event.flag === flag);
-  const skippedFacts = facts.flags.filter((f) => f.outcome === "held" && !reachedCrew(forFlag(f.flag)));
-  const skipped: SkippedItem[] = skippedFacts.map((f) => ({ repo: scan.repoOfFlag.get(f.flag) ?? null, flag: f.flag, reason: f.holdReason ?? "no reason logged" }));
-  const worked = facts.flags.filter((f) => !skippedFacts.includes(f)).map((f) => buildFlag(f, forFlag(f.flag), scan.repoOfFlag.get(f.flag) ?? null));
+  const index = indexRepos(lines.map((l) => l.event));
+  const forFlag = (f: FlagFacts) => {
+    const key = flagKey(index.many, f.repo, f.flag);
+    return lines.filter((l, i) => l.event.flag !== undefined && flagKey(index.many, index.repos[i], l.event.flag) === key);
+  };
+  const slugs = slugsOf(facts.flags);
+  const skippedFacts = facts.flags.filter((f) => f.outcome === "held" && !reachedCrew(forFlag(f)));
+  const skipped: SkippedItem[] = skippedFacts.map((f) => ({ repo: f.repo ?? null, flag: f.flag, reason: f.holdReason ?? "no reason logged" }));
+  const worked = facts.flags.filter((f) => !skippedFacts.includes(f)).map((f) => buildFlag(f, forFlag(f), slugs.get(f)!));
   worked.sort((a, b) => (a.startIso === null ? Infinity : ms(a.startIso)) - (b.startIso === null ? Infinity : ms(b.startIso)));
   const flags: NightFlag[] = worked.map((w, i) => ({ index: i + 1, ...w }));
 
@@ -405,7 +427,7 @@ export function buildNightJson(lines: LogLine[], meta: NightMeta = {}): NightJso
     waits: rateWaits(lines),
     repoSwitches: scan.switches,
     skipped,
-    run: runOf(lines, facts, sendBacks),
+    run: runOf(lines, index, facts, sendBacks),
     links: { rawLog: meta.rawLog ?? null, config: meta.configPath ?? null, version: meta.version ?? null, commit: meta.commit ?? null, repoUrl: meta.repoUrl ?? null },
   };
 }

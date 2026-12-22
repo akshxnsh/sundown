@@ -1,3 +1,4 @@
+import { flagKey, indexRepos } from "../logRepo.ts";
 import { endWords } from "../report/endWords.ts";
 import type { LogEvent } from "../types.ts";
 
@@ -50,6 +51,8 @@ export interface WatchState {
   current?: { flag?: string; repo?: string; step: string; role: string; since: string };
   /** The flag the Omega graph should show: the last one with crew activity. */
   graphFlag?: string;
+  /** The repo of graphFlag, set only when the log names more than one repo. */
+  graphRepo?: string;
   scout?: { repo: string; examined: number; total?: number; queued: number; held: number };
   flags: WatchFlag[];
   timeline: { line: number; ts: string; agent: string; event: string; flag?: string; text: string }[];
@@ -71,6 +74,11 @@ type Current = NonNullable<WatchState["current"]>;
 
 interface Ctx {
   state: WatchState;
+  /** True when the log names more than one repo, so a flag is known by (repo, flag). */
+  many: boolean;
+  /** The repo of the event being applied. */
+  eventRepo: string | null;
+  /** Keyed by flagKey. */
   flags: Map<string, WatchFlag>;
   open: Map<string, Current>;
   /** The latest limit_pause, until Tirion or a step is active again. */
@@ -138,13 +146,19 @@ function isScanStep(step: string): boolean {
   return step.startsWith("examine-");
 }
 
+/** The key of a flag named by the event being applied. */
+function keyOf(c: Ctx, name: string): string {
+  return flagKey(c.many, c.eventRepo, name);
+}
+
 function flagFor(c: Ctx, name: string): WatchFlag {
-  let f = c.flags.get(name);
+  const key = keyOf(c, name);
+  let f = c.flags.get(key);
   if (!f) {
     f = { flag: name, status: "queued", sendBacks: 0 };
-    const repo = c.state.scout?.repo || c.state.repo;
+    const repo = c.many ? c.eventRepo : c.state.scout?.repo || c.state.repo;
     if (repo) f.repo = repo;
-    c.flags.set(name, f);
+    c.flags.set(key, f);
   }
   return f;
 }
@@ -220,14 +234,16 @@ function onStepStart(c: Ctx, e: LogEvent, d: Data): boolean {
   if (!e.flag) return true;
   const f = flagFor(c, e.flag);
   c.state.graphFlag = e.flag;
+  if (c.many && c.eventRepo) c.state.graphRepo = c.eventRepo;
+  else delete c.state.graphRepo;
   if (f.status !== "ready" && f.status !== "held") f.status = "running";
   f.step = step;
   f.attempt ??= 1;
   f.startedAt ??= e.ts;
   if (step === "courtVerdict" || step === "courtCheck") f.sentBackNow = false;
-  const key = `${e.flag}\u0000${step}`;
+  const key = `${keyOf(c, e.flag)}\u0000${step}`;
   if (c.open.has(key)) return false;
-  c.open.set(key, { flag: e.flag, step, role: roleName(step), since: e.ts });
+  c.open.set(key, { flag: e.flag, ...(c.many && c.eventRepo ? { repo: c.eventRepo } : {}), step, role: roleName(step), since: e.ts });
   return true;
 }
 
@@ -240,7 +256,7 @@ function onStepDone(c: Ctx, e: LogEvent, d: Data): boolean {
   }
   if (!e.flag) return true;
   keepPrUrl(flagFor(c, e.flag), d);
-  return c.open.delete(`${e.flag}\u0000${step}`);
+  return c.open.delete(`${keyOf(c, e.flag)}\u0000${step}`);
 }
 
 function onStepFailed(c: Ctx, e: LogEvent, d: Data): boolean {
@@ -255,7 +271,7 @@ function onStepFailed(c: Ctx, e: LogEvent, d: Data): boolean {
     addError(c, e, `${roleName(step)} failed: ${why}`);
     return true;
   }
-  const wasOpen = c.open.delete(`${e.flag}\u0000${step}`);
+  const wasOpen = c.open.delete(`${keyOf(c, e.flag)}\u0000${step}`);
   const f = flagFor(c, e.flag);
   f.status = "failed";
   f.endedAt = e.ts;
@@ -301,7 +317,7 @@ function onFlagHeld(c: Ctx, e: LogEvent, d: Data): void {
   if (reason) f.reason = reason;
   if (f.sonar?.status === "waiting") delete f.sonar;
   for (const [key, step] of c.open) {
-    if ("flag" in step && step.flag === e.flag) c.open.delete(key);
+    if (key === `${keyOf(c, e.flag)}\u0000${step.step}`) c.open.delete(key);
   }
 }
 
@@ -326,8 +342,8 @@ function onQueueEntry(c: Ctx, e: LogEvent, d: Data): void {
   if (e.flag) {
     const seen = c.examined.get(s) ?? new Map<string, boolean>();
     c.examined.set(s, seen);
-    const before = seen.get(e.flag);
-    seen.set(e.flag, queued);
+    const before = seen.get(keyOf(c, e.flag));
+    seen.set(keyOf(c, e.flag), queued);
     // a redone candidate replaces its earlier result
     if (before !== undefined) {
       s.examined--;
@@ -340,7 +356,7 @@ function onQueueEntry(c: Ctx, e: LogEvent, d: Data): void {
   else s.held++;
   if (!e.flag) return;
   const f = flagFor(c, e.flag);
-  if (s.repo) f.repo = s.repo;
+  if (!c.many && s.repo) f.repo = s.repo;
   if (!queued) {
     f.status = "held";
     const why = str(d.holdReason);
@@ -475,8 +491,9 @@ function trackStep(c: Ctx, e: LogEvent, d: Data): void {
   const scan = isScanStep(step);
   const who = scan ? (str(d.repo) ?? e.flag ?? c.state.repo ?? "") : e.flag;
   if (who === undefined) return;
-  const base = `${who}\u0000${step}`;
-  const current = `${base}\u0000${scan ? 0 : (c.flags.get(who)?.sendBacks ?? 0)}`;
+  const id = scan ? who : keyOf(c, who);
+  const base = `${id}\u0000${step}`;
+  const current = `${base}\u0000${scan ? 0 : (c.flags.get(id)?.sendBacks ?? 0)}`;
   if (e.event !== "step_start") {
     const key = t.started.get(base) ?? current;
     t.finished.add(key);
@@ -532,7 +549,7 @@ function storyStep(s: WatchState, cur: Current): string {
     report: `Night Editor is writing up ${flag}`,
     scout: `Scout is looking at ${flag}`,
   };
-  const f = s.flags.find((x) => x.flag === flag);
+  const f = s.flags.find((x) => x.flag === flag && (!cur.repo || x.repo === cur.repo));
   const where = f?.repo ? ` in ${f.repo}` : "";
   const pass = f && (f.sentBackNow || (f.attempt ?? 1) > 1) ? ` (pass ${f.attempt ?? 1}, after a Court send-back)` : "";
   return `${sentences[cur.step] ?? `${cur.role} is working on ${flag}`}${where}${pass}`;
@@ -557,14 +574,14 @@ function storyOf(c: Ctx, now: Date): WatchState["story"] {
   }
   if (c.limitPause) return { text: limitText(c.limitPause, now), ts: c.limitPause.ts };
   if (s.current) return { text: storyStep(s, s.current), ts: s.current.since };
-  const f = s.flags.find((x) => x.flag === s.graphFlag);
+  const f = s.flags.find((x) => x.flag === s.graphFlag && (!s.graphRepo || x.repo === s.graphRepo));
   if (f?.sonar?.status === "waiting") return { text: `Waiting for SonarQube on ${f.prNumber !== undefined ? `PR #${f.prNumber}` : `the PR for ${f.flag}`}` };
   const last = s.timeline.at(-1);
   return last ? { text: last.text, ts: last.ts } : { text: "Waiting for the run to start" };
 }
 
 function prRef(c: Ctx, flag: string | undefined): string {
-  const n = flag ? c.flags.get(flag)?.prNumber : undefined;
+  const n = flag ? c.flags.get(keyOf(c, flag))?.prNumber : undefined;
   return n !== undefined ? `PR #${n}` : `the PR for ${flag ?? "this flag"}`;
 }
 
@@ -620,7 +637,8 @@ function timelineText(e: LogEvent, d: Data, c: Ctx): string | undefined {
       return `Scout ranked ${rankTotal(d) ?? "the"} candidate flags in ${str(d.target) ?? c.state.repo ?? "the repo"}`;
     case "step_start": {
       if (isScanStep(stepOf(e, d))) return `Scout started examining candidates in ${str(d.repo) ?? e.flag ?? c.state.repo ?? "the repo"}`;
-      const pass = (c.flags.get(flag)?.attempt ?? 1) > 1 ? ` (pass ${c.flags.get(flag)?.attempt})` : "";
+      const attempt = c.flags.get(keyOf(c, flag))?.attempt ?? 1;
+      const pass = attempt > 1 ? ` (pass ${attempt})` : "";
       return `${role} started on ${flag}${pass}`;
     }
     case "step_done":
@@ -671,7 +689,7 @@ function timelineText(e: LogEvent, d: Data, c: Ctx): string | undefined {
     case "push":
       return `Court pushed the ${flag} branch${(num(d.attempt) ?? 1) > 1 ? ` (pass ${num(d.attempt)})` : ""}`;
     case "pr_opened":
-      return `${c.flags.get(flag)?.sonar ? "Court updated" : "Court opened"} ${prRef(c, e.flag)} for ${flag}`;
+      return `${c.flags.get(keyOf(c, flag))?.sonar ? "Court updated" : "Court opened"} ${prRef(c, e.flag)} for ${flag}`;
     case "sonar_wait":
       return `Waiting for SonarQube on ${prRef(c, e.flag)}`;
     case "sonar_result":
@@ -724,9 +742,9 @@ function finalize(c: Ctx, o: { now: Date; timelineMax: number }): WatchState {
   if (cur) s.current = cur;
   if (s.ended) {
     // a step opened after the end (a resumed run) is still live
-    const live = new Set(open.map((x) => x.flag));
-    for (const f of s.flags) {
-      if (f.status !== "running" || live.has(f.flag)) continue;
+    const live = new Set(open.map((x) => (x.flag === undefined ? undefined : flagKey(c.many, x.repo, x.flag))));
+    for (const [key, f] of c.flags) {
+      if (f.status !== "running" || live.has(key)) continue;
       f.status = "queued";
       f.reason = "not finished when the run ended";
       f.sentBackNow = false;
@@ -796,9 +814,11 @@ export function reduceEvents(events: LogEvent[], o: { runId: string; now: Date; 
     crashes: [],
     story: { text: "Waiting for the run to start" },
   };
-  const c: Ctx = { state, flags: new Map(), open: new Map(), crash: { finished: new Set(), inflight: new Set(), started: new Map() }, scans: new Map(), examined: new Map() };
+  const index = indexRepos(events);
+  const c: Ctx = { state, many: index.many, eventRepo: null, flags: new Map(), open: new Map(), crash: { finished: new Set(), inflight: new Set(), started: new Map() }, scans: new Map(), examined: new Map() };
   events.forEach((e, i) => {
     try {
+      c.eventRepo = index.repos[i] ?? null;
       applyEvent(c, e, i + 1);
     } catch {
       // a malformed event never breaks the view

@@ -53,6 +53,7 @@ import { createSonar } from "../tools/sonar.ts";
 import { GIT_BIN } from "../tools/bins.ts";
 import { killLabelledContainers } from "../tools/godocker.ts";
 import type { CourtVerdict, QueueEntry } from "../types.ts";
+import { indexRepos } from "../logRepo.ts";
 import { branchFor, resolveInside, safeFlagName, safeRef, safeSessionId, workspaceRoot } from "../validate.ts";
 
 const TARGET_KEY_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/;
@@ -199,12 +200,14 @@ function countingDeps(deps: StepDeps, log: StepLog): StepDeps {
   };
 }
 
-export function summarize(log: RunLogger, runId: string, entries: QueueEntry[], outcomes: FlagOutcome[]): RunCounts {
+export function summarize(log: RunLogger, runId: string, entries: QueueEntry[], outcomes: FlagOutcome[], repo?: string): RunCounts {
   const events = log.read();
   const count = (name: string) => events.filter((e) => e.event === name).length;
   const heldFlags = new Set<string>();
-  for (const e of events) {
-    if (!e.flag) continue;
+  // With `repo`, entries and outcomes are that repo's, and so must the holds be: another repo may use the same names.
+  const repos = repo === undefined ? undefined : indexRepos(events).repos;
+  for (const [i, e] of events.entries()) {
+    if (!e.flag || (repos && repos[i] !== repo)) continue;
     // The last of these decides, so a retry clears an earlier hold. A resume logs a saved hold as flag_held_restored.
     if (e.event === "flag_held" || e.event === "flag_held_restored") heldFlags.add(e.flag);
     if (e.event === "retry_flag") heldFlags.delete(e.flag);
@@ -427,8 +430,8 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
   const tooLate = (): boolean => now().getTime() + estimateMs > night.endAtMs;
   const budget = new Budget(meta.budgetUsd ?? Infinity);
   const budgetStops = (): number => log.read().filter((e) => e.event === "budget_stop").length;
-  const allEntries: QueueEntry[] = [];
-  const allOutcomes: FlagOutcome[] = [];
+  // Flag counts are taken repo by repo and added up: two repos can each have a flag with the same name.
+  const parts: RunCounts[] = [];
   let reason: NightEndReason = "repos_exhausted";
   const limitWalls = (): number => log.read().filter((e) => e.event === "limit_wall_exhausted").length;
   const limitWallsBefore = limitWalls();
@@ -456,8 +459,7 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
     const queuePath = join(dir, `queue-${repo}.json`);
     const finished = state.done[repo];
     if (finished) {
-      allEntries.push(...(JSON.parse(readFileSync(queuePath, "utf8")) as QueueEntry[]));
-      allOutcomes.push(...finished);
+      parts.push(summarize(log, meta.runId, JSON.parse(readFileSync(queuePath, "utf8")) as QueueEntry[], finished, repo));
       continue;
     }
     if (signal?.aborted) { reason = "stopped"; break; }
@@ -522,9 +524,8 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
       },
       ...(env.maxTotalWaitSec !== undefined ? { maxTotalWaitSec: env.maxTotalWaitSec } : {}),
     });
-    allEntries.push(...entries);
-    allOutcomes.push(...outcomes);
-    const part = summarize(log, meta.runId, entries, outcomes);
+    const part = summarize(log, meta.runId, entries, outcomes, repo);
+    parts.push(part);
     const limitHit = limitWalls() > limitWallsBefore;
     const complete = !refused && !scoutStopped && budgetStops() === stopsBefore && !limitHit;
     log.write({ agent: "system", event: "night_repo_done", data: { repo, queued: part.queued, ready: part.ready, held: part.held, complete } });
@@ -541,7 +542,9 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
   }
 
   writeEnd(reason);
-  const counts = summarize(log, meta.runId, allEntries, allOutcomes);
+  const sum = (key: "queued" | "ready" | "held" | "failed"): number => parts.reduce((n, p) => n + p[key], 0);
+  // Send-backs, limit pauses and Tirion calls are plain event counts over the whole log.
+  const counts: RunCounts = { ...summarize(log, meta.runId, [], []), queued: sum("queued"), ready: sum("ready"), held: sum("held"), failed: sum("failed") };
   const { queued, ready, held, send_backs, limit_pauses, tirion_calls } = counts;
   log.write({ agent: "system", event: "run_summary", data: { queued, ready, held, send_backs, limit_pauses, tirion_calls } });
   return counts;
