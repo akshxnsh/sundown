@@ -16,6 +16,7 @@ A five-role crew runs one flag at a time, on [Omega](https://www.npmjs.com/packa
 
 - One pull request per flag, base is the target fork's own `main` (Mattermost uses `master`, set in its target entry). The GitHub tool only allows the target's repo.
 - Every pull request stays locked until the SonarQube Cloud quality gate passes.
+- SonarQube checks bugs, security and code quality. Tests are run by Sundown itself, before and after each change.
 - **A person merges. Sundown never merges.**
 
 ## How the crew works on Omega
