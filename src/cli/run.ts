@@ -199,14 +199,19 @@ function countingDeps(deps: StepDeps, log: StepLog): StepDeps {
   };
 }
 
-function summarize(log: RunLogger, runId: string, entries: QueueEntry[], outcomes: FlagOutcome[]): RunCounts {
+export function summarize(log: RunLogger, runId: string, entries: QueueEntry[], outcomes: FlagOutcome[]): RunCounts {
   const events = log.read();
   const count = (name: string) => events.filter((e) => e.event === name).length;
   const heldFlags = new Set<string>();
   for (const e of events) {
     if (!e.flag) continue;
-    if (e.event === "flag_held") heldFlags.add(e.flag);
-    if (e.event === "court_verdict" && (e.data as { outcome?: string } | undefined)?.outcome === "held") heldFlags.add(e.flag);
+    // The last of these decides, so a retry clears an earlier hold. A resume logs a saved hold as flag_held_restored.
+    if (e.event === "flag_held" || e.event === "flag_held_restored") heldFlags.add(e.flag);
+    if (e.event === "retry_flag") heldFlags.delete(e.flag);
+    if (e.event === "court_verdict") {
+      if ((e.data as { outcome?: string } | undefined)?.outcome === "held") heldFlags.add(e.flag);
+      else heldFlags.delete(e.flag);
+    }
   }
   const queuedFlags = new Set(entries.filter((e) => e.decision === "queued").map((e) => e.flag));
   const heldQueued = [...heldFlags].filter((f) => queuedFlags.has(f)).length;

@@ -8,7 +8,7 @@ import { GIT_BIN } from "../tools/bins.ts";
 import { buildFacts } from "../editor/facts.ts";
 import type { LogEvent } from "../types.ts";
 import { goAdapter } from "../targets/go.ts";
-import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, realDeps, resetToSurgeonCommit, resumeNight, resumeRun, startNight, startRun } from "./run.ts";
+import { courtStateStore, deriveSurgeonCommit, fakeEnv, main, realDeps, resetToSurgeonCommit, resumeNight, resumeRun, startNight, startRun, summarize } from "./run.ts";
 import type { RunEnv } from "./run.ts";
 import { runFlags } from "../crew/steps.ts";
 import type { QueueEntry } from "../types.ts";
@@ -185,6 +185,28 @@ test("realDeps prepareRepo waits for origin and continues after 30 minutes", asy
   assert.ok(waits.length > 0 && waits.length <= 30);
   assert.deepEqual(events.map((e) => e.event), ["prepare_warning"]);
   assert.equal(git(f.repo, "status", "--porcelain"), "");
+});
+
+test("summarize counts a flag as held or ready by its last hold, verdict or retry event", () => {
+  const held = (flag: string) => ({ event: "flag_held", flag });
+  const retry = (flag: string) => ({ event: "retry_flag", flag });
+  const verdict = (flag: string, outcome: string) => ({ event: "court_verdict", flag, data: { outcome } });
+  const events = [
+    held("ready"), retry("ready"), verdict("ready", "ready"),
+    held("again"), retry("again"), held("again"),
+    verdict("court", "held"), retry("court"), verdict("court", "ready"),
+    held("restored"), retry("restored"), { event: "flag_held_restored", flag: "restored" },
+    verdict("late", "ready"), held("late"),
+  ];
+  const flags = ["ready", "again", "court", "restored", "late"];
+  const stillHeld = ["again", "restored", "late"];
+  const counts = summarize(
+    { read: () => events } as unknown as Parameters<typeof summarize>[0],
+    "r",
+    flags.map((flag) => ({ flag, decision: "queued" }) as QueueEntry),
+    flags.map((flag) => ({ flag, status: stillHeld.includes(flag) ? "held" : "done" }) as const),
+  );
+  assert.deepEqual([counts.ready, counts.held], [2, 3]);
 });
 
 test("deriveSurgeonCommit skips Test Medic commits and the state store round-trips", () => {
