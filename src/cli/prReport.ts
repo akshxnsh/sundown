@@ -4,7 +4,8 @@ import { buildPrBody } from "../agents/court.ts";
 import { GIT_BIN } from "../tools/bins.ts";
 import type { TargetAdapter } from "../targets/adapter.ts";
 import type { createGithub } from "../tools/github.ts";
-import type { CourtVerdict, QueueEntry, SurgeryResult } from "../types.ts";
+import type { CourtVerdict, LogEvent, QueueEntry, SurgeryResult } from "../types.ts";
+import { indexRepos } from "../logRepo.ts";
 import { safeRef } from "../validate.ts";
 import type { NewLogEvent } from "../log.ts";
 
@@ -46,8 +47,9 @@ const oneLine = (s: string, max = 200) => {
 const cell = (s: string) => oneLine(s).replace(/\|/g, "\\|");
 
 /** One line per send_back for this flag, with the SonarQube issue keys. */
-export function sendBackLines(events: { event: string; flag?: string; data?: unknown }[], flag: string): string[] {
-  const mine = events.filter((e) => e.flag === flag);
+export function sendBackLines(events: { event: string; flag?: string; data?: unknown }[], flag: string, repo?: string): string[] {
+  const index = indexRepos(events as LogEvent[]);
+  const mine = events.filter((e, i) => e.flag === flag && (!index.many || repo === undefined || index.repos[i] === repo));
   const reasons = mine.filter((e) => e.event === "send_back_reason").map((e) => (e.data as { reason?: unknown } | undefined)?.reason);
   return mine
     .filter((e) => e.event === "send_back")
@@ -90,7 +92,7 @@ export async function reportToPullRequest(
 
   const rows = (d.numstat ?? gitNumstat)(d.repoDir, d.baseBranch, surgery.branch);
   const sonar = verdict.checks.find((k) => k.name === "sonar");
-  const sendBacks = sendBackLines(d.events(), entry.flag);
+  const sendBacks = sendBackLines(d.events(), entry.flag, entry.repo);
   const tail = `\n## What Court sent back\n${sendBacks.length ? sendBacks.join("\n") : "- nothing"}\n${entry.owner ? `\nSuggested reviewer: ${entry.owner}\n` : ""}`;
   const body = buildPrBody({
     flag: entry.flag,

@@ -224,6 +224,7 @@ function graphFor(runsDir: string, runId: string, state: WatchState, runs: Omega
   try {
     const flag = state.current?.flag ?? state.graphFlag;
     if (!flag) return null;
+    const repo = state.current?.flag ? state.current.repo : state.graphRepo;
     const name = safeFlagName(flag);
     // A retry pass runs the flag again as a fresh Omega run; show that one when it exists.
     const ids = [`run-flag-${name}-retry1`, `run-flag-${name}`];
@@ -233,10 +234,11 @@ function graphFor(runsDir: string, runId: string, state: WatchState, runs: Omega
     const loops = asObj(asObj(cp?.state)?.loops);
     const back = asObj(loops?.[BACK_EDGE]);
     const pass = typeof back?.pass === "number" ? back.pass : null;
-    const f = state.flags.find((x) => x.flag === flag);
+    const f = state.flags.find((x) => x.flag === flag && (!repo || x.repo === repo));
     const wf = runs.filter((r) => r.workflowId === `sundown-${omegaRunId}`).pop();
     return {
       flag,
+      ...(repo ? { repo } : {}),
       omegaRunId,
       workflowRunId: wf?.id ?? null,
       completedNodeIds: strList(cp?.completedNodeIds),

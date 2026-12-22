@@ -414,6 +414,20 @@ test("night: repo 1's flags first, then repo 2 is scanned and worked, one run_su
   assert.deepEqual(h.sleeps, []);
 });
 
+test("night: two repos with the same flag name are counted separately in run_summary", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["shared"], b: ["shared"] }, flagMin: 30 });
+  // Court holds repo a's flag and passes repo b's.
+  const envFor = (repo: string): RunEnv => {
+    const env = h.envFor(repo);
+    if (repo !== "a") return env;
+    return { ...env, makeDeps: (...args) => ({ ...env.makeDeps(...args), runCourtLoop: async () => ({ outcome: "held", attempt: 1, checks: [] }) }) };
+  };
+  const counts = await startNight(envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-run-same", now: h.now });
+  assert.deepEqual([counts.queued, counts.ready, counts.held], [2, 1, 1]);
+  const summary = h.events("night-run-same").find((e) => e.event === "run_summary")!.data;
+  assert.deepEqual([summary.queued, summary.ready, summary.held], [2, 1, 1]);
+});
+
 test("night: the clock passing the end time between flags starts nothing more", async () => {
   const h = nightHarness({ flagsByRepo: { a: ["a1", "a2"], b: ["b1"] }, flagMin: 120 });
   await startNight(h.envFor, { repos: ["a", "b"], endTime: "03:00", flagEstimateMin: 40, runId: "night-run-2", now: h.now });

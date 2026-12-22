@@ -1,4 +1,5 @@
 // Night Editor part 3: one self-contained HTML dashboard rendered from the facts and the raw log.
+import { flagLabel } from "./facts.ts";
 import type { FlagFacts, LogLine, NightFacts, RestartFact } from "./facts.ts";
 import { formatDuration, renderMarkdown } from "./report.ts";
 
@@ -84,10 +85,11 @@ function timeline(facts: NightFacts, known: Set<number>): string {
       : `<span class="${cls}" ${attrs} style="${style}">${inner}</span>`;
   for (const f of facts.flags) {
     const at = firstLine(f) ?? Number.MAX_SAFE_INTEGER;
-    const label = `${MARK[f.outcome]}: ${esc(f.flag)}`;
+    const name = esc(flagLabel(f, facts.flags));
+    const label = `${MARK[f.outcome]}: ${name}`;
     items.push({
       at,
-      html: link(label, firstLine(f), `seg ${f.outcome}`, `data-seg="${esc(f.flag)}" data-outcome="${f.outcome}" title="${label} (${esc(formatDuration(f.durationSec))})"`, `flex-grow:${Math.max(Math.round(f.durationSec), 1)}`),
+      html: link(label, firstLine(f), `seg ${f.outcome}`, `data-seg="${name}" data-outcome="${f.outcome}" title="${label} (${esc(formatDuration(f.durationSec))})"`, `flex-grow:${Math.max(Math.round(f.durationSec), 1)}`),
     });
   }
   facts.restarts.forEach((r: RestartFact) => {

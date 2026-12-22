@@ -2,6 +2,7 @@
 import { endWords } from "../report/endWords.ts";
 import type { LogEvent } from "../types.ts";
 import type { NewLogEvent } from "../log.ts";
+import { flagLabel } from "./facts.ts";
 import type { FlagFacts, NightFacts } from "./facts.ts";
 import { trimEndChars } from "../text.ts";
 
@@ -81,15 +82,15 @@ function whoDidWhat(facts: NightFacts): string[] {
       if (calls) parts.push(count(calls, "Tirion call"));
       return parts.join("; ") || "-";
     });
-    out.push(`| \`${f.flag}\` | ${cells.join(" | ")} | ${f.outcome} ${flagRef(f)} |`);
+    out.push(`| \`${flagLabel(f, facts.flags)}\` | ${cells.join(" | ")} | ${f.outcome} ${flagRef(f)} |`);
   }
   return out;
 }
 
-function sunset(f: FlagFacts, prose?: string): string[] {
+function sunset(f: FlagFacts, name: string, prose?: string): string[] {
   const gate = f.retries === 0 ? "Gate green on the first try" : `Gate green after ${count(f.retries, "send-back")}`;
   const out = [
-    `- \`${f.flag}\`: ${count(f.linesRemoved, "line")} removed across ${count(f.filesChanged, "file")}. ${gate}. ` +
+    `- \`${name}\`: ${count(f.linesRemoved, "line")} removed across ${count(f.filesChanged, "file")}. ${gate}. ` +
       `${f.prUrl ? `PR ${f.prUrl}` : "No PR link logged"} ${flagRef(f)}`,
   ];
   if (prose) out.push(`  ${PROSE_PREFIX}${prose.replace(/\s+/g, " ").trim()} ${flagRef(f)}`);
@@ -106,9 +107,9 @@ function wrong(facts: NightFacts): string[] {
   for (const f of facts.flags) {
     for (const s of f.sendBacks) {
       const why = [...s.checks, ...s.sonarKeys.map((k) => `\`${k}\``)].join(", ") || "no check recorded";
-      out.push(`- \`${f.flag}\` sent back (attempt ${s.attempt}): ${why}. ${ref([s.line])}`);
+      out.push(`- \`${flagLabel(f, facts.flags)}\` sent back (attempt ${s.attempt}): ${why}. ${ref([s.line])}`);
     }
-    if (f.outcome === "failed") out.push(`- \`${f.flag}\` failed after ${formatDuration(f.durationSec)} of work. ${flagRef(f)}`);
+    if (f.outcome === "failed") out.push(`- \`${flagLabel(f, facts.flags)}\` failed after ${formatDuration(f.durationSec)} of work. ${flagRef(f)}`);
   }
   const p = facts.limitPauses;
   if (p.count > 0) {
@@ -120,7 +121,7 @@ function wrong(facts: NightFacts): string[] {
   const big = [...facts.flags].filter((f) => f.outcome === "ready").sort((a, b) => b.linesRemoved - a.linesRemoved)[0];
   if (big) {
     out.push(
-      `- Largest change: \`${big.flag}\` removed ${count(big.linesRemoved, "line")} across ${count(big.filesChanged, "file")}; a person must review it. ${flagRef(big)}`,
+      `- Largest change: \`${flagLabel(big, facts.flags)}\` removed ${count(big.linesRemoved, "line")} across ${count(big.filesChanged, "file")}; a person must review it. ${flagRef(big)}`,
     );
   }
   const held = facts.flags.filter((f) => f.outcome === "held");
@@ -135,10 +136,10 @@ export function renderMarkdown(facts: NightFacts, o: { prose?: Prose } = {}): st
   const held = facts.flags.filter((f) => f.outcome === "held");
   const L: string[] = ["# Morning Report", "", topLine(facts), "", headline(facts), "", ...nightEndLine(facts), "## Sunset notices", ""];
   if (ready.length === 0) L.push("- No flag was removed tonight. [log n/a]");
-  for (const f of ready) L.push(...sunset(f, prose[f.flag]));
+  for (const f of ready) L.push(...sunset(f, flagLabel(f, facts.flags), prose[flagLabel(f, facts.flags)]));
   L.push("", "## Held", "");
   if (held.length === 0) L.push("- Nothing held. [log n/a]");
-  for (const f of held) L.push(`- \`${f.flag}\`: ${f.holdReason ?? "no reason logged"}. ${flagRef(f)}`);
+  for (const f of held) L.push(`- \`${flagLabel(f, facts.flags)}\`: ${f.holdReason ?? "no reason logged"}. ${flagRef(f)}`);
   L.push("", "## Who did what", "", ...whoDidWhat(facts));
   L.push("", "## What went wrong", "", ...wrong(facts), "", "## Tonight's queue", "");
   const q = facts.queueLeft;
@@ -154,7 +155,7 @@ export async function writeProse(facts: NightFacts, askModel?: AskModel): Promis
   for (const f of facts.flags.filter((x) => x.outcome === "ready")) {
     try {
       const line = (await askModel(`One sentence about removing flag ${f.flag}: ${f.linesRemoved} lines, ${f.retries} send-backs.`)).trim();
-      if (line) prose[f.flag] = line.split("\n")[0]!;
+      if (line) prose[flagLabel(f, facts.flags)] = line.split("\n")[0]!;
     } catch {
       // prose is optional; the deterministic text stands alone
     }
@@ -210,6 +211,7 @@ function allowedTokens(facts: NightFacts): Set<string> {
   const t = new Set<string>(facts.queueLeft.flags);
   for (const f of facts.flags) {
     t.add(f.flag);
+    t.add(flagLabel(f, facts.flags));
     f.sendBacks.forEach((s) => s.sonarKeys.forEach((k) => t.add(k)));
   }
   return t;
