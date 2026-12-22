@@ -8,7 +8,12 @@ import { safeBranch, safeBranchPrefix } from "../validate.ts";
 export interface CommandResult { code: number | null; stdout: string; stderr: string }
 export type CommandRunner = (cmd: string[]) => Promise<CommandResult>;
 
-/** Default runner: spawns the command (normally `gh`) without a shell. */
+const COMMAND_TIMEOUT_MS = 120_000;
+const RETRY_WAITS_SEC = [10, 20, 40, 80];
+// "timeout" and "EOF" must stand alone, so a branch or flag name containing them does not count.
+const TRANSIENT = /could not resolve host|connection (?:was )?(?:reset|refused|timed out)|timed out|(?<![\w-])(?:timeout|EOF)(?![\w-])|TLS handshake|(?:HTTP|returned error:) ?50[234]\b|rate limit|network (?:is )?unreachable|dial tcp|error connecting/i;
+
+/** Default runner: spawns the command (normally `gh`) without a shell; kills it after 120 s. */
 export const defaultCommandRunner: CommandRunner = (cmd) =>
   new Promise((resolve) => {
     let stdout = "";
@@ -18,8 +23,19 @@ export const defaultCommandRunner: CommandRunner = (cmd) =>
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (c: string) => (stdout += c));
     child.stderr.on("data", (c: string) => (stderr += c));
-    child.on("error", (e) => resolve({ code: -1, stdout, stderr: stderr + e.message }));
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
+    const done = (r: CommandResult) => {
+      clearTimeout(timer);
+      resolve(r);
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      // A grandchild (e.g. a git remote helper) can keep the pipes open, so do not wait for "close".
+      child.stdout.destroy();
+      child.stderr.destroy();
+      done({ code: -1, stdout, stderr: `${stderr}\ncommand timeout: killed after ${COMMAND_TIMEOUT_MS / 1000} s` });
+    }, COMMAND_TIMEOUT_MS);
+    child.on("error", (e) => done({ code: -1, stdout, stderr: stderr + e.message }));
+    child.on("close", (code) => done({ code, stdout, stderr }));
   });
 
 export interface PullRequestRef { number: number; url: string; created: boolean }
@@ -32,7 +48,19 @@ const SUNDOWN_LABELS = [
   { name: "sundown-held", color: "ededed", description: "Sundown held this flag; see the PR comment" },
 ];
 
-export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: { allowedRepos: string[]; baseBranch?: string; warn?: (message: string) => void }) {
+export function createGithub(runOnce: CommandRunner = defaultCommandRunner, opts?: { allowedRepos: string[]; baseBranch?: string; warn?: (message: string) => void; sleep?: (ms: number) => Promise<void> }) {
+  const sleep = opts?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  /** Runs a command, retrying transient network/GitHub errors; `retried` says whether it ran more than once. */
+  async function run(cmd: string[]): Promise<CommandResult & { retried: boolean }> {
+    let r = await runOnce(cmd);
+    let retries = 0;
+    while (r.code !== 0 && TRANSIENT.test(r.stderr) && retries < RETRY_WAITS_SEC.length) {
+      await sleep(RETRY_WAITS_SEC[retries++]! * 1000);
+      r = await runOnce(cmd);
+    }
+    return { ...r, retried: retries > 0 };
+  }
   const baseBranch = opts?.baseBranch ?? "main";
   const allowed = new Set(opts?.allowedRepos ?? []);
 
@@ -152,22 +180,35 @@ export function createGithub(run: CommandRunner = defaultCommandRunner, opts?: {
       if (o.base !== baseBranch) throw new Error(`refusing to open PR: base must be "${baseBranch}", got "${o.base}"`);
       if (!allowed.has(o.repo)) throw new Error(`refusing to open PR: repo "${o.repo}" is not in the allowlist`);
 
-      const listed = JSON.parse(
-        (await gh(["pr", "list", "--repo", o.repo, "--head", o.head, "--state", "open", "--json", "number,url"])) || "[]",
-      ) as { number: number; url: string }[];
-      if (listed.length) return { number: listed[0]!.number, url: listed[0]!.url, created: false };
+      const findOpen = async (): Promise<PullRequestRef | undefined> => {
+        const listed = JSON.parse(
+          (await gh(["pr", "list", "--repo", o.repo, "--head", o.head, "--state", "open", "--json", "number,url"])) || "[]",
+        ) as { number: number; url: string }[];
+        return listed.length ? { number: listed[0]!.number, url: listed[0]!.url, created: false } : undefined;
+      };
+      const existing = await findOpen();
+      if (existing) return existing;
 
       // Body goes through a temp file to avoid command-line quoting problems.
       const dir = mkdtempSync(join(tmpdir(), "sundown-pr-"));
       try {
         const bodyFile = join(dir, "body.md");
         writeFileSync(bodyFile, o.body);
-        const out = await gh([
-          "pr", "create", "--repo", o.repo, "--base", o.base, "--head", o.head,
+        const r = await run([
+          "gh", "pr", "create", "--repo", o.repo, "--base", o.base, "--head", o.head,
           "--title", o.title, "--body-file", bodyFile,
           // Draft only for a newly created PR; a reused PR keeps its state.
           ...(o.draft ? ["--draft"] : []),
         ]);
+        if (r.code !== 0) {
+          // An earlier attempt can create the PR and lose the response.
+          if (r.retried && /already exists/i.test(r.stderr)) {
+            const made = await findOpen();
+            if (made) return made;
+          }
+          throw new Error(`gh pr create failed (${r.code}): ${r.stderr.trim()}`);
+        }
+        const out = r.stdout;
         const url = out.trim().split(/\s+/).pop() ?? "";
         const m = /\/pull\/(\d+)/.exec(url);
         if (!m) throw new Error(`could not parse PR url from gh output: ${out.trim()}`);

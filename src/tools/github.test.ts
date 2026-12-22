@@ -13,6 +13,50 @@ function fake(responses: ((cmd: string[]) => { code: number; stdout: string; std
 }
 const pr = { repo: "me/fork", base: "main", head: "sundown/x", title: "t", body: "b" };
 
+test("a transient error is retried with growing waits, then succeeds", async () => {
+  const waits: number[] = [];
+  const f = fake([
+    () => ({ code: 1, stdout: "", stderr: "error connecting to api.github.com" }),
+    () => ({ code: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" }),
+    () => ({ code: 0, stdout: '[{"headRefName":"sundown/a"}]' }),
+  ]);
+  const gh = createGithub(f.run, { allowedRepos: [], sleep: async (ms) => void waits.push(ms) });
+  assert.deepEqual(await gh.listOpenSundownBranches("me/fork"), ["sundown/a"]);
+  assert.deepEqual(waits, [10_000, 20_000]);
+  assert.deepEqual(f.calls[2], f.calls[0]);
+});
+
+test("a transient error gives up after 4 retries", async () => {
+  const waits: number[] = [];
+  const down = () => ({ code: 128, stdout: "", stderr: "fatal: Could not resolve host: github.com" });
+  const f = fake([down, down, down, down, down]);
+  const gh = createGithub(f.run, { allowedRepos: [], sleep: async (ms) => void waits.push(ms) });
+  await assert.rejects(gh.listOpenSundownBranches("me/fork"), /resolve host/);
+  assert.equal(f.calls.length, 5);
+  assert.deepEqual(waits, [10_000, 20_000, 40_000, 80_000]);
+});
+
+test("a non-transient error fails at once, even when a branch name says timeout", async () => {
+  const waits: number[] = [];
+  const f = fake([() => ({ code: 1, stdout: "", stderr: "! [rejected] sundown/request-timeout (stale info)" })]);
+  const gh = createGithub(f.run, { allowedRepos: [], sleep: async (ms) => void waits.push(ms) });
+  await assert.rejects(gh.listOpenSundownBranches("me/fork"), /stale info/);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(waits, []);
+});
+
+test("openPullRequest returns the existing PR when a retried create says it already exists", async () => {
+  const f = fake([
+    () => ({ code: 0, stdout: "[]" }),
+    () => ({ code: 1, stdout: "", stderr: "Post https://api.github.com/graphql: EOF" }),
+    () => ({ code: 1, stdout: "", stderr: 'a pull request for branch "sundown/x" into branch "main" already exists' }),
+    () => ({ code: 0, stdout: '[{"number":8,"url":"https://github.com/me/fork/pull/8"}]' }),
+  ]);
+  const gh = createGithub(f.run, { allowedRepos: ["me/fork"], sleep: async () => {} });
+  assert.deepEqual(await gh.openPullRequest(pr), { number: 8, url: "https://github.com/me/fork/pull/8", created: false });
+  assert.deepEqual(f.calls[3], f.calls[0]);
+});
+
 test("openPullRequest reuses an existing open PR", async () => {
   const f = fake([() => ({ code: 0, stdout: '[{"number":7,"url":"https://github.com/me/fork/pull/7"}]' })]);
   const r = await createGithub(f.run, { allowedRepos: ["me/fork"] }).openPullRequest(pr);
