@@ -2,134 +2,80 @@
   "date": "2026-12-21",
   "status": "completed_with_issues",
   "repos": [
-    "cert-manager"
+    "mattermost"
   ],
   "tiles": {
-    "durationSec": 1964.254,
-    "flagsWorked": 2,
+    "durationSec": 1871.68,
+    "flagsWorked": 1,
     "prsReady": 1,
-    "held": 1,
-    "skipped": 3,
-    "interruptions": 2
+    "held": 0,
+    "skipped": 1,
+    "interruptions": 0
   },
-  "startIso": "2026-12-21T21:57:40.612Z",
-  "endIso": "2026-12-21T22:30:24.866Z",
+  "startIso": "2026-12-21T17:21:42.272Z",
+  "endIso": "2026-12-21T17:52:53.952Z",
   "flags": [
     {
       "index": 1,
-      "repo": "cert-manager",
-      "flag": "DefaultPrivateKeyRotationPolicyAlways",
-      "slug": "defaultprivatekeyrotationpolicyalways",
+      "repo": "mattermost",
+      "flag": "NotificationMonitoring",
+      "slug": "notificationmonitoring",
       "outcome": "ready",
-      "prUrl": "https://github.com/akshxnsh/sundown-cert-manager/pull/2",
+      "prUrl": "https://github.com/akshxnsh/sundown-mattermost/pull/2",
       "prNumber": 2,
-      "prLine": 39,
-      "linesRemoved": 20,
+      "prLine": 103,
+      "linesRemoved": 4,
       "filesChanged": 2,
       "tests": "passed",
-      "sendBacks": 0,
-      "verdictLine": 48,
+      "sendBacks": 1,
+      "verdictLine": 110,
       "sonar": {
         "gate": "passed",
         "newIssues": 0
       },
       "details": {
-        "ageDays": 594,
+        "ageDays": 977,
         "owner": null,
-        "definedAt": "internal/controller/feature/features.go:244",
-        "line": 18
+        "definedAt": "server/public/model/feature_flags.go:31",
+        "line": 9
       },
-      "startIso": "2026-12-21T21:58:42.185Z",
-      "endIso": "2026-12-21T22:07:20.836Z",
+      "startIso": "2026-12-21T17:33:42.980Z",
+      "endIso": "2026-12-21T17:52:53.886Z",
       "holdReason": null,
       "holdKey": null,
       "holdRest": null,
       "reasonLine": null,
       "failingTests": [],
       "failingTruncated": false,
-      "surgeonPrompts": 1,
+      "surgeonPrompts": 2,
       "testMedicRan": false
-    },
-    {
-      "index": 2,
-      "repo": "cert-manager",
-      "flag": "CAInjectorMerging",
-      "slug": "cainjectormerging",
-      "outcome": "held",
-      "prUrl": "https://github.com/akshxnsh/sundown-cert-manager/pull/3",
-      "prNumber": 3,
-      "prLine": 157,
-      "linesRemoved": 82,
-      "filesChanged": 4,
-      "tests": "failed",
-      "sendBacks": 2,
-      "verdictLine": 162,
-      "sonar": {
-        "gate": "passed",
-        "newIssues": 0
-      },
-      "details": {
-        "ageDays": 738,
-        "owner": null,
-        "definedAt": "internal/cainjector/feature/features.go:75",
-        "line": 22
-      },
-      "startIso": "2026-12-21T22:07:50.961Z",
-      "endIso": "2026-12-21T22:30:24.705Z",
-      "holdReason": "behaviour: touched units: failed\n# ./test/e2e/suite/serving\nmain module (github.com/cert-manager/cert-manager) does not contain package github.com/cert-manager/cert-manager/test/e2e/suite/serving\nFAIL\t./test/e2e",
-      "holdKey": "Tests fail when the flag is removed",
-      "holdRest": ".",
-      "reasonLine": 162,
-      "failingTests": [],
-      "failingTruncated": false,
-      "surgeonPrompts": 4,
-      "testMedicRan": true
     }
   ],
-  "gaps": [
-    {
-      "startIso": "2026-12-21T22:10:59.389Z",
-      "endIso": "2026-12-21T22:10:59.397Z"
-    },
-    {
-      "startIso": "2026-12-21T22:11:35.180Z",
-      "endIso": "2026-12-21T22:12:05.212Z"
-    }
-  ],
+  "gaps": [],
   "waits": [],
   "repoSwitches": [],
   "skipped": [
     {
-      "repo": "cert-manager",
-      "flag": "UseDomainQualifiedFinalizer",
-      "reason": "baseline not usable: no read site in this repo"
-    },
-    {
-      "repo": "cert-manager",
-      "flag": "AdditionalCertificateOutputFormats",
-      "reason": "baseline not usable: no test passed in the baseline run"
-    },
-    {
-      "repo": "cert-manager",
-      "flag": "DisallowInsecureCSRUsageDefinition",
-      "reason": "baseline not usable: no test passed in the baseline run"
+      "repo": "mattermost",
+      "flag": "ContentTypeHeaderLimit",
+      "reason": "baseline not usable: the test run timed out"
     }
   ],
   "run": {
-    "queued": 2,
+    "queued": 1,
     "left": 0,
-    "tirionCalls": 8,
-    "sendBacks": 2,
+    "tirionCalls": 2,
+    "sendBacks": 1,
     "limitPauses": 0,
     "limitWaitSec": 0,
     "costUsd": null,
-    "endReason": "repos_exhausted"
+    "endReason": null
   },
   "links": {
-    "rawLog": "rehearsal-20261222-0327.jsonl",
+    "rawLog": "omega-real-c3.jsonl",
     "config": "sundown.targets.yml",
-    "version": "c07fbf4",
-    "commit": "c07fbf40f35d58bca0baaca452f130f1aeb3ee86",
+    "version": "d3d7a60",
+    "commit": "d3d7a604c6116a526e919b1b5eb58135c61e19e4",
     "repoUrl": "https://github.com/akshxnsh/sundown"
   }
 }
