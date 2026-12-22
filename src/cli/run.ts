@@ -47,7 +47,7 @@ import { fakeAdapter } from "../targets/fake.ts";
 import { fakeHold, fakeScoutScan, fakeSendBackOnce } from "./fakeHold.ts";
 import { runTirion } from "../tools/tirion.ts";
 import { createGithub } from "../tools/github.ts";
-import { reportToPullRequest } from "./prReport.ts";
+import { reportOnce } from "./prReport.ts";
 import { createSonar } from "../tools/sonar.ts";
 import { GIT_BIN } from "../tools/bins.ts";
 import type { CourtVerdict, QueueEntry } from "../types.ts";
@@ -744,14 +744,12 @@ export function realDeps(o: { repo: string; targetName: string; repoDir: string;
         },
       });
     },
-    report: async (c) => {
-      await reportToPullRequest(
+    report: (c) =>
+      reportOnce(
         { github, repo: o.repo, repoDir, baseBranch, adapter, warn: (message) => o.log.write({ agent: "court", event: "pr_report_warning", data: { message } }), generatedPaths: o.generatedPaths, ...(o.pr?.bodyFooter ? { bodyFooter: o.pr.bodyFooter } : {}), ...(o.runId !== undefined ? { runId: o.runId } : {}), events: () => (o.log as Partial<RunLogger>).read?.() ?? [] },
         { entry: c.entry, surgery: c.surgery, verdict: c.verdict },
-      );
-      c.log.write({ agent: "nightEditor", event: "report", flag: c.entry.flag, data: { outcome: c.verdict.outcome, prUrl: c.verdict.prUrl ?? null } });
-      return { flag: c.entry.flag, outcome: c.verdict.outcome, prUrl: c.verdict.prUrl ?? null };
-    },
+        c.log,
+      ),
   };
 }
 

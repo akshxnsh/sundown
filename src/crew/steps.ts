@@ -233,8 +233,9 @@ export async function courtStep(a: StepArgs, surgery: SurgeryResult, timer: Paus
   return verdict as unknown as Json;
 }
 
-export async function reportStep(a: StepArgs, surgery: SurgeryResult, verdict: CourtVerdict): Promise<Json> {
-  return a.deps.report({ target: a.target, entry: a.entry, log: a.log, surgery, verdict });
+export async function reportStep(a: StepArgs, surgery: SurgeryResult, verdict: CourtVerdict, openedPr?: string): Promise<Json> {
+  const full = !verdict.prUrl && openedPr ? { ...verdict, prUrl: openedPr } : verdict;
+  return a.deps.report({ target: a.target, entry: a.entry, log: a.log, surgery, verdict: full });
 }
 
 export type FlagStatus = "done" | "held" | "failed";
@@ -293,7 +294,8 @@ function holdReasonOf(e: unknown): string | undefined {
 export function heldFromResults(results: Record<string, Json>): { reason: string; prUrl?: string; verdict?: CourtVerdict } | undefined {
   for (const v of Object.values(results)) {
     if (!v || typeof v !== "object" || Array.isArray(v)) continue;
-    if (v.held !== true && v.outcome !== "held") continue;
+    // Court's verdict always has checks; the report step's output for a held flag does not and is not a hold of its own.
+    if (v.held !== true && !(v.outcome === "held" && Array.isArray(v.checks))) continue;
     const reason = typeof v.reason === "string" ? v.reason : typeof v.reasonForSurgeon === "string" ? v.reasonForSurgeon : "flag held";
     const verdict = v.outcome === "held" && Array.isArray(v.checks) ? (v as unknown as CourtVerdict) : undefined;
     return { reason, ...(typeof v.prUrl === "string" ? { prUrl: v.prUrl } : {}), ...(verdict ? { verdict } : {}) };
@@ -304,7 +306,16 @@ export function heldFromResults(results: Record<string, Json>): { reason: string
 type GuardedBody = (timer: PausableTimer, results: Record<string, Json>) => Promise<Json>;
 type Guard = (name: string, body: GuardedBody, extra?: Record<string, Json>) => Step;
 
-/** Wraps a step body with hold restore, phase, time limit and hold on timeout/limit/input. `extra` is added to skipped and held results. */
+/** True when Court itself held the flag and a pull request is open: that PR still has to be told. */
+function courtHeldWithPr(state: FlagState): boolean {
+  return state.verdict?.outcome === "held" && Boolean(state.verdict.prUrl ?? state.prUrl);
+}
+
+/**
+ * Wraps a step body with hold restore, phase, time limit and hold on timeout/limit/input. `extra` is added to skipped and held results.
+ * A held flag skips every step except the report of a Court hold with a PR; a failure there keeps Court's reason and leaves the
+ * run unfinished, so resume reports again.
+ */
 function makeGuarded(a: StepArgs, state: FlagState): Guard {
   return (name, body, extra = {}) => ({
     name,
@@ -318,14 +329,14 @@ function makeGuarded(a: StepArgs, state: FlagState): Guard {
           a.log.write({ agent: "system", event: "flag_held_restored", flag: a.entry.flag, data: { step: name, reason: held.reason, ...(held.prUrl ? { prUrl: held.prUrl } : {}) } });
         }
       }
-      if (state.heldReason) return { skipped: true, reason: state.heldReason, ...extra };
+      if (state.heldReason && !(name === "report" && courtHeldWithPr(state))) return { skipped: true, reason: state.heldReason, ...extra };
       a.currentPhase!.name = name;
       a.onPhase?.(name, a.entry.flag);
       try {
         return await withTimeLimit(name, limitFor(name, a.limitsSec), (timer) => body(timer, ctx.results));
       } catch (e) {
         const reason = holdReasonOf(e);
-        if (reason === undefined) throw e;
+        if (reason === undefined || state.heldReason) throw e;
         state.heldReason = reason;
         a.log.write({ agent: "system", event: "flag_held", flag: a.entry.flag, data: { step: name, reason, ...(state.earlierReason ? { earlierReason: state.earlierReason } : {}), ...(state.prUrl ? { prUrl: state.prUrl } : {}) } });
         return { held: true, reason, ...(state.prUrl ? { prUrl: state.prUrl } : {}), ...extra };
@@ -353,7 +364,7 @@ export function flagSteps(a0: StepArgs, state: FlagState = {}): Step[] {
       }
       return verdict as unknown as Json;
     }),
-    guarded("report", (_t, r) => reportStep(a, surgeryOf(r), r.court as unknown as CourtVerdict)),
+    guarded("report", (_t, r) => reportStep(a, surgeryOf(r), r.court as unknown as CourtVerdict, state.prUrl)),
   ];
 }
 
@@ -437,7 +448,7 @@ export function flagGraph(a0: StepArgs, state: FlagState = {}): FlagGraph {
     guarded("courtCheck", (_t, r) => courtCheckStep(courtDepsOf(a, state, r), (r.surgeon as { attempt?: number } | undefined)?.attempt ?? 1) as unknown as Promise<Json>),
     guarded("testMedic", (t, r) => tirionCall(a, t, () => testMedicStepV2(courtDepsOf(a, state, r), r.courtCheck as unknown as CourtCheckOut)) as unknown as Promise<Json>),
     guarded("courtVerdict", (_t, r) => graphVerdict(a, state, r), { again: false }),
-    guarded("report", async (_t, r) => (r.courtVerdict ? reportStep(a, surgeryOf(r), r.courtVerdict as unknown as CourtVerdict) : { skipped: true })),
+    guarded("report", async (_t, r) => (r.courtVerdict ? reportStep(a, surgeryOf(r), r.courtVerdict as unknown as CourtVerdict, state.prUrl) : { skipped: true })),
   ];
   return { steps, edges: flagGraphEdges(), first: "scout", last: "report" };
 }
