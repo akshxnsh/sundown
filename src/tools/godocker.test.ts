@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
-import { dockerCommand, dockerGoCommand } from "./godocker.ts";
+import { dockerCommand, dockerGoCommand, killLabelledContainers } from "./godocker.ts";
 
 const cwd = tmpdir();
 
@@ -33,6 +33,35 @@ test("dockerCommand adds --network and validates it", () => {
   assert.ok(i < argv.indexOf("golang:1.27"));
   assert.ok(!dockerCommand({ image: "golang:1.27" }, cwd, ["go"]).includes("--network"));
   assert.throws(() => dockerCommand({ image: "golang:1.27", network: "x; rm" }, cwd, ["go"]), /invalid docker network/);
+});
+
+test("every container gets a unique name and the checkout label", () => {
+  const value = (argv: string[], flag: string) => argv[argv.indexOf(flag) + 1]!;
+  const a = dockerCommand({ image: "golang:1.27" }, cwd, ["go"]);
+  const b = dockerCommand({ image: "golang:1.27" }, cwd, ["go"]);
+  assert.match(value(a, "--name"), /^sundown-[0-9a-f]+$/);
+  assert.notEqual(value(a, "--name"), value(b, "--name"));
+  assert.equal(value(a, "--label"), `sundown.checkout=${process.cwd()}`);
+});
+
+test("startup kills only the containers labelled with this checkout", async () => {
+  const calls: string[][] = [];
+  await killLabelledContainers(async (args) => {
+    calls.push(args);
+    return { exitCode: 0, output: args[0] === "ps" ? "abc123\r\ndef456\n" : "" };
+  });
+  assert.deepEqual(calls, [
+    ["ps", "-q", "--filter", `label=sundown.checkout=${process.cwd()}`],
+    ["kill", "abc123"],
+    ["kill", "def456"],
+  ]);
+});
+
+test("startup cleanup ignores docker failures", async () => {
+  const calls: string[][] = [];
+  await killLabelledContainers(async (args) => { calls.push(args); return { exitCode: 1, output: "abc123\n" }; });
+  assert.equal(calls.length, 1);
+  await killLabelledContainers(async () => { throw new Error("no docker"); });
 });
 
 test("escapes single quotes in args", () => {

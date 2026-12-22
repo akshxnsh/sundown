@@ -149,6 +149,7 @@ test("start survives an ensureLabels failure (warning only)", async () => {
   const errs: string[] = [];
   const origErr = console.error;
   let called = 0;
+  let cleaned = 0;
   process.env.SUNDOWN_WORKSPACE_ROOT = root;
   process.chdir(root);
   console.error = (...a: unknown[]) => { errs.push(a.join(" ")); };
@@ -158,6 +159,7 @@ test("start survives an ensureLabels failure (warning only)", async () => {
       main(["start", "--target", "grafana-go", "--run-id", "../bad"], {
         preflight: async () => [{ name: "docker", ok: true, detail: "" }],
         ensureLabels: async () => { called++; throw new Error("labels boom"); },
+        killContainers: async () => { cleaned++; },
       }),
       (e: Error) => !/labels boom/.test(e.message),
     );
@@ -167,6 +169,7 @@ test("start survives an ensureLabels failure (warning only)", async () => {
     if (envRoot === undefined) delete process.env.SUNDOWN_WORKSPACE_ROOT; else process.env.SUNDOWN_WORKSPACE_ROOT = envRoot;
   }
   assert.equal(called, 1);
+  assert.equal(cleaned, 1, "leftover containers are killed before the run starts");
   assert.ok(errs.some((l) => /labels_warning: labels boom/.test(l)));
 });
 

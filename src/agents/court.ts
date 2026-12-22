@@ -9,8 +9,9 @@ import { safeFlagName, safeRef, safeSessionId } from "../validate.ts";
 import { isDocsLike } from "../scout/baseline.ts";
 import { cutMiddle, headTailLines, parseFileLineCol, trimEndChars } from "../text.ts";
 import { resolveExecutable, TASKKILL_BIN } from "../tools/bins.ts";
-import { dockerCommand } from "../tools/godocker.ts";
-import type { ContainerOpts } from "../tools/godocker.ts";
+import { dockerCommand, dockerExec } from "../tools/godocker.ts";
+import type { ContainerOpts, DockerExec } from "../tools/godocker.ts";
+import { stepSignal } from "../crew/stepAbort.ts";
 import type { TargetAdapter } from "../targets/adapter.ts";
 import { goAdapter } from "../targets/go.ts";
 import { isGeneratedPath } from "../targets/glob.ts";
@@ -24,6 +25,8 @@ export interface RunResult {
   exitCode: number | null;
   output: string; // stdout + stderr combined
   timedOut?: boolean;
+  /** Docker was not available, so the result says nothing about the code. */
+  infra?: boolean;
 }
 export interface RunOpts {
   cwd: string;
@@ -50,49 +53,121 @@ function killTree(pid: number | undefined) {
   } catch { /* already gone */ }
 }
 
-/** Default runner: real process, timeout, kills the whole process tree. */
-export const defaultRunner: Runner = (cmd, { cwd, timeoutSec, container }) =>
-  new Promise((resolve) => {
-    let output = "";
-    let timedOut = false;
-    let done = false;
-    let argv = cmd;
-    if (container) {
+export const NO_DOCKER = "Docker was not available";
+const DOCKER_POLL_MS = 30_000;
+const DOCKER_WAIT_MS = 15 * 60_000;
+
+export interface RunnerDeps {
+  spawn?: typeof spawn;
+  docker?: DockerExec;
+  /** Waits `ms`, or less when the signal aborts. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  now?: () => number;
+}
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+  });
+}
+
+/**
+ * Runner over real processes: timeout, kills the whole process tree. A container is also killed by name (killing the
+ * `docker run` client leaves it running), and a failure while the daemon is down is retried once it is back.
+ */
+export function createRunner(deps: RunnerDeps = {}): Runner {
+  const start = deps.spawn ?? spawn;
+  const docker = deps.docker ?? dockerExec;
+  const sleep = deps.sleep ?? abortableSleep;
+  const now = deps.now ?? Date.now;
+  const dockerUp = async () => (await docker(["info"])).exitCode === 0;
+
+  const once = (argv: string[], cwd: string, timeoutSec: number, name?: string, signal?: AbortSignal): Promise<RunResult> =>
+    new Promise((resolve) => {
+      let output = "";
+      let timedOut = false;
+      let done = false;
+      let killed: Promise<unknown> | undefined;
+      const child = start(resolveExecutable(argv[0]!), argv.slice(1), {
+        cwd,
+        shell: false,
+        windowsHide: true,
+        detached: process.platform !== "win32",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const finish = (code: number | null) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
+        // Do not return while `docker kill` is still under way: the container may still be writing to the repo.
+        void Promise.resolve(killed).finally(() => resolve({ exitCode: code, output, timedOut }));
+      };
+      const stop = () => {
+        if (done || killed) return;
+        killed = name ? docker(["kill", name]) : Promise.resolve();
+        killTree(child.pid);
+        setTimeout(() => finish(null), 2000).unref();
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        stop();
+      }, timeoutSec * 1000);
+      if (name) signal?.addEventListener("abort", stop);
+      child.stdout!.setEncoding("utf8");
+      child.stderr!.setEncoding("utf8");
+      child.stdout!.on("data", (c: string) => (output += c));
+      child.stderr!.on("data", (c: string) => (output += c));
+      child.on("error", (e) => {
+        output += `spawn error: ${e.message}\n`;
+        finish(-1);
+      });
+      child.on("close", (code) => finish(code));
+    });
+
+  /** Polls until the daemon answers; false after 15 minutes or when the step is stopped. */
+  const waitForDocker = async (signal?: AbortSignal): Promise<boolean> => {
+    const deadline = now() + DOCKER_WAIT_MS;
+    while (now() < deadline && !signal?.aborted) {
+      await sleep(DOCKER_POLL_MS, signal);
+      if (!signal?.aborted && (await dockerUp())) return true;
+    }
+    return false;
+  };
+
+  return async (cmd, { cwd, timeoutSec, container }) => {
+    if (!container) return once(cmd, cwd, timeoutSec);
+    const signal = stepSignal();
+    const attempt = async (): Promise<RunResult> => {
+      if (signal?.aborted) return { exitCode: -1, output: "not started: the step was stopped\n" };
+      let argv: string[];
       try {
         argv = dockerCommand(container, cwd, cmd);
       } catch (e) {
-        resolve({ exitCode: -1, output: `docker mode error: ${(e as Error).message}\n` });
-        return;
+        return { exitCode: -1, output: `docker mode error: ${(e as Error).message}\n` };
       }
-    }
-    const child = spawn(resolveExecutable(argv[0]!), argv.slice(1), {
-      cwd,
-      shell: false,
-      windowsHide: true,
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const finish = (code: number | null) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve({ exitCode: code, output, timedOut });
+      return once(argv, cwd, timeoutSec, argv[argv.indexOf("--name") + 1], signal);
     };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killTree(child.pid);
-      setTimeout(() => finish(null), 2000).unref();
-    }, timeoutSec * 1000);
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (c: string) => (output += c));
-    child.stderr.on("data", (c: string) => (output += c));
-    child.on("error", (e) => {
-      output += `spawn error: ${e.message}\n`;
-      finish(-1);
-    });
-    child.on("close", (code) => finish(code));
-  });
+    const daemonLost = async (r: RunResult) => r.exitCode !== 0 && !r.timedOut && !signal?.aborted && !(await dockerUp());
+    const unavailable = (r: RunResult): RunResult => ({ ...r, infra: true, output: `${r.output}\n${NO_DOCKER}\n` });
+
+    const first = await attempt();
+    if (!(await daemonLost(first))) return first;
+    if (!(await waitForDocker(signal))) return unavailable(first);
+    const again = await attempt();
+    return (await daemonLost(again)) ? unavailable(again) : again;
+  };
+}
+
+/** Default runner: real processes and the real docker CLI. */
+export const defaultRunner: Runner = createRunner();
 
 function lastLines(text: string, n = 40): string {
   const lines = text.replace(/\r\n/g, "\n").trimEnd().split("\n");
@@ -237,6 +312,7 @@ export async function checkBuild(o: {
   const cmd = o.command ?? adapter.buildCommand();
   const r = await (o.runner ?? defaultRunner)(cmd, adapterRun(adapter, o.repoDir, o.timeoutSec ?? adapter.buildTimeoutSec ?? 300));
   if (r.exitCode === 0) return { name, passed: true, detail: `${cmd.join(" ")} ok` };
+  if (r.infra) return { name, passed: false, infra: true, detail: `${NO_DOCKER}\n${headTailLines(r.output, 25)}` };
   const prefix = r.timedOut ? "timed out\n" : "";
   return { name, passed: false, detail: prefix + headTailLines(r.output, 25) };
 }
@@ -325,6 +401,7 @@ export async function checkBehaviour(o: {
       }
       continue;
     }
+    if (r.infra) return { name, passed: false, infra: true, detail: `${run.label}: ${NO_DOCKER}\n${headTailLines(r.output, 25)}` };
     const fails = adapter.parseTestFailures(r.output);
     if (r.timedOut) { timedOut = true; extra.push(`${run.label}: timed out`); }
     else if (fails.length) {
@@ -441,7 +518,7 @@ export async function checkLeftovers(o: {
   const cmd = adapter.deadCodeCommand(adapter.unitsFor(d.files));
   if (cmd === null) return { name, passed: true, detail: "no dead-code tool for this adapter" };
   const infra = (why: string): Check => ({ name, passed: false, infra: true, detail: `dead-code tool did not run: ${why}` });
-  const failedToRun = (r: RunResult, f: Finding[]) => r.timedOut === true || (r.exitCode !== 0 && r.exitCode !== 1 && f.length === 0);
+  const failedToRun = (r: RunResult, f: Finding[]) => r.infra === true || r.timedOut === true || (r.exitCode !== 0 && r.exitCode !== 1 && f.length === 0);
 
   const r = await runner(cmd, adapterRun(adapter, o.repoDir, timeoutSec));
   const found = parseFindings(r.output, o.repoDir);
