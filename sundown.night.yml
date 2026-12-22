@@ -2,7 +2,7 @@
 # Each repo is a target name from sundown.targets.yml. Add more repos by adding lines.
 repos:
   - grafana-go
-  - mattermost
+  - cert-manager
 # Local time. The night stops here at the latest (override with --until HH:MM).
 endTime: "07:00"
 # Minutes one flag is assumed to take; a flag is never started if now + this is past the end time.

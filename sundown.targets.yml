@@ -79,3 +79,27 @@ mattermost:
     - build
     - ./channels/...
   buildTimeoutSec: 1200
+
+cert-manager:
+  repo: akshxnsh/sundown-cert-manager
+  adapter: go
+  localDir: ../Sundown-targets/cert-manager
+  container: sundown-go-target:1.27
+  baseBranch: master
+  build:
+    - go
+    - build
+    - ./pkg/...
+    - ./internal/...
+  buildTimeoutSec: 1200
+  flagDiscovery:
+    globs:
+      - 'internal/controller/feature/features.go'
+      - 'internal/webhook/feature/features.go'
+      - 'internal/cainjector/feature/features.go'
+    onByDefault: 'flag card (entryPattern)'
+    ageSource: 'git log'
+    entryPattern: '^[ \t]*(?<name>\w+)[ \t]*:\s*\{\s*Default:\s*true\s*,\s*PreRelease:\s*featuregate\.(?<stage>\w+)\s*,?\s*\}'
+    stageOk:
+      - 'GA'
+    forceOnHint: 'In a Go test, call featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, feature.{flag}, true), where utilfeature is github.com/cert-manager/cert-manager/pkg/util/feature, featuregatetesting is k8s.io/component-base/featuregate/testing, and feature is the internal/<controller|webhook|cainjector>/feature package that registers {flag}.'
