@@ -1,0 +1,91 @@
+{
+  "date": "2026-12-22",
+  "status": "completed",
+  "repos": [
+    "cert-manager"
+  ],
+  "tiles": {
+    "durationSec": 463.405,
+    "flagsWorked": 1,
+    "prsReady": 1,
+    "held": 0,
+    "skipped": 3,
+    "interruptions": 0
+  },
+  "startIso": "2026-12-22T07:27:17.182Z",
+  "endIso": "2026-12-22T07:35:00.587Z",
+  "flags": [
+    {
+      "index": 1,
+      "repo": "cert-manager",
+      "flag": "DefaultPrivateKeyRotationPolicyAlways",
+      "slug": "defaultprivatekeyrotationpolicyalways",
+      "outcome": "ready",
+      "prUrl": "https://github.com/akshxnsh/sundown-cert-manager/pull/5",
+      "prNumber": 5,
+      "prLine": 39,
+      "linesRemoved": 20,
+      "filesChanged": 2,
+      "tests": "passed",
+      "sendBacks": 0,
+      "verdictLine": 48,
+      "sonar": {
+        "gate": "passed",
+        "newIssues": 0
+      },
+      "details": {
+        "ageDays": 594,
+        "owner": null,
+        "definedAt": "internal/controller/feature/features.go:244",
+        "line": 18
+      },
+      "startIso": "2026-12-22T07:28:27.635Z",
+      "endIso": "2026-12-22T07:34:30.478Z",
+      "holdReason": null,
+      "holdKey": null,
+      "holdRest": null,
+      "reasonLine": null,
+      "failingTests": [],
+      "failingTruncated": false,
+      "surgeonPrompts": 1,
+      "testMedicRan": false
+    }
+  ],
+  "gaps": [],
+  "waits": [],
+  "repoSwitches": [],
+  "skipped": [
+    {
+      "repo": "cert-manager",
+      "flag": "UseDomainQualifiedFinalizer",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "cert-manager",
+      "flag": "AdditionalCertificateOutputFormats",
+      "reason": "baseline not usable: no test passed in the baseline run"
+    },
+    {
+      "repo": "cert-manager",
+      "flag": "DisallowInsecureCSRUsageDefinition",
+      "reason": "baseline not usable: no test passed in the baseline run"
+    }
+  ],
+  "run": {
+    "queued": 2,
+    "left": 1,
+    "tirionCalls": 1,
+    "sendBacks": 0,
+    "limitPauses": 0,
+    "limitWaitSec": 0,
+    "costUsd": null,
+    "endReason": "end_time"
+  },
+  "links": {
+    "rawLog": "test-one-flag-2026-12-22.jsonl",
+    "config": "sundown.targets.yml",
+    "version": "19e7437",
+    "commit": "19e7437614382daafef19b68aea9d5a48e01f6de",
+    "repoUrl": "https://github.com/akshxnsh/sundown"
+  }
+}
