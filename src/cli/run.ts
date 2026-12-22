@@ -464,16 +464,26 @@ async function nightWork(rawEnvFor: NightEnvFactory, meta: Meta, now: () => Date
     if (existsSync(queuePath)) {
       entries = JSON.parse(readFileSync(queuePath, "utf8")) as QueueEntry[];
     } else {
-      entries = await env.scout({
-        targetName: repo,
-        log,
-        ...scoutGraphOpts(omega, dir, repo),
-        shouldStop: () => {
-          if (!tooLate() && !signal?.aborted) return false;
-          scoutStopped = true;
-          return true;
-        },
-      });
+      const scan = () => {
+        scoutStopped = false;
+        return env.scout({
+          targetName: repo,
+          log,
+          ...scoutGraphOpts(omega, dir, repo),
+          shouldStop: () => {
+            if (!tooLate() && !signal?.aborted) return false;
+            scoutStopped = true;
+            return true;
+          },
+        });
+      };
+      try {
+        entries = await scan().catch(scan);
+      } catch (e) {
+        // One repo's broken scan must not end the night: it stays not done and the next repo runs.
+        log.write({ agent: "system", event: "night_repo_failed", data: { repo, error: (e instanceof Error ? e.message : String(e)).slice(0, 200) } });
+        continue;
+      }
       writeJson(queuePath, entries);
     }
     const crew = defineSundownCrew();

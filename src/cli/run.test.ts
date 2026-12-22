@@ -188,7 +188,10 @@ function nightHarness(o: { flagsByRepo: Record<string, string[]>; flagMin: numbe
     now,
     sleep: async (ms: number) => { sleeps.push(ms); },
     scout: async (s) => {
-      if (o.failScoutOf === repo) throw new Error("killed");
+      if (o.failScoutOf === repo) {
+        calls.push(`scanfail:${repo}`);
+        throw new Error("scout broke");
+      }
       calls.push(`scan:${repo}`);
       const out: QueueEntry[] = [];
       for (const flag of o.flagsByRepo[repo] ?? []) {
@@ -215,6 +218,12 @@ function nightHarness(o: { flagsByRepo: Record<string, string[]>; flagMin: numbe
   };
   return { runsRoot, clock, now, calls, sleeps, envFor, events };
 }
+
+/** A crash outside Scout: setting up this repo throws, which ends the whole night. */
+const killedAt = (bad: string, envFor: (repo: string) => RunEnv) => (repo: string): RunEnv => {
+  if (repo === bad) throw new Error("killed");
+  return envFor(repo);
+};
 
 test("night: repo 1's flags first, then repo 2 is scanned and worked, one run_summary", async () => {
   const h = nightHarness({ flagsByRepo: { a: ["a1", "a2"], b: ["b1"] }, flagMin: 30 });
@@ -276,8 +285,8 @@ test("night: a list that runs out before the end time ends with repos_exhausted 
 });
 
 test("night: kill and resume keeps the end time and list and does not rescan a finished repo", async () => {
-  const first = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 30, failScoutOf: "b" });
-  await assert.rejects(startNight(first.envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-run-5", now: first.now }), /killed/);
+  const first = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 30 });
+  await assert.rejects(startNight(killedAt("b", first.envFor), { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-run-5", now: first.now }), /killed/);
   assert.deepEqual(first.calls, ["scan:a", "surgeon:a1"]);
   const metaPath = join(first.runsRoot, "crew", "night-run-5", "meta.json");
   const before = JSON.parse(readFileSync(metaPath, "utf8")).night;
@@ -299,6 +308,40 @@ test("night: kill and resume keeps the end time and list and does not rescan a f
 
 const nightEnds = (ev: { event: string; data?: any }[]) => ev.filter((e) => e.event === "night_end");
 
+test("night: a repo whose scout throws twice is logged, left not done, and the next repo still runs", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 10, failScoutOf: "a" });
+  const counts = await startNight(h.envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-scout-fail", now: h.now });
+  assert.deepEqual(h.calls, ["scanfail:a", "scanfail:a", "scan:b", "surgeon:b1"]);
+  assert.equal(counts.ready, 1);
+  const ev = h.events("night-scout-fail");
+  assert.deepEqual(ev.filter((e) => e.event === "night_repo_failed").map((e) => e.data), [{ repo: "a", error: "scout broke" }]);
+  const ends = nightEnds(ev);
+  assert.equal(ends.length, 1);
+  assert.deepEqual(ends[0]!.data.reposDone, ["b"]);
+  assert.deepEqual(ends[0]!.data.reposNotDone, ["a"]);
+});
+
+test("night: a scout that throws once is retried and the repo is worked", async () => {
+  const h = nightHarness({ flagsByRepo: { a: ["a1"] }, flagMin: 10 });
+  let failed = false;
+  const envFor = (repo: string): RunEnv => {
+    const env = h.envFor(repo);
+    return {
+      ...env,
+      scout: async (s) => {
+        if (failed) return env.scout(s);
+        failed = true;
+        throw new Error("flaky");
+      },
+    };
+  };
+  await startNight(envFor, { repos: ["a"], endTime: "07:00", flagEstimateMin: 40, runId: "night-scout-retry", now: h.now });
+  assert.deepEqual(h.calls, ["scan:a", "surgeon:a1"]);
+  const ev = h.events("night-scout-retry");
+  assert.equal(ev.filter((e) => e.event === "night_repo_failed").length, 0);
+  assert.deepEqual(nightEnds(ev)[0]!.data.reposDone, ["a"]);
+});
+
 test("night: a usage limit that did not clear ends with limit_exhausted and scans no further repo", async () => {
   const h = nightHarness({
     flagsByRepo: { a: ["a1"], b: ["b1"] },
@@ -315,8 +358,9 @@ test("night: a usage limit that did not clear ends with limit_exhausted and scan
 });
 
 test("night: a thrown error writes one night_end with the message, rethrows, and writes no run_summary", async () => {
-  const h = nightHarness({ flagsByRepo: { a: ["a1"] }, flagMin: 10, failScoutOf: "a" });
-  await assert.rejects(startNight(h.envFor, { repos: ["a"], endTime: "07:00", flagEstimateMin: 40, runId: "night-err", now: h.now }), /killed/);
+  const h = nightHarness({ flagsByRepo: { a: ["a1"] }, flagMin: 10 });
+  const envFor = (repo: string): RunEnv => ({ ...h.envFor(repo), makeDeps: () => { throw new Error("killed"); } });
+  await assert.rejects(startNight(envFor, { repos: ["a"], endTime: "07:00", flagEstimateMin: 40, runId: "night-err", now: h.now }), /killed/);
   const ev = h.events("night-err");
   const ends = nightEnds(ev);
   assert.equal(ends.length, 1);
@@ -349,8 +393,8 @@ test("night: resuming a night that already ended cleanly adds no second night_en
 });
 
 test("night: resuming after an error night adds one more night_end and the report fact shows the later reason", async () => {
-  const first = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 10, failScoutOf: "b" });
-  await assert.rejects(startNight(first.envFor, { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-res-err", now: first.now }), /killed/);
+  const first = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 10 });
+  await assert.rejects(startNight(killedAt("b", first.envFor), { repos: ["a", "b"], endTime: "07:00", flagEstimateMin: 40, runId: "night-res-err", now: first.now }), /killed/);
   const second = nightHarness({ flagsByRepo: { a: ["a1"], b: ["b1"] }, flagMin: 10 });
   await resumeNight((repo) => ({ ...second.envFor(repo), runsRoot: first.runsRoot }), { runId: "night-res-err", runsRoot: first.runsRoot, now: second.now });
   const ev = first.events("night-res-err");
