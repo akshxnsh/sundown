@@ -1,0 +1,854 @@
+{
+  "date": "2026-12-22",
+  "status": "completed_with_issues",
+  "repos": [
+    "grafana-go",
+    "cert-manager",
+    "kubernetes",
+    "kubevirt"
+  ],
+  "tiles": {
+    "durationSec": 24874.48,
+    "flagsWorked": 10,
+    "prsReady": 8,
+    "held": 2,
+    "skipped": 87,
+    "interruptions": 1
+  },
+  "startIso": "2026-12-22T13:04:03.983Z",
+  "endIso": "2026-12-22T19:58:38.463Z",
+  "flags": [
+    {
+      "index": 1,
+      "repo": "grafana-go",
+      "flag": "onlyStoreActionSets",
+      "slug": "onlystoreactionsets",
+      "outcome": "ready",
+      "prUrl": "https://github.com/akshxnsh/sundown-grafana/pull/12",
+      "prNumber": 12,
+      "prLine": 202,
+      "prClosed": null,
+      "linesRemoved": 1,
+      "filesChanged": 1,
+      "tests": "passed",
+      "sendBacks": 0,
+      "verdictLine": 209,
+      "sonar": {
+        "gate": "passed",
+        "newIssues": 0
+      },
+      "details": {
+        "ageDays": 427,
+        "owner": "identityAccessTeam",
+        "definedAt": "pkg/services/featuremgmt/registry.go:2166",
+        "line": 97
+      },
+      "startIso": "2026-12-22T13:06:19.790Z",
+      "endIso": "2026-12-22T13:35:02.502Z",
+      "holdReason": null,
+      "holdKey": null,
+      "holdRest": null,
+      "reasonLine": null,
+      "failingTests": [],
+      "failingTruncated": false,
+      "surgeonPrompts": 1,
+      "testMedicRan": true
+    },
+    {
+      "index": 2,
+      "repo": "grafana-go",
+      "flag": "rememberUserOrgForSso",
+      "slug": "rememberuserorgforsso",
+      "outcome": "ready",
+      "prUrl": "https://github.com/akshxnsh/sundown-grafana/pull/13",
+      "prNumber": 13,
+      "prLine": 244,
+      "prClosed": null,
+      "linesRemoved": 54,
+      "filesChanged": 1,
+      "tests": "passed",
+      "sendBacks": 0,
+      "verdictLine": 251,
+      "sonar": {
+        "gate": "passed",
+        "newIssues": 0
+      },
+      "details": {
+        "ageDays": 299,
+        "owner": "identityAccessTeam",
+        "definedAt": "pkg/services/featuremgmt/registry.go:2637",
+        "line": 101
+      },
+      "startIso": "2026-12-22T13:35:34.845Z",
+      "endIso": "2026-12-22T14:00:25.844Z",
+      "holdReason": null,
+      "holdKey": null,
+      "holdRest": null,
+      "reasonLine": null,
+      "failingTests": [],
+      "failingTruncated": false,
+      "surgeonPrompts": 1,
+      "testMedicRan": true
+    },
+    {
+      "index": 3,
+      "repo": "grafana-go",
+      "flag": "renderAuthJWT",
+      "slug": "renderauthjwt",
+      "outcome": "ready",
+      "prUrl": "https://github.com/akshxnsh/sundown-grafana/pull/14",
+      "prNumber": 14,
+      "prLine": 288,
+      "prClosed": null,
+      "linesRemoved": 82,
+      "filesChanged": 2,
+      "tests": "passed",
+      "sendBacks": 0,
+      "verdictLine": 295,
+      "sonar": {
+        "gate": "passed",
+        "newIssues": 0
+      },
+      "details": {
+        "ageDays": 1358,
+        "owner": "grafanaOperatorExperienceSquad",
+        "definedAt": "pkg/services/featuremgmt/registry.go:192",
+        "line": 137
+      },
+      "startIso": "2026-12-22T14:00:58.352Z",
+      "endIso": "2026-12-22T14:28:54.000Z",
+      "holdReason": null,
+      "holdKey": null,
+      "holdRest": null,
+      "reasonLine": null,
+      "failingTests": [],
+      "failingTruncated": false,
+      "surgeonPrompts": 1,
+      "testMedicRan": true
+    },
+    {
+      "index": 4,
+      "repo": "grafana-go",
+      "flag": "awsAsyncQueryCaching",
+      "slug": "awsasyncquerycaching",
+      "outcome": "ready",
+      "prUrl": "https://github.com/akshxnsh/sundown-grafana/pull/15",
+      "prNumber": 15,
+      "prLine": 347,
+      "prClosed": null,
+      "linesRemoved": 43,
+      "filesChanged": 8,
+      "tests": "passed",
+      "sendBacks": 1,
+      "verdictLine": 355,
+      "sonar": {
+        "gate": "passed",
+        "newIssues": 0
+      },
+      "details": {
+        "ageDays": 1249,
+        "owner": "grafanaDataSourcesPlugins",
+        "definedAt": "pkg/services/featuremgmt/registry.go:319",
+        "line": 141
+      },
+      "startIso": "2026-12-22T14:29:26.288Z",
+      "endIso": "2026-12-22T15:05:36.368Z",
+      "holdReason": null,
+      "holdKey": null,
+      "holdRest": null,
+      "reasonLine": null,
+      "failingTests": [],
+      "failingTruncated": false,
+      "surgeonPrompts": 2,
+      "testMedicRan": false
+    },
+    {
+      "index": 5,
+      "repo": "grafana-go",
+      "flag": "inlineLogDetailsNoScrolls",
+      "slug": "inlinelogdetailsnoscrolls",
+      "outcome": "ready",
+      "prUrl": "https://github.com/akshxnsh/sundown-grafana/pull/16",
+      "prNumber": 16,
+      "prLine": 377,
+      "prClosed": null,
+      "linesRemoved": 34,
+      "filesChanged": 8,
+      "tests": "passed",
+      "sendBacks": 0,
+      "verdictLine": 387,
+      "sonar": {
+        "gate": "passed",
+        "newIssues": 0
+      },
+      "details": {
+        "ageDays": 286,
+        "owner": "grafanaObservabilityLogsSquad",
+        "definedAt": "pkg/services/featuremgmt/registry.go:2699",
+        "line": 149
+      },
+      "startIso": "2026-12-22T15:06:08.700Z",
+      "endIso": "2026-12-22T15:24:16.130Z",
+      "holdReason": null,
+      "holdKey": null,
+      "holdRest": null,
+      "reasonLine": null,
+      "failingTests": [],
+      "failingTruncated": false,
+      "surgeonPrompts": 1,
+      "testMedicRan": false
+    },
+    {
+      "index": 6,
+      "repo": "grafana-go",
+      "flag": "useSessionStorageForRedirection",
+      "slug": "usesessionstorageforredirection",
+      "outcome": "held",
+      "prUrl": "https://github.com/akshxnsh/sundown-grafana/pull/17",
+      "prNumber": 17,
+      "prLine": 505,
+      "prClosed": true,
+      "linesRemoved": 72,
+      "filesChanged": 2,
+      "tests": "failed",
+      "sendBacks": 2,
+      "verdictLine": 511,
+      "sonar": {
+        "gate": "passed",
+        "newIssues": 0
+      },
+      "details": {
+        "ageDays": 820,
+        "owner": "identityAccessTeam",
+        "definedAt": "pkg/services/featuremgmt/registry.go:1393",
+        "line": 153
+      },
+      "startIso": "2026-12-22T15:24:50.414Z",
+      "endIso": "2026-12-22T17:07:33.398Z",
+      "holdReason": "behaviour: failing tests: TestLoginViewRedirect (touched units), TestLoginViewRedirect/grafana_relative_url_without_subpath (touched units), TestLoginViewRedirect/grafana_invalid_relative_url_starting_with_the_s; flagGone: still references useSessionStorageForRedirection: e2e-playwright/dashboards-suite/dashboard-login-title.spec.ts:11, e2e-playwright/dashboards-suite/section-login-title.spec.ts:8",
+      "holdKey": "Login view redirect tests fail",
+      "holdRest": " when the flag is removed.",
+      "reasonLine": 511,
+      "failingTests": [
+        "TestLoginViewRedirect",
+        "TestLoginViewRedirect/grafana_relative_url_without_subpath"
+      ],
+      "failingTruncated": true,
+      "surgeonPrompts": 3,
+      "testMedicRan": true
+    },
+    {
+      "index": 7,
+      "repo": "cert-manager",
+      "flag": "DefaultPrivateKeyRotationPolicyAlways",
+      "slug": "defaultprivatekeyrotationpolicyalways",
+      "outcome": "ready",
+      "prUrl": "https://github.com/akshxnsh/sundown-cert-manager/pull/12",
+      "prNumber": 12,
+      "prLine": 555,
+      "prClosed": null,
+      "linesRemoved": 20,
+      "filesChanged": 2,
+      "tests": "passed",
+      "untested": [
+        "internal/controller/feature"
+      ],
+      "sendBacks": 0,
+      "verdictLine": 564,
+      "sonar": {
+        "gate": "passed",
+        "newIssues": 0
+      },
+      "details": {
+        "ageDays": 595,
+        "owner": null,
+        "definedAt": "internal/controller/feature/features.go:244",
+        "line": 534
+      },
+      "startIso": "2026-12-22T17:08:24.509Z",
+      "endIso": "2026-12-22T17:12:03.735Z",
+      "holdReason": null,
+      "holdKey": null,
+      "holdRest": null,
+      "reasonLine": null,
+      "failingTests": [],
+      "failingTruncated": false,
+      "surgeonPrompts": 1,
+      "testMedicRan": false
+    },
+    {
+      "index": 8,
+      "repo": "cert-manager",
+      "flag": "CAInjectorMerging",
+      "slug": "cainjectormerging",
+      "outcome": "ready",
+      "prUrl": "https://github.com/akshxnsh/sundown-cert-manager/pull/13",
+      "prNumber": 13,
+      "prLine": 586,
+      "prClosed": null,
+      "linesRemoved": 82,
+      "filesChanged": 4,
+      "tests": "passed",
+      "untested": [
+        "internal/cainjector/feature",
+        "test/e2e/suite/serving"
+      ],
+      "sendBacks": 0,
+      "verdictLine": 595,
+      "sonar": {
+        "gate": "passed",
+        "newIssues": 0
+      },
+      "details": {
+        "ageDays": 738,
+        "owner": null,
+        "definedAt": "internal/cainjector/feature/features.go:75",
+        "line": 538
+      },
+      "startIso": "2026-12-22T17:12:34.975Z",
+      "endIso": "2026-12-22T17:16:30.360Z",
+      "holdReason": null,
+      "holdKey": null,
+      "holdRest": null,
+      "reasonLine": null,
+      "failingTests": [],
+      "failingTruncated": false,
+      "surgeonPrompts": 1,
+      "testMedicRan": false
+    },
+    {
+      "index": 9,
+      "repo": "kubernetes",
+      "flag": "AllowServiceExternalIPs",
+      "slug": "allowserviceexternalips",
+      "outcome": "ready",
+      "prUrl": "https://github.com/akshxnsh/sundown-kubernetes/pull/3",
+      "prNumber": 3,
+      "prLine": 835,
+      "prClosed": null,
+      "linesRemoved": 20,
+      "filesChanged": 2,
+      "tests": "passed",
+      "sendBacks": 0,
+      "verdictLine": 846,
+      "sonar": {
+        "gate": "passed",
+        "newIssues": 0
+      },
+      "details": {
+        "ageDays": 311,
+        "owner": null,
+        "definedAt": "pkg/features/kube_features.go:1353",
+        "line": 606
+      },
+      "startIso": "2026-12-22T17:44:03.297Z",
+      "endIso": "2026-12-22T18:10:56.114Z",
+      "holdReason": null,
+      "holdKey": null,
+      "holdRest": null,
+      "reasonLine": null,
+      "failingTests": [],
+      "failingTruncated": false,
+      "surgeonPrompts": 1,
+      "testMedicRan": false
+    },
+    {
+      "index": 10,
+      "repo": "kubernetes",
+      "flag": "InformerResourceVersion",
+      "slug": "informerresourceversion",
+      "outcome": "held",
+      "prUrl": "https://github.com/akshxnsh/sundown-kubernetes/pull/4",
+      "prNumber": 4,
+      "prLine": 922,
+      "prClosed": true,
+      "linesRemoved": 18,
+      "filesChanged": 4,
+      "tests": "failed",
+      "sendBacks": 2,
+      "verdictLine": 932,
+      "sonar": {
+        "gate": "passed",
+        "newIssues": 0
+      },
+      "details": {
+        "ageDays": 1082,
+        "owner": null,
+        "definedAt": "staging/src/k8s.io/client-go/features/known_features.go:180",
+        "line": 614
+      },
+      "startIso": "2026-12-22T18:11:28.477Z",
+      "endIso": "2026-12-22T19:58:08.293Z",
+      "holdReason": "build: timed out\n",
+      "holdKey": "The build fails when the flag is removed",
+      "holdRest": ".",
+      "reasonLine": 932,
+      "failingTests": [],
+      "failingTruncated": false,
+      "surgeonPrompts": 3,
+      "testMedicRan": false
+    }
+  ],
+  "gaps": [
+    {
+      "startIso": "2026-12-22T15:32:50.095Z",
+      "endIso": "2026-12-22T15:33:58.710Z"
+    }
+  ],
+  "waits": [],
+  "repoSwitches": [],
+  "skipped": [
+    {
+      "repo": "grafana-go",
+      "flag": "grafana.scenesFlickeringFix",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "grafana.visualDesignRefresh",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "grafana.newPanelQueryErrorsUI",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "grafana.dashboardSettingsRedesign",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "grafana.filterablePanels",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "grafana.thresholdsInterpolation",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "grafana.dashboardGlobalVariables",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "assistant.dashboardPlanning",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "table.inspectDataTableNG",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "flameGraph.tableNg",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "rawPrometheus.tableNg",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "grafana.dashboardAutoGridDefault",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "datasources.rejectProvisionedLBACRules",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "grafana.dashboardVariablesMigration",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "grafana.announcementBannerDismissible",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "grafana.panelActionsPopover",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "grafana.dashboardSidebarExplicitOpen",
+      "reason": "flag name not supported (namespaced or unusual)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "grafanaAssistantInProfilesDrilldown",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "lokiQuerySplitting",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "awsDatasourcesTempCredentials",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "cloudWatchNewLabelParsing",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "azureMonitorPrometheusExemplars",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "cloudWatchRoundUpEndTime",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "enableSCIM",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "lokiLabelNamesQueryApi",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "alertingNotificationHistory",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "newClickhouseConfigPageDesign",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "logsTablePanelNG",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "lokiAlignedQuerySplitting",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "annotationPermissionUpdate",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "alertingRuleRecoverDeleted",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "azureResourcePickerUpdates",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "useKubernetesShortURLsAPI",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "profilesHeatmap",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "cloudWatchCrossAccountQuerying",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "azureMonitorEnableUserAuth",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "sqlExpressions",
+      "reason": "too large: 20 files read this flag (limit 12)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "alertingListViewV2",
+      "reason": "too large: 20 files read this flag (limit 12)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "otelLogsFormatting",
+      "reason": "too large: 21 files read this flag (limit 12)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "queryEditorNext",
+      "reason": "too large: 28 files read this flag (limit 12)"
+    },
+    {
+      "repo": "grafana-go",
+      "flag": "dashboardNewLayouts",
+      "reason": "too large: 120 files read this flag (limit 12)"
+    },
+    {
+      "repo": "cert-manager",
+      "flag": "UseDomainQualifiedFinalizer",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "cert-manager",
+      "flag": "AdditionalCertificateOutputFormats",
+      "reason": "baseline not usable: no test passed in the baseline run"
+    },
+    {
+      "repo": "cert-manager",
+      "flag": "DisallowInsecureCSRUsageDefinition",
+      "reason": "baseline not usable: no test passed in the baseline run"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "KubeletPodResourcesDynamicResources",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "KubeletCgroupDriverFromCRI",
+      "reason": "baseline not usable: no read site in this repo"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "PodLevelResourcesFixDefaulting",
+      "reason": "too new: 154 days old, minimum 180"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "RelaxedServiceNameValidation",
+      "reason": "too large: 13 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "KubeletServiceAccountTokenForCredentialProviders",
+      "reason": "too large: 14 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "NodeLogQuery",
+      "reason": "too large: 15 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "PodReadyToStartContainersCondition",
+      "reason": "too large: 15 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "HPAConfigurableTolerance",
+      "reason": "too large: 16 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "KubeletPSI",
+      "reason": "too large: 16 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "ImageMaximumGCAge",
+      "reason": "too large: 18 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "CPUManagerPolicyOptions",
+      "reason": "too large: 19 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "TopologyManagerPolicyOptions",
+      "reason": "too large: 20 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "DRADeviceTaintRules",
+      "reason": "too large: 20 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "NodeInclusionPolicyInPodTopologySpread",
+      "reason": "too large: 23 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "CPUCFSQuotaPeriod",
+      "reason": "too large: 30 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "UserNamespacesSupport",
+      "reason": "too large: 30 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "WatchListClient",
+      "reason": "too large: 30 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "DRAPrioritizedList",
+      "reason": "too large: 30 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "SELinuxChangePolicy",
+      "reason": "too large: 32 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "HostnameOverride",
+      "reason": "too large: 32 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "DRAResourceClaimDeviceStatus",
+      "reason": "too large: 34 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "DRADeviceBindingConditions",
+      "reason": "too large: 34 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "DRAAdminAccess",
+      "reason": "too large: 35 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "DRAFractionalCapacityRange",
+      "reason": "too large: 35 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "MutableCSINodeAllocatableCount",
+      "reason": "too large: 36 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "ProcMountType",
+      "reason": "too large: 37 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "ClusterTrustBundleProjection",
+      "reason": "too large: 39 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "InPlacePodLevelResourcesVerticalScaling",
+      "reason": "too large: 44 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "SELinuxMountReadWriteOncePod",
+      "reason": "too large: 45 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "DRAPartitionableDevices",
+      "reason": "too large: 47 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "DRADeviceTaints",
+      "reason": "too large: 54 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "NodeDeclaredFeatures",
+      "reason": "too large: 62 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "DRAConsumableCapacity",
+      "reason": "too large: 69 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "DRAExtendedResource",
+      "reason": "too large: 71 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "ImageVolume",
+      "reason": "too large: 73 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "SELinuxMount",
+      "reason": "too large: 88 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "DeclarativeValidation",
+      "reason": "too large: 114 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "PodLevelResources",
+      "reason": "too large: 146 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "PodCertificateRequest",
+      "reason": "too large: 152 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "ClusterTrustBundle",
+      "reason": "too large: 199 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "MutatingAdmissionPolicy",
+      "reason": "too large: 267 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "VolumeAttributesClass",
+      "reason": "too large: 273 files read this flag (limit 12)"
+    },
+    {
+      "repo": "kubernetes",
+      "flag": "WatchList",
+      "reason": "too large: 299 files read this flag (limit 12)"
+    }
+  ],
+  "run": {
+    "queued": 28,
+    "left": 18,
+    "tirionCalls": 21,
+    "sendBacks": 5,
+    "limitPauses": 0,
+    "limitWaitSec": 0,
+    "costUsd": null,
+    "endReason": "end_time"
+  },
+  "links": {
+    "rawLog": "night-2026-12-22.jsonl",
+    "config": "sundown.targets.yml",
+    "version": "9738b71",
+    "commit": "9738b71afdd59b377c8c496d906432abc00b5740",
+    "repoUrl": "https://github.com/akshxnsh/sundown"
+  }
+}

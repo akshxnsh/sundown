@@ -1,0 +1,19 @@
+[night] Keep the PC awake: Sleep must be Never (docs/runbook-night.md)
+[night] run night-2026-12-22, log C:\Coding Shuttle\Sundown\runs\2026-12-22\night-2026-12-22.supervisor.log
+[night] starting run night-2026-12-22
+(node:22388) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[night] supervisor_restart {"attempt":1,"exitCode":1,"signal":null,"backoffSec":30,"mode":"resume"}
+[night] resuming run night-2026-12-22
+(node:2824) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"runId":"night-2026-12-22","queued":28,"ready":8,"held":89,"send_backs":5,"limit_pauses":0,"tirion_calls":21,"failed":0}
+[night] run night-2026-12-22 finished (child exit 0)
+[night] publishing the Morning Report
+report generated in runs/2026-12-22/
+page not live yet, polling again in 15s
+page not live yet, polling again in 15s
+page not live yet, polling again in 15s
+{"ok":true,"published":true,"pageUrl":"https://akshxnsh.github.io/sundown/runs/2026-12-22/","slack":"posted"}
+[night] publish ok
+[night] archiving the night log
