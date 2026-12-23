@@ -4,7 +4,7 @@ Sundown removes **stale feature flags** from real Go and TypeScript code overnig
 
 | | |
 | --- | --- |
-| Demo video | _link to be added_ <!-- VIDEO LINK --> |
+| Demo video | [Watch on YouTube](https://youtu.be/w5Y_YSZL_uw) |
 | Official run log | [`night-2026-12-22.jsonl`](runs/official-2026-12-22/night-2026-12-22.jsonl), 6h 54m unattended |
 | Morning Report | [akshxnsh.github.io/sundown/runs/2026-12-22](https://akshxnsh.github.io/sundown/runs/2026-12-22/) |
 | SonarQube Cloud | [akshxnsh_sundown](https://sonarcloud.io/project/overview?id=akshxnsh_sundown) |
