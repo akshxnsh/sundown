@@ -1,10 +1,29 @@
 # Sundown: stale feature flags, removed overnight
 
-Sundown removes **stale feature flags** from real Go and TypeScript code overnight and opens one pull request per flag for a person to review in the morning. It never merges, and it only opens pull requests into our own forks.
+Sundown removes **stale feature flags** from real Go and TypeScript code overnight and opens one pull request per flag for a person to review in the morning. It never merges, and it only opens pull requests into my own forks. Built for the WeMakeDevs [Night Shift](https://www.wemakedevs.org/hackathons/nightshift) hackathon with Tirion (Sonar), Omega (Future AGI) and SonarQube Cloud.
+
+| | |
+| --- | --- |
+| Demo video | _link to be added_ <!-- VIDEO LINK --> |
+| Official run log | [`night-2026-12-22.jsonl`](runs/official-2026-12-22/night-2026-12-22.jsonl), 6h 54m unattended |
+| Morning Report | [akshxnsh.github.io/sundown/runs/2026-12-22](https://akshxnsh.github.io/sundown/runs/2026-12-22/) |
+| SonarQube Cloud | [akshxnsh_sundown](https://sonarcloud.io/project/overview?id=akshxnsh_sundown) |
+
+## The official night
+
+22 December 2026, 6:34 PM to 1:28 AM IST. No approval or question prompts.
+
+- 10 flags worked: **8 pull requests marked ready** and 2 held after 3 tries. Scout held 87 more before any change.
+- Ready: Grafana [12](https://github.com/akshxnsh/sundown-grafana/pull/12), [13](https://github.com/akshxnsh/sundown-grafana/pull/13), [14](https://github.com/akshxnsh/sundown-grafana/pull/14), [15](https://github.com/akshxnsh/sundown-grafana/pull/15), [16](https://github.com/akshxnsh/sundown-grafana/pull/16); cert-manager [12](https://github.com/akshxnsh/sundown-cert-manager/pull/12), [13](https://github.com/akshxnsh/sundown-cert-manager/pull/13); Kubernetes [3](https://github.com/akshxnsh/sundown-kubernetes/pull/3).
+- Kubernetes pull request 3 should not be merged as it is. Its flag, `AllowServiceExternalIPs`, is still the off switch for the deprecated `externalIPs` feature, and Court did not catch that. This is why a person always decides.
+- Held: `useSessionStorageForRedirection` (tests failing) and `InformerResourceVersion` (the build timed out).
+- The night ended at its end time. Kubernetes was not finished and KubeVirt was not started.
+
+**Pull the plug:** the worker was killed at 9:03 PM. The supervisor restarted it 38 seconds later, and the flag in progress resumed at Court's check, skipping Scout and Surgeon, which were already done.
 
 ## What Sundown is
 
-A five-role crew runs one flag at a time, on [Omega](https://www.npmjs.com/package/@future-agi/omega-core)'s durable runtime. The roles are described in our own code (`src/crew/crew.ts`) and run as Omega workflow steps; Omega saves a checkpoint after each step and resumes from the last checkpoint after a kill (`src/crew/omega.ts`). The roles are workflow steps, not model-backed Omega agents: the only model calls are Tirion sessions.
+A five-role crew runs one flag at a time, on [Omega](https://www.npmjs.com/package/@future-agi/omega-core)'s durable runtime. The roles are described in my own code (`src/crew/crew.ts`) and run as Omega workflow steps; Omega saves a checkpoint after each step and resumes from the last checkpoint after a kill (`src/crew/omega.ts`). The roles are workflow steps, not model-backed Omega agents: the only model calls are Tirion sessions.
 
 | Agent | What it does |
 | --- | --- |
@@ -15,7 +34,7 @@ A five-role crew runs one flag at a time, on [Omega](https://www.npmjs.com/packa
 | **Night Editor** | Writes the Morning Report (Markdown and HTML dashboard) from the run log. |
 
 - One pull request per flag, base is the target fork's own `main` (Mattermost uses `master`, set in its target entry). The GitHub tool only allows the target's repo.
-- Every pull request stays locked until the SonarQube Cloud quality gate passes.
+- Each pull request opens as a draft. Court marks it ready only when its SonarQube Cloud quality gate passes; a held one is closed. On all four forks (Grafana, Mattermost, cert-manager and Kubernetes), a branch rule also requires the SonarCloud check to pass before a merge.
 - SonarQube checks bugs, security and code quality. Tests are run by Sundown itself, before and after each change.
 - **A person merges. Sundown never merges.**
 
@@ -64,13 +83,16 @@ Verdicts are exit codes and file lists, not model opinions.
 
 ## Targets
 
-Targets are forks only, configured in `sundown.targets.yml`:
+Targets are forks only, configured in `sundown.targets.yml`. The night's repo order is in `sundown.night.yml`.
 
 | Target key | Repo | Adapter |
 | --- | --- | --- |
-| `grafana-go` | [akshxnsh/sundown-grafana](https://github.com/akshxnsh/sundown-grafana) (Grafana, Go) | `go` |
-| `grafana-ts` | akshxnsh/sundown-grafana (Grafana, TypeScript) | `typescript` |
-| `mattermost` | [akshxnsh/sundown-mattermost](https://github.com/akshxnsh/sundown-mattermost) (Mattermost, Go server) | `go` |
+| `grafana-go` | [akshxnsh/sundown-grafana](https://github.com/akshxnsh/sundown-grafana) (Go) | `go` |
+| `grafana-ts` | akshxnsh/sundown-grafana (TypeScript) | `typescript` |
+| `mattermost` | [akshxnsh/sundown-mattermost](https://github.com/akshxnsh/sundown-mattermost) (Go server) | `go` |
+| `cert-manager` | [akshxnsh/sundown-cert-manager](https://github.com/akshxnsh/sundown-cert-manager) | `go` |
+| `kubernetes` | [akshxnsh/sundown-kubernetes](https://github.com/akshxnsh/sundown-kubernetes) | `go` |
+| `kubevirt` | [akshxnsh/sundown-kubevirt](https://github.com/akshxnsh/sundown-kubevirt) | `go` |
 
 Two adapters exist, `go` (`src/targets/go.ts`) and `typescript` (`src/targets/typescript.ts`). The core knows no language; an adapter says how to build, test touched code, find dead code and which files are tests.
 
@@ -95,17 +117,44 @@ Tirion reads the repo and proposes the card, code checks it against the real fil
 
 ## Run
 
-Requires Node 22.18+, Git, Docker, `gh`, and [Tirion](https://www.tirioncode.com/) signed in.
+### Try it without any accounts
+
+Requires Node 22.18+ and Git. No Tirion, GitHub or SonarQube sign-in is needed: the plug test uses fake agents on a real Omega run.
 
 ```bash
+git clone https://github.com/akshxnsh/sundown.git
+cd sundown
 npm install
-cp .env.example .env     # fill in locally; never commit .env
-npm test                 # unit tests
+npm test              # unit tests
+make plug-test        # kill a run mid-step, resume it, check nothing is redone
+make docker-plug-test # the same inside Docker, with the Omega switches off
+```
 
+### Run it on a real repo
+
+You also need Docker, `gh` signed in, [Tirion](https://www.tirioncode.com/) signed in, and a SonarQube Cloud project for your fork with `SONAR_TOKEN` set.
+
+```bash
+docker build -f docker/go-target.Dockerfile -t sundown-go-target:1.27 .
+git clone https://github.com/akshxnsh/sundown-grafana.git ../Sundown-targets/grafana   # full clone: flag age comes from history
+export SUNDOWN_WORKSPACE_ROOT="$PWD"      # PowerShell: $env:SUNDOWN_WORKSPACE_ROOT = $PWD
+export SONAR_TOKEN=...                    # or keep it in .env and use: node --env-file=.env ...
+
+node src/cli/preflight.ts --target grafana-go
 node src/cli/run.ts start --target grafana-go --flags 5
 node src/cli/run.ts start --target grafana-go --flags 5 --schedule 23:00   # wait for 23:00 local time
 node src/cli/run.ts resume --run-id <run-id>
 ```
+
+The forks and SonarQube projects in `sundown.targets.yml` are mine. To write pull requests you need your own fork: change `repo` in the target entry. Mattermost also needs a Postgres container named `sundown-pg`, and KubeVirt needs the image from `docker/kubevirt-target.Dockerfile`.
+
+**A whole night** goes through the supervisor, which restarts a killed run and publishes the report:
+
+```bash
+node scripts/night.mjs --target grafana-go -- --night --until 07:00
+```
+
+On Windows, `.\scripts\start-night.ps1` does the same with checks first, and `.\scripts\pull-plug.ps1` pulls the plug. It has paths from my machine, so edit them before use. Details are in [`docs/runbook-night.md`](docs/runbook-night.md).
 
 Other `start` options: `--budget USD`, `--run-id <id>`, `--targets-file <path>`. The CLI never prompts and prints one JSON line of counts.
 
@@ -113,37 +162,31 @@ Other `start` options: `--budget USD`, `--run-id <id>`, `--targets-file <path>`.
 
 Other commands: `node src/cli/scout.ts`, `node src/cli/oneflag.ts` (one flag end to end), and `node src/cli/editor.ts --log <jsonl> --out <dir>` (report from a run log).
 
-## Judge kit
-
-```bash
-make plug-test                                          # kills and restarts a run (scripts/plug-test.mjs)
-docker build -t sundown-judge . && docker run --rm sundown-judge
-```
-
-The second command is also `make docker-plug-test`.
-
 ## Pacing and Pro-limit pause
 
 Tirion runs on a subscription plan with no API key, so Sundown waits instead of spending. The pacer allows at most 60 Tirion calls per rolling hour and pauses 30 seconds between flags. When Tirion reports a usage or rate limit, the step waits and retries with a growing backoff (60 s, 5 min, 15 min, 30 min, 1 h), logs a `limit_pause` event, and does not count the wait against the step's time limit. If the limit has not cleared after 4 hours of waiting, the flag is held.
 
 ## Safety rules
 
-- Never merges; never sends anything upstream (allowlisted repo, our fork's base branch only).
+- Never merges; never sends anything upstream (allowlisted repo, my fork's base branch only).
 - Never loosens the SonarQube gate; a red gate sends the flag back with the issues.
 - Boundaries are checked on each diff's file list: Surgeon cannot touch tests or generated files, Test Medic only tests.
 - A stuck or failing flag is **held** with a reason instead of waiting for a person. Runs never prompt.
 
 ## Environment variables
 
-From `.env.example` (names only): `GITHUB_TOKEN`, `SONAR_TOKEN`, `SONAR_ORGANIZATION`, `SONAR_PROJECT_KEY`, `DISCORD_WEBHOOK_URL` (optional). Tirion uses its own saved sign-in. Optional overrides read by the code: `SUNDOWN_GO_DOCKER` (Go container image), `GIT_BIN`, `GO_BIN`, `DOCKER_BIN`, and `SUNDOWN_FAKE`, `SUNDOWN_FAKE_REPO`, `SUNDOWN_FAKE_EFFECTS` for offline fake runs, and `SUNDOWN_OMEGA_OFF=1` (all Omega switches off).
+Set them in your shell, or copy `.env.example` to `.env` (never commit it) and start Node with `--env-file=.env`. `SONAR_TOKEN` is needed for a real run. `SLACK_WEBHOOK_URL` is optional and sends the morning summary to Slack. Tirion and `gh` use their own saved sign-ins. Optional overrides: `SUNDOWN_WORKSPACE_ROOT`, `SUNDOWN_GO_DOCKER` (Go container image), `GIT_BIN`, `GO_BIN`, `DOCKER_BIN`, and `SUNDOWN_OMEGA_OFF=1` (all Omega switches off).
 
-## Built with
+## Built with, and every AI tool used
 
 1. **Tirion** (Sonar), the main coding tool: every source file was written by Tirion headless (`tirion --prompt`), except the hand edits logged in [`docs/decisions.md`](docs/decisions.md). Logs are in [`docs/tirion-log/`](docs/tirion-log/).
 2. **Claude Code** (Anthropic), a secondary tool: wrote the prompts and ran the commands. Exceptions are logged in [`docs/decisions.md`](docs/decisions.md).
 3. **Omega** (`@future-agi/omega-core` 1.5.0) for the durable night: workflow graphs with labelled handoff and loop edges, checkpoints and resume after a kill, `SubagentSupervisor` for every Tirion call, `FileWorkflowRunStore` and `FileTraceSink` (`src/crew/omega.ts`, `src/crew/omegaWorkers.ts`). The five roles are Omega workflow steps whose descriptions live in `src/crew/crew.ts`; they are not model-backed Omega agents. **Omega Memory** (`SqliteMemoryStore`) keeps the lessons the crew learns from failed checks, tagged by repo or `general` and kept across nights (`src/crew/lessons.ts`).
 4. **SonarQube Cloud** for the quality gate on every pull request.
 5. **Models:** Surgeon and Test Medic edits go through Tirion (its configured provider, see [`docs/decisions.md`](docs/decisions.md)). Scout and Court decide by rules and exit codes; their optional model hooks (a linked-issue check, a plain-language reason for a send-back) are not connected, so no model call is made for them. The model Tirion uses is Claude Sonnet 5.5 (`claude-sonnet-5-5`), through Tirion's Claude Code provider.
+6. **Claude** (Anthropic, in claude.ai): planning, review, drafting docs, the Morning Report design and the submission text.
+7. **ElevenLabs** ([elevenlabs.io](https://elevenlabs.io)): the voiceover in the demo video.
+8. **The demo video** was built as code by Claude Code with HyperFrames. Its music was written in Python by Claude, using [Salamander Grand Piano](https://github.com/sfzinstruments/SalamanderGrandPiano) samples by Alexander Holm ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)).
 
 ## License
 
