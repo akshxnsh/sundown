@@ -130,6 +130,8 @@ make plug-test        # kill a run mid-step, resume it, check nothing is redone
 make docker-plug-test # the same inside Docker, with the Omega switches off
 ```
 
+No `make` (common on Windows)? `node scripts/plug-test.mjs` runs the same test as `make plug-test`, and `docker build -t sundown-judge . && docker run --rm sundown-judge` does the same as `make docker-plug-test`.
+
 ### Run it on a real repo
 
 You also need Docker, `gh` signed in, [Tirion](https://www.tirioncode.com/) signed in, and a SonarQube Cloud project for your fork with `SONAR_TOKEN` set.
